@@ -85,7 +85,10 @@ function send(response: ServerResponse, bytes: Buffer | string): Promise<void> {
 export interface PrintHandoffServices {
   store: HandoffBundleStore;
   relay: ElicitationRelay;
-  runner: Pick<PrinterHandoffRunner, 'runBundle' | 'backend'> & Partial<Pick<PrinterHandoffRunner, 'filaments' | 'proposeFilaments' | 'filamentPresets' | 'setAmsSlot' | 'session' | 'run' | 'estimate' | 'ownProcess' | 'modelPlates' | 'modelParts' | 'makePlate'>>;
+  runner: Pick<PrinterHandoffRunner, 'runBundle' | 'backend'> & Partial<Pick<PrinterHandoffRunner, 'discover' | 'filaments' | 'proposeFilaments' | 'feedCompatibility' | 'filamentPresets' | 'materialLab' | 'setAmsSlot' | 'session' | 'run' | 'estimate' | 'defaultSliceDiameter' | 'ownProcess' | 'modelPlates' | 'modelParts' | 'previewCapabilities' | 'assemblyDisplay' | 'componentDisplay' | 'captureSupport' | 'makePlate'>> & {
+    resolveRecipe?: PrinterHandoffRunner['resolveRecipe'];
+    lookupEstimate?: (...args: Parameters<PrinterHandoffRunner['estimate']>) => Promise<Awaited<ReturnType<PrinterHandoffRunner['estimate']>> | undefined>;
+  };
   selection?: PrinterHandoffConfig['selection'];
   /** Holds the printer for a print, so its MCP isn't updated under it; throws while it updates. */
   admit?: () => () => void;

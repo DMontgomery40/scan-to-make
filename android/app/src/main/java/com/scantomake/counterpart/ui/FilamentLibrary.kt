@@ -69,8 +69,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.scantomake.counterpart.api.CompanionException
+import com.scantomake.counterpart.api.LoadedSpools
+import com.scantomake.counterpart.api.PrinterDestination
+import com.scantomake.counterpart.api.PrinterFilament
 import com.scantomake.counterpart.api.SpareFilament
 import com.scantomake.counterpart.api.SpareFilamentForm
+import com.scantomake.counterpart.api.UnavailableSpool
 import com.scantomake.counterpart.app.AppState
 import com.scantomake.counterpart.app.Counterpart
 import kotlinx.coroutines.CancellationException
@@ -78,18 +82,58 @@ import kotlinx.coroutines.launch
 
 /** What Settings → Printers says about the library on every layout (the Mac's sheet, word for word). */
 const val FILAMENT_LIBRARY_LINE = "Save slicer settings for each spool. Load the matching filament before choosing its profile for a print."
-const val FILAMENT_LIBRARY_UNCONFIRMED = "Counterpart couldn’t confirm the change. Reload the library to check your spares."
+const val FILAMENT_LIBRARY_UNCONFIRMED = "Counterpart couldn’t confirm the change. Reload the library to check your saved profiles."
 
 /** A few common spool colours to start from; the hex field takes any other. */
 private val SWATCHES = listOf("#FFFFFF", "#000000", "#808080", "#C12E1F", "#F4B400", "#2E7D32", "#1E5BB8", "#7C4F35")
 
+private data class LiveLibraryInventory(
+    val destinationId: String? = null,
+    val filaments: List<PrinterFilament> = emptyList(),
+    val unavailable: List<UnavailableSpool> = emptyList(),
+    val problem: String? = null,
+    val notice: String? = null,
+    val loading: Boolean = false,
+    val stale: Boolean = false,
+    val error: String? = null,
+    val loadedOnce: Boolean = false,
+) {
+    val hasAnySlots: Boolean get() = filaments.isNotEmpty() || unavailable.isNotEmpty()
+}
+
+private fun slotCaption(label: String?, slot: Int): String =
+    label?.trim()?.takeIf { it.isNotEmpty() } ?: "Slot $slot"
+
+private fun matchesLibraryQuery(values: List<String?>, query: String): Boolean {
+    val needle = query.trim()
+    if (needle.isEmpty()) return true
+    return values.any { it?.contains(needle, ignoreCase = true) == true }
+}
+
+private fun chooseScopedPrinter(
+    destinations: List<PrinterDestination>,
+    selectedId: String?,
+    defaultId: String?,
+): PrinterDestination? {
+    if (destinations.isEmpty()) return null
+    if (selectedId != null) {
+        destinations.firstOrNull { it.id == selectedId }?.let { return it }
+    }
+    if (defaultId != null) {
+        destinations.firstOrNull { it.id == defaultId }?.let { return it }
+    }
+    return destinations.firstOrNull { it.state != "offline" } ?: destinations.first()
+}
+
 /**
- * Settings → Printers → Filament Library (docs/protocols/settings.md): the spare spools the computer keeps for designs,
- * as on the Mac. The library has no printer or tray: printing with a spare still means loading it first. A save whose
- * reply was lost is never sent again by itself: the list is read again before another change.
+ * Settings → Printers → Filament Library (docs/protocols/settings.md): shows the scoped printer's
+ * live loaded slots alongside the computer's saved profiles, labeling unique loaded matches via
+ * [PrinterFilament.libraryFilamentId]. A save whose reply was lost is never sent again by itself:
+ * the list is read again before another change.
  */
 @Composable
 fun FilamentLibraryScreen(back: () -> Unit) {
+    var lab by remember { mutableStateOf(false) }
     val client = Counterpart.instance.companion
     val state = AppState.of(LocalContext.current)
     val scope = rememberCoroutineScope()
@@ -97,14 +141,30 @@ fun FilamentLibraryScreen(back: () -> Unit) {
     val capabilities by state.capabilities.collectAsState()
     val catalog by state.catalog.collectAsState()
     val offersPresets = "filamentPresets" in capabilities
-    val presetPrinter = remember(catalog) {
+    val destinations = catalog?.destinations.orEmpty()
+    val defaultPrinterId = catalog?.resolved(null)?.id
+    var selectedPrinterId by remember { mutableStateOf<String?>(null) }
+    val scopedPrinter = remember(destinations, selectedPrinterId, defaultPrinterId) {
+        chooseScopedPrinter(destinations, selectedPrinterId, defaultPrinterId)
+    }
+    val scopedPrinterId = scopedPrinter?.id
+    if (lab) {
+        MaterialLabScreen(initialDestinationId = scopedPrinterId ?: defaultPrinterId) { lab = false }
+        return
+    }
+    val scopedOffline = scopedPrinter?.state == "offline"
+    val presetPrinter = remember(catalog, scopedPrinterId) {
         val able = catalog?.destinations.orEmpty().filter { it.capabilities?.filamentPresets == true }
-        val defaultId = catalog?.resolved(null)?.id
-        (able.firstOrNull { it.id == defaultId } ?: able.firstOrNull())?.id
+        (able.firstOrNull { it.id == scopedPrinterId }
+            ?: able.firstOrNull { it.id == defaultPrinterId }
+            ?: able.firstOrNull())?.id
     }
     var scan by remember { mutableStateOf<CompanionClient.PhotoScan?>(null) }
     var scanning by remember { mutableStateOf(false) }
     var spools by remember { mutableStateOf<List<SpareFilament>?>(null) }
+    var live by remember { mutableStateOf(LiveLibraryInventory()) }
+    var liveReload by remember { mutableStateOf(0) }
+    val liveReqSeq = remember { intArrayOf(0) }
     var form by remember { mutableStateOf<SpareFilamentForm?>(null) }
     LaunchedEffect(form == null) { if (form == null) scan = null }
     var imported by remember { mutableStateOf<String?>(null) }
@@ -132,6 +192,60 @@ fun FilamentLibraryScreen(back: () -> Unit) {
         finally { reading = false }
     }
 
+    // Live loaded slots for ONLY the scoped printer; never queries the entire farm or blocks saved profiles.
+    LaunchedEffect(scopedPrinterId, scopedOffline, changes, reload, liveReload) {
+        val reqId = ++liveReqSeq[0]
+        if (scopedPrinterId == null) {
+            live = LiveLibraryInventory()
+            return@LaunchedEffect
+        }
+        if (scopedOffline) {
+            live = if (live.destinationId == scopedPrinterId) {
+                live.copy(loading = false, error = null, stale = live.loadedOnce)
+            } else {
+                LiveLibraryInventory(destinationId = scopedPrinterId)
+            }
+            return@LaunchedEffect
+        }
+        live = if (live.destinationId == scopedPrinterId) {
+            live.copy(loading = true, error = null)
+        } else {
+            LiveLibraryInventory(destinationId = scopedPrinterId, loading = true)
+        }
+        try {
+            val result: LoadedSpools = client.printerFilaments(scopedPrinterId)
+            if (reqId != liveReqSeq[0]) return@LaunchedEffect
+            live = LiveLibraryInventory(
+                destinationId = scopedPrinterId,
+                filaments = result.filaments,
+                unavailable = result.unavailable,
+                problem = result.problem,
+                notice = result.notice,
+                loading = false,
+                stale = false,
+                error = null,
+                loadedOnce = true,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: CompanionException) {
+            if (reqId != liveReqSeq[0]) return@LaunchedEffect
+            live = if (live.destinationId == scopedPrinterId && live.loadedOnce) {
+                live.copy(loading = false, stale = true, error = e.message)
+            } else {
+                LiveLibraryInventory(destinationId = scopedPrinterId, loading = false, error = e.message)
+            }
+        } catch (_: Exception) {
+            if (reqId != liveReqSeq[0]) return@LaunchedEffect
+            val msg = CompanionException.unreachable.message
+            live = if (live.destinationId == scopedPrinterId && live.loadedOnce) {
+                live.copy(loading = false, stale = true, error = msg)
+            } else {
+                LiveLibraryInventory(destinationId = scopedPrinterId, loading = false, error = msg)
+            }
+        }
+    }
+
     fun change(operation: suspend () -> List<SpareFilament>, saving: Boolean) {
         if (busy) return
         busy = true; problem = null; imported = null
@@ -140,6 +254,7 @@ fun FilamentLibraryScreen(back: () -> Unit) {
                 spools = operation()
                 form = null
                 if (saving) search = ""
+                if (scopedPrinterId != null) liveReload++
             } catch (e: CancellationException) { throw e
             } catch (e: CompanionException) {
                 if (e.isUnreachable) {
@@ -152,13 +267,31 @@ fun FilamentLibraryScreen(back: () -> Unit) {
         }
     }
 
+    val savedById = remember(spools) { spools.orEmpty().associateBy { it.id } }
+    val loadedByLibraryId = remember(scopedPrinterId, scopedOffline, live.destinationId, live.filaments, live.unavailable) {
+        if (scopedPrinterId == null || scopedOffline || live.destinationId != scopedPrinterId) {
+            emptyMap()
+        } else {
+            val map = linkedMapOf<String, MutableList<String>>()
+            for (f in live.filaments) {
+                val id = f.libraryFilamentId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                map.getOrPut(id) { mutableListOf() }.add(slotCaption(f.label, f.slot))
+            }
+            for (u in live.unavailable) {
+                val id = u.libraryFilamentId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                map.getOrPut(id) { mutableListOf() }.add(slotCaption(u.label, u.slot))
+            }
+            map.mapValues { it.value.toList() }
+        }
+    }
+
     BackHandler { if (form != null && !busy) { form = null; problem = null } else if (!busy) back() }
 
     Column(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding().navigationBarsPadding().testTag("filament-library-screen")) {
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { if (form != null) { form = null; problem = null } else back() }, enabled = !busy) { Icon(CIcons.Back, "Back") }
             val editing = form
-            Text(when { editing == null -> "Filament Library"; editing.id == null -> "Add Spare Spool"; else -> "Edit Spare Spool" },
+            Text(when { editing == null -> "Filament Library"; editing.id == null -> "Add Profile"; else -> "Edit Profile" },
                 Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
             if (busy || reading) CircularProgressIndicator(Modifier.size(18.dp).padding(end = 4.dp), color = Palette.filament, strokeWidth = 2.dp)
         }
@@ -173,6 +306,9 @@ fun FilamentLibraryScreen(back: () -> Unit) {
                 }
                 if (editing != null) scan?.warnings?.forEach { Text(it, color = Palette.secondary) }
             }
+            if (editing == null && "materialLab" in capabilities) {
+                SecondaryButton("Material Lab", Modifier.fillMaxWidth().testTag("material-lab"), enabled = !busy) { lab = true }
+            }
             if (offersPresets && editing == null && list != null) {
                 SecondaryButton("Import from Slicer", Modifier.fillMaxWidth().testTag("import-slicer-filaments"), enabled = !busy) {
                     change({
@@ -183,27 +319,117 @@ fun FilamentLibraryScreen(back: () -> Unit) {
                 }
                 imported?.let { Text(it, color = Palette.filament) }
             }
-            when {
-                editing != null -> androidx.compose.runtime.key(scan) {
+            if (editing != null) {
+                androidx.compose.runtime.key(scan) {
                     SpareEditor(editing, list?.size ?: 0, !busy, { form = it }, invalidFields,
                         offersPresets = offersPresets, destinationId = presetPrinter) { invalidFields = it }
                 }
-                list == null -> if (!reading && !busy) SecondaryButton("Reload Library", Modifier.fillMaxWidth().testTag("reload-filament-library"), icon = CIcons.Refresh) { problem = null; reload++ }
-                    else Text("Reading your filament library…", color = Palette.secondary)
-                list.isEmpty() -> GlassCard(Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("No spare spools yet", fontWeight = FontWeight.SemiBold)
-                        Text("Add the material and color from a spool’s label.", color = Palette.secondary, fontSize = 13.sp)
-                    }
-                }
-                else -> {
+            } else {
+                if (list != null || scopedPrinter != null) {
                     OutlinedTextField(search, { search = it.take(80) }, Modifier.fillMaxWidth().testTag("filament-library-search"),
                         label = { Text("Find a material, color or name") }, singleLine = true, leadingIcon = { Icon(CIcons.Search, null) })
-                    val shown = list.filter { it.matches(search) }
-                    if (shown.isEmpty()) Text("No matching spools.", color = Palette.secondary)
-                    shown.forEach { spool -> SpareRow(spool, enabled = !busy, edit = { problem = null; invalidFields = emptySet(); form = SpareFilamentForm.editing(spool) }, remove = { removing = spool }) }
-                    if (list.size >= SpareFilamentForm.LIBRARY_LIMIT) Text("The library holds ${SpareFilamentForm.LIBRARY_LIMIT} spools. Remove a spare to add another.",
-                        color = Palette.secondary, fontSize = 12.sp)
+                }
+                if (scopedPrinter != null) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        SectionTitle("Loaded on ${scopedPrinter.name}")
+                        if (!scopedOffline) {
+                            TextButton(
+                                onClick = { liveReload++ },
+                                enabled = !live.loading,
+                                modifier = Modifier.testTag("reload-loaded-spools"),
+                            ) { Text(if (live.loading) "Reading…" else "Read Again") }
+                        }
+                    }
+                    if (destinations.size > 1) {
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            destinations.forEach { dest ->
+                                val active = dest.id == scopedPrinter.id
+                                val caption = if (dest.state == "offline") "${dest.name} (Offline)" else dest.name
+                                TextButton(
+                                    onClick = { selectedPrinterId = dest.id },
+                                    modifier = Modifier.testTag("library-printer-${dest.id}"),
+                                ) {
+                                    Text(
+                                        caption,
+                                        color = if (active) Palette.filament else Palette.secondary,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    when {
+                        scopedOffline -> Text(
+                            "${scopedPrinter.name} is offline. Saved profiles are still available below.",
+                            color = Palette.secondary,
+                            fontSize = 13.sp,
+                            modifier = Modifier.testTag("loaded-spools-offline"),
+                        )
+                        else -> {
+                            if (live.stale) {
+                                Text(
+                                    "Couldn’t refresh ${scopedPrinter.name} — showing last read.",
+                                    color = Palette.needsYou,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.testTag("loaded-spools-stale"),
+                                )
+                            }
+                            if (live.error != null && !live.stale) {
+                                Text("Couldn’t read ${scopedPrinter.name}: ${live.error}", color = Palette.needsYou, fontSize = 13.sp)
+                            }
+                            live.problem?.let { Text(it, color = Palette.needsYou, fontSize = 13.sp) }
+                            live.notice?.let { Text(it, color = Palette.secondary, fontSize = 13.sp) }
+                            val filteredLoaded = live.filaments.filter { f ->
+                                val linked = f.libraryFilamentId?.let { savedById[it] }
+                                matchesLibraryQuery(listOf(f.label, f.name, f.material, f.colour, f.filamentId, f.feed, linked?.name, linked?.vendor), search)
+                            }
+                            val filteredBlocked = live.unavailable.filter { u ->
+                                val linked = u.libraryFilamentId?.let { savedById[it] }
+                                matchesLibraryQuery(listOf(u.label, u.name, u.material, u.colour, u.filamentId, u.feed, u.reason, linked?.name), search)
+                            }
+                            when {
+                                live.loading && !live.hasAnySlots -> Text("Reading loaded spools…", color = Palette.secondary, fontSize = 13.sp)
+                                !live.hasAnySlots -> if (live.error == null) Text("No spools reported on ${scopedPrinter.name}.", color = Palette.secondary, fontSize = 13.sp)
+                                filteredLoaded.isEmpty() && filteredBlocked.isEmpty() -> Text("No matching loaded spools.", color = Palette.secondary, fontSize = 13.sp)
+                                else -> {
+                                    SpoolSections(filteredLoaded, filteredBlocked) { spool ->
+                                        val linked = spool.libraryFilamentId?.let { savedById[it] }
+                                        androidx.compose.runtime.key("loaded-${spool.destinationId}-${spool.feed ?: "ams"}-${spool.slot}") {
+                                            LoadedSlotRow(spool, linked)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                SectionTitle("Saved Profiles")
+                when {
+                    list == null -> if (!reading && !busy) SecondaryButton("Reload Library", Modifier.fillMaxWidth().testTag("reload-filament-library"), icon = CIcons.Refresh) { problem = null; reload++ }
+                        else Text("Reading your filament library…", color = Palette.secondary)
+                    list.isEmpty() -> GlassCard(Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("No saved profiles yet", fontWeight = FontWeight.SemiBold)
+                            Text("Add the material and color from a spool’s label.", color = Palette.secondary, fontSize = 13.sp)
+                        }
+                    }
+                    else -> {
+                        val shown = list.filter { spool ->
+                            spool.matches(search) || matchesLibraryQuery(loadedByLibraryId[spool.id].orEmpty(), search)
+                        }
+                        if (shown.isEmpty()) Text("No matching saved profiles.", color = Palette.secondary)
+                        shown.forEach { spool ->
+                            SpareRow(
+                                spool,
+                                loadedIn = loadedByLibraryId[spool.id].orEmpty(),
+                                enabled = !busy,
+                                edit = { problem = null; invalidFields = emptySet(); form = SpareFilamentForm.editing(spool) },
+                                remove = { removing = spool },
+                            )
+                        }
+                        if (list.size >= SpareFilamentForm.LIBRARY_LIMIT) Text("The library holds ${SpareFilamentForm.LIBRARY_LIMIT} profiles. Remove one to add another.",
+                            color = Palette.secondary, fontSize = 12.sp)
+                    }
                 }
             }
             problem?.let { Text(it, Modifier.testTag("filament-library-problem"), color = Palette.needsYou, fontSize = 14.sp) }
@@ -223,7 +449,7 @@ fun FilamentLibraryScreen(back: () -> Unit) {
     }
 
     removing?.let { spool ->
-        AlertDialog(onDismissRequest = { removing = null }, title = { Text("Remove this spare?") },
+        AlertDialog(onDismissRequest = { removing = null }, title = { Text("Remove this profile?") },
             text = { Text("${spool.title} (${spool.colour}) will be removed from the library. Your printer settings stay the same.") },
             confirmButton = { TextButton({ removing = null; change({ client.removeSpareFilament(spool.id) }, saving = false) },
                 Modifier.testTag("confirm-remove-spare-filament")) { Text("Remove", color = Palette.failed) } },
@@ -232,12 +458,29 @@ fun FilamentLibraryScreen(back: () -> Unit) {
 }
 
 @Composable
-private fun SpareRow(spool: SpareFilament, enabled: Boolean, edit: () -> Unit, remove: () -> Unit) {
+private fun LoadedSlotRow(spool: PrinterFilament, linked: SpareFilament?) {
+    GlassCard(Modifier.fillMaxWidth().testTag("loaded-slot-${spool.destinationId}-${spool.feed ?: "ams"}-${spool.slot}"), padding = 12.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FilamentSwatch(spool.colour, 28, spool.resolvedOpacity)
+            Column(Modifier.weight(1f)) {
+                Text(spool.title, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                Text("${spool.material} · ${spool.colour}", color = Palette.secondary, fontSize = 12.sp)
+                linked?.let {
+                    Text("Saved: ${it.title}", color = Palette.filament, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpareRow(spool: SpareFilament, loadedIn: List<String> = emptyList(), enabled: Boolean, edit: () -> Unit, remove: () -> Unit) {
     GlassCard(Modifier.fillMaxWidth().testTag("spare-filament-${spool.id}"), padding = 12.dp) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             FilamentSwatch(spool.colour, 32, spool.resolvedOpacity)
             Column(Modifier.weight(1f)) {
                 val badge = listOfNotNull(
+                    if (loadedIn.isNotEmpty()) "Loaded in ${loadedIn.joinToString(", ")}" else null,
                     spool.vendor?.takeIf { it.isNotBlank() },
                     spool.resolvedOpacity.title.takeIf { spool.resolvedOpacity != FilamentOpacity.OPAQUE },
                 ).joinToString(" · ")

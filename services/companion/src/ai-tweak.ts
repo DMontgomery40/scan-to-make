@@ -13,7 +13,8 @@ const CHECK_PROMPT='Reply with the single word OK.';
 /** The companion's one model setting (journey.md §3.6). Secrets are referenced by env-var name, never stored. */
 export type ModelAccess=
  |{kind:'none'}
- |{kind:'claude-code'|'antigravity-cli';model?:string}
+ |{kind:'claude-code';model?:string;reasoningEffort?:string}
+ |{kind:'antigravity-cli';model?:string}
  |{kind:'codex-cli';model?:string;reasoningEffort?:string}
  |{kind:'api';provider:'anthropic'|'openai';model?:string;reasoningEffort?:string;keyEnv:string}
  /** Any server speaking the OpenAI Responses API (Codex 0.166 dropped chat completions), run through Codex. */
@@ -66,7 +67,8 @@ export function modelAccessFromEnv(env:NodeJS.ProcessEnv=process.env):ModelAcces
  const kind=env[accessEnv.kind]??'none',model=env[accessEnv.model]||undefined,effort=env[accessEnv.effort]||undefined;
  let access:ModelAccess;
  if(kind==='none')access={kind};
- else if(kind==='claude-code'||kind==='antigravity-cli')access={kind,model};
+ else if(kind==='claude-code')access=effort!==undefined?{kind,model,reasoningEffort:effort}:{kind,model};
+ else if(kind==='antigravity-cli')access={kind,model};
  else if(kind==='codex-cli')access={kind,model,reasoningEffort:effort};
  else if(kind==='api')access={kind,provider:env[accessEnv.provider] as 'anthropic'|'openai',model,reasoningEffort:effort,keyEnv:env[accessEnv.keyName]??''};
  else if(kind==='endpoint')access={kind,url:env[accessEnv.endpoint]??'',model:model??'',keyEnv:env[accessEnv.keyName]||undefined,reasoningEffort:effort};
@@ -114,8 +116,9 @@ function plan(access:Exclude<ModelAccess,{kind:'none'}>,options:AiTweakOptions,b
   Object.assign(env,{CLAUDE_CODE_DISABLE_CLAUDE_MDS:'1',ENABLE_CLAUDEAI_MCP_SERVERS:'false',CLAUDE_CODE_DISABLE_AUTO_MEMORY:'1'});
   if(access.kind==='api')env.ANTHROPIC_API_KEY=key(access.keyEnv);
   const model=('model' in access&&access.model)||loginModel('claude-code').model;
+  const effort=('reasoningEffort' in access&&access.reasoningEffort)||loginModel('claude-code').effort;
   const settings=JSON.stringify({disableAllHooks:true,autoMemoryEnabled:false,enabledPlugins:{}});
-  return {cli,executable,env,args:(_last,prompt)=>['-p',prompt,'--model',model,'--effort',loginModel('claude-code').effort,'--dangerously-skip-permissions','--setting-sources','','--settings',settings,'--strict-mcp-config','--mcp-config','{"mcpServers":{}}','--output-format','stream-json','--verbose']};
+  return {cli,executable,env,args:(_last,prompt)=>['-p',prompt,'--model',model,'--effort',effort,'--dangerously-skip-permissions','--setting-sources','','--settings',settings,'--strict-mcp-config','--mcp-config','{"mcpServers":{}}','--output-format','stream-json','--verbose']};
  }
  env.CODEX_HOME=codexHome;
  // Codex also finds user skills and shell profiles through HOME (~/.agents/skills, ~/.zprofile); its sign-in is copied, so HOME can be private.

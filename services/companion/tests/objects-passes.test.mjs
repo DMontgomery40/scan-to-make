@@ -1079,3 +1079,29 @@ test('closing cancels a pending title, drains cleanup, and skips the remaining q
   assert.equal(starts, 1);
   for (const object of await store.list()) assert.equal(object.title,undefined);
 });
+
+for (const written of [false,true]) test('a design tradeoff resumes the correction with its ' + (written?'written answer':'selected answer'), async t => {
+  const ask = {question:'Which finish do you want?',options:['Smooth top, longer print','Faster, visible lines']};
+  const f = await setup(t, [{status:'done'},{status:'needs_closeup',result:{ask}}, {status:'done'}]);
+  const object = await f.service.create('Make a nameplate','fit',undefined,{sizeSource:'lookup'});
+  const id = object.id;
+  await f.service.start(id);
+  await f.service.settled(id);
+  await f.service.correct(id,'Round the corners too.');
+  const waiting = await f.service.settled(id);
+  const choice = publicObject(waiting).ask;
+  assert.equal(choice.kind,'choice');
+  assert.deepEqual(choice.answers,['choice','text']);
+  assert.deepEqual(choice.options.map(o=>o.label),ask.options);
+  await assert.rejects(f.service.answerAsk(id,choice.id,['0:1']));
+  await assert.rejects(f.service.answerAsk(id,choice.id,[choice.options[0].id],'my own'));
+  await assert.rejects(f.service.answerCloseup(id,{text:'A reply meant for an earlier question'}));
+  const text = written?'Only polish the letters':ask.options[1];
+  await f.service.answerAsk(id,choice.id,written?[]:[choice.options[1].id],written?text:undefined);
+  const done = await f.service.settled(id);
+  assert.equal(done.state,'ready');
+  assert.equal(done.messages.at(-1).text, text);
+  assert.match(f.inputs[2].note,/Round the corners too/);
+  assert.ok(f.inputs[2].note.includes(text)); assert.ok(f.inputs[2].note.includes(ask.question));
+  await assert.rejects(f.service.answerAsk(id,choice.id,[],text));
+});

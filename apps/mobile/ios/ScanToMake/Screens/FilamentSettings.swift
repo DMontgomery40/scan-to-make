@@ -18,7 +18,11 @@ enum FilamentWords {
     }
 
     /// The library filaments a loaded spool can be printed with; all of them when the printer doesn't say what is loaded.
-    static func compatible(_ library: [SpareFilament], with loaded: String?) -> [SpareFilament] {
+    static func compatible(_ library: [SpareFilament], with loaded: String?, approved: [String]? = nil) -> [SpareFilament] {
+        if let approved {
+            let ids = Set(approved)
+            return library.filter { ids.contains($0.id) }
+        }
         guard let loaded else { return library }
         return library.filter { family($0.material) == family(loaded) }
     }
@@ -60,11 +64,15 @@ enum FilamentWords {
 /// A library filament in a list: its color as it looks, what it is, and the settings it prints with.
 struct FilamentSummaryRow: View {
     let spool: SpareFilament
+    var loadedBadge: String? = nil
     var body: some View {
         HStack(spacing: 14) {
             SpoolDot(spool, size: 32)
             VStack(alignment: .leading, spacing: 3) {
-                Text(FilamentWords.title(spool)).font(.headline).foregroundStyle(.primary).lineLimit(2)
+                HStack(spacing: 6) {
+                    Text(FilamentWords.title(spool)).font(.headline).foregroundStyle(.primary).lineLimit(2)
+                    if let loadedBadge { LoadedBadge(text: loadedBadge) }
+                }
                 HStack(spacing: 6) {
                     Text(FilamentWords.detail(spool)).font(.caption).foregroundStyle(.secondary)
                     if spool.resolvedOpacity != .opaque { OpacityBadge(opacity: spool.resolvedOpacity) }
@@ -76,6 +84,61 @@ struct FilamentSummaryRow: View {
         .padding(.vertical, 2)
     }
 }
+
+struct LoadedBadge: View {
+    let text: String
+    var body: some View {
+        Text(text).font(.caption2.weight(.semibold)).foregroundStyle(.tint)
+            .padding(.horizontal, 7).padding(.vertical, 2).background(.tint.opacity(0.14), in: .capsule).fixedSize()
+    }
+}
+
+/// Pure helpers for combining live printer slots with saved Filament Library profiles without conflating them.
+enum FilamentLibraryInventory {
+    /// Picks one scoped printer without starting the rest of the farm: preferred → default → first online reporting spools → first printer.
+    static func scopedPrinter(from destinations: [PrinterDestination], preferred: String? = nil, savedDefault: String? = nil) -> PrinterDestination? {
+        if let preferred, let match = destinations.first(where: { $0.id == preferred }) { return match }
+        if let savedDefault, let match = destinations.first(where: { $0.id == savedDefault }) { return match }
+        return destinations.first(where: { !$0.isOffline && $0.capabilities?.filaments != "none" })
+            ?? destinations.first(where: { !$0.isOffline })
+            ?? destinations.first
+    }
+
+    /// Maps each saved profile ID to the ordered live slot labels that uniquely reference it via `libraryFilamentId`.
+    /// Older companions omit `libraryFilamentId` (nil), yielding an empty map rather than guessing.
+    static func loadedSlotLabelsByLibraryId(in report: LoadedSpools?, saved: [SpareFilament]) -> [String: [String]] {
+        guard let report else { return [:] }
+        let savedIds = Set(saved.map(\.id))
+        var result: [String: [String]] = [:]
+        for spool in report.filaments.sorted(by: { $0.slot < $1.slot }) {
+            guard let id = spool.libraryFilamentId, !id.isEmpty, savedIds.contains(id) else { continue }
+            result[id, default: []].append(spool.shortSlotLabel)
+        }
+        return result
+    }
+
+    static func loadedBadge(for savedId: String, matches: [String: [String]]) -> String? {
+        guard let slots = matches[savedId], !slots.isEmpty else { return nil }
+        return "Loaded · \(slots.joined(separator: ", "))"
+    }
+
+    static func matchesLoaded(_ spool: PrinterFilament, _ query: String) -> Bool {
+        let words = query.split(whereSeparator: \.isWhitespace)
+        if words.isEmpty { return true }
+        let text = [spool.slotLabel, spool.shortSlotLabel, spool.spoolName, spool.name, spool.material, spool.colour, spool.filamentId, spool.resolvedOpacity.title].joined(separator: " ")
+        return words.allSatisfy { text.localizedCaseInsensitiveContains($0) }
+    }
+
+    static func matchesUnavailable(_ spool: UnavailableSpool, _ query: String) -> Bool {
+        let words = query.split(whereSeparator: \.isWhitespace)
+        if words.isEmpty { return true }
+        let text = [spool.label, spool.title, spool.name, spool.material, spool.colour, spool.filamentId, spool.reason, spool.resolvedOpacity.title].compactMap { $0 }.joined(separator: " ")
+        return words.allSatisfy { text.localizedCaseInsensitiveContains($0) }
+    }
+}
+
+/// Generation-guarded state for one printer's live spool read, discarding out-of-order/overlapping replies.
+typealias LiveSpoolsState = PrinterInventoryState<PrinterFilament>
 
 struct OpacityBadge: View {
     let opacity: FilamentOpacity

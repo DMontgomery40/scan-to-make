@@ -22,13 +22,13 @@ import {objectStatus, projectTitle} from '../events/words.js';
 import {ObjectNotFoundError, type ObjectPass, type StmObject} from './store.js';
 import {RECONSTRUCTION_FAILED} from './reconstruct.js';
 import {canRetryPass, displayedStop, lastDesignPass, passWords} from './pass-end.js';
-import {ControlFailure, parameters} from '../local-control-protocol.js';
+import {ControlFailure, MAX_REQUEST_BYTES, parameters} from '../local-control-protocol.js';
 import {PrinterSetupError, type PrinterSetup} from '../printing/setup.js';
 
 const READ: RemoteScope = 'projects:read', WRITE: RemoteScope = 'captures:import', PRINT: RemoteScope = 'printer-handoff:use';
 const MAX_SCAN = 64 * 1024 * 1024, MAX_PHOTO = 25 * 1024 * 1024, MAX_JSON = 16 * 1024;
 const MAX_DEPTH = 8 * 1024 * 1024;
-const PATH = /^\/v1\/objects(?:\/([0-9a-f-]{36})(?:\/(scan|model|ask|plate-selection|settings|duplicate|make-from-scan|locate|photos|capture|capture-manifest|capture-depth|capture-camera|reconstruction|reconstruction-preview\.stl|start|cancel-pass|corrections|closeup|print|print\/pause|print\/resume|print\/cancel|estimate|camera\.jpg|prints\/[0-9a-f-]{36}\/frames\/[0-9a-f-]{36}\.jpg|asks\/[0-9a-f-]{36}\.jpg|filaments|colour-mapping|print-confirmation|printer|model\.stl|current\/(?:parts\/)?[^/]+|original\/[0-9]+|passes\/[^/]+\/activity|(?:renders|photos|capture|scan|pictures)\/[^/]+|versions\/[0-9a-f-]{36}\/(?:[^/]+|(?:renders|pictures|parts)\/[^/]+)))?)?$/;
+const PATH = /^\/v1\/objects(?:\/([0-9a-f-]{36})(?:\/(scan|model|ask|plate-selection|settings|duplicate|make-from-scan|locate|photos|capture|capture-manifest|capture-depth|capture-camera|reconstruction|reconstruction-preview\.stl|start|cancel-pass|corrections|closeup|print|print\/pause|print\/resume|print\/cancel|estimate|estimate\/cached|camera\.jpg|prints\/[0-9a-f-]{36}\/frames\/[0-9a-f-]{36}\.jpg|asks\/[0-9a-f-]{36}\.jpg|filaments|colour-mapping|print-confirmation|printer|model\.stl|current\/(?:parts\/)?[^/]+|original\/[0-9]+|passes\/[^/]+\/activity|(?:renders|photos|capture|scan|pictures)\/[^/]+|versions\/[0-9a-f-]{36}\/(?:[^/]+|(?:renders|pictures|parts)\/[^/]+)))?)?$/;
 const PRINTER_CAMERA = /^\/v1\/objects\/printers\/([A-Za-z0-9_-]{1,256})\/camera\.jpg$/;
 /** Settings -> Printers: the printer MCP's connection (`route`) and which MCP a printer uses (`mcp`). */
 const PRINTER_CHOICE = /^\/v1\/objects\/printers\/([A-Za-z0-9_-]{1,256})\/(route|mcp|default)$/;
@@ -195,6 +195,31 @@ type Result = NonNullable<StmObject['current']>;
 const severalPlates = (result: Result | undefined) => (result?.plateFile?.plates.length ?? 0) > 1;
 /** A design's only plate is no choice, whatever its number: clients draw a picker for any plates they are given. */
 function withoutLonePlate(result: Result): Result {
+  if(result.installation) {
+    const {installation:_installation,...rest}=result;
+    // This is an offer to place components. There is no assembly to
+    // render until the engine verifies every transform.
+    result=_installation.inputSha256 && !_installation.poses && !rest.assembly
+      ? {...rest,placementLayout:true} : rest;
+  }
+  if(result.placement) {
+    const {placement:_placement,...rest}=result;
+    result=rest;
+  }
+  if(result.assembly) {
+    const {modelSha256:_modelSha256,scanSha256:_scanSha256,groups:_groups,subjects:_subjects,recipe:_recipe,capture:_capture,layoutChecked:_checked,previousSeats:_previousSeats,...assembly}=result.assembly;
+    result={...result,assembly};
+  }
+  // A pre-upgrade CAD pass may have saved seats against the installed
+  // design while exporting the print layout as its merged STL. Do not
+  // let an older client pair them while recovery runs.
+  // Legacy clients apply only rigid transforms. Even during packing a
+  // scale-corrected pose may only travel on the installed-view channel.
+  if(result.seats && (result.seats.some(s=>s.sizeReference) ||
+      (!result.assembly && (result.togetherNotice || (result.model?.toLowerCase().endsWith('.3mf') && result.design))))){
+    const {seats:_seats,...rest}=result;
+    result=rest;
+  }
   if (!result.plateFile || severalPlates(result)) return result;
   const {plateFile: _plateFile, ...rest} = result;
   return rest;
@@ -226,7 +251,8 @@ export function publicObject(stored: StmObject, caller: 'local' | {deviceId?: st
   const plates = keptFile(object) || severalPlates(object.current) ? projectPlates(object) : undefined;
   const designId = recordedDesign(object);
   if (shown.current) shown.current = {...withoutLonePlate(shown.current), ...(designId ? {designId} : {})};
-  if (shown.versions) shown.versions = shown.versions.map(version => ({...version, result: withoutLonePlate(version.result)}));
+  if (shown.versions) shown.versions = shown.versions.map(version => ({...version,
+    result:{...withoutLonePlate(version.result),...(object.kind==='fit' && object.scan?{versionPlacement:true}:{})}}));
   if (plates && shown.current) {
     const parts = galleryParts(object, plates);
     if (parts !== shown.current.parts) shown.current = {...shown.current, parts};
@@ -364,6 +390,15 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           });
           if (!parsed.success) throw new HttpFailure(400, 'invalid-request');
           return send(response, 200, await service.filamentPresets(parsed.data));
+        }
+        if (url.pathname === '/v1/filaments/lab') {
+          if (request.method !== 'POST') throw new HttpFailure(405, 'method-not-allowed');
+          await authorize(READ);
+          const parsed = parameters['filaments.lab'].safeParse(await json<unknown>(request, MAX_REQUEST_BYTES));
+          if (!parsed.success) throw new HttpFailure(400, 'invalid-request');
+          if (parsed.data.action !== 'list') await authorize(SETTINGS);
+          if (parsed.data.action === 'project') await authorize(WRITE);
+          return send(response, 200, await service.materialLab(parsed.data));
         }
         if (url.pathname === '/v1/filaments/import') {
           if (request.method !== 'POST') throw new HttpFailure(405, 'method-not-allowed');
@@ -642,11 +677,14 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           // served here (renders by name under renders/). model.stl stays the file that prints.
           const model = object.current?.model;
           // For a multi-part design only the merged mesh: its 3MF comes from model.stl, as the doc says (review of #770).
-          const allowed = [...(!model?.startsWith('current/') ? [] : model.toLowerCase().endsWith('.3mf') ? (object.kind !== 'published' ? ['current/model.stl'] : []) : [model]),
+          const pose = object.current?.assembly;
+          const allowed = [...(pose?.mesh === 'current/use.stl' ? [pose.mesh] : []),
+            ...(pose?.scene === 'current/together.usdz' ? [pose.scene] : []),
+            ...(!model?.startsWith('current/') ? [] : model.toLowerCase().endsWith('.3mf') ? (object.kind !== 'published' ? ['current/model.stl'] : []) : [model]),
             // #691: each part's own mesh, drawn in its colour (a designer's 3MF's too).
             ...(galleryParts(object, projectPlates(object)) ?? []).map(part => part.mesh)];
           if (!allowed.includes(action)) throw new HttpFailure(404, 'not-found');
-          await exportFile(request, response, service.dir(id), action, {'content-type': action.toLowerCase().endsWith('.3mf') ? 'model/3mf' : 'model/stl', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff'}, header('if-none-match'));
+          await exportFile(request, response, service.dir(id), action, {'content-type': action === 'current/together.usdz' ? 'model/vnd.usdz+zip' : action.toLowerCase().endsWith('.3mf') ? 'model/3mf' : 'model/stl', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff'}, header('if-none-match'));
           return;
         }
         if (action.startsWith('versions/')) {
@@ -655,9 +693,11 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           const object = await service.snapshotForMedia(id);
           // A sealed design's own files: its model (and the merged STL sealed beside a multi-part 3MF), renders and pictures.
           const allowed = object.versions?.flatMap(v => [v.result.model, `${v.result.model.split('/').slice(0, -1).join('/')}/model.stl`, ...v.result.renders, ...Object.values(v.pictures ?? {}),
+            ...(v.result.assembly?.mesh === 'versions/' + v.id + '/use.stl' ? [v.result.assembly.mesh] : []),
+            ...(v.result.assembly?.scene === 'versions/' + v.id + '/together.usdz' ? [v.result.assembly.scene] : []),
             ...(v.result.parts ?? []).map(part => part.mesh)]);
           if (!allowed?.includes(action)) throw new HttpFailure(404, 'not-found');
-          await exportFile(request, response, service.dir(id), action, {'content-type': action.endsWith('.png') ? 'image/png' : action.endsWith('.3mf') ? 'model/3mf' : 'model/stl', 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff'}, header('if-none-match'));
+          await exportFile(request, response, service.dir(id), action, {'content-type': action.endsWith('/together.usdz') ? 'model/vnd.usdz+zip' : action.endsWith('.png') ? 'image/png' : action.endsWith('.3mf') ? 'model/3mf' : 'model/stl', 'cache-control': /\/(use\.stl|together\.usdz)$/.test(action)?'private, no-store':'private, max-age=86400', 'x-content-type-options': 'nosniff'}, header('if-none-match'));
           return;
         }
         if (action.startsWith('pictures/')) {
@@ -695,11 +735,22 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
         if (action === 'estimate') {
           if (method !== 'POST') throw new HttpFailure(405, 'method-not-allowed');
           await authorize(PRINT);
-          const input = await json<unknown>(request);
+          const input = await json<unknown>(request, MAX_REQUEST_BYTES);
           const parsed = parameters['objects.estimate'].safeParse({...(input && typeof input === 'object' && !Array.isArray(input) ? input : {}), id});
           if (!parsed.success || (input && typeof input === 'object' && Object.hasOwn(input, 'id'))) throw new HttpFailure(400, 'invalid-request');
           const {id: _id, ...estimate} = parsed.data;
-          return send(response, 200, await service.estimate(id, estimate));
+          const clientId = estimate.clientId ?? header('x-scan-device');
+          return send(response, 200, await service.estimate(id, {...estimate, ...(clientId ? {clientId} : {})}));
+        }
+        if (action === 'estimate/cached') {
+          if (method !== 'POST') throw new HttpFailure(405, 'method-not-allowed');
+          await authorize(PRINT);
+          const input = await json<unknown>(request, MAX_REQUEST_BYTES);
+          const parsed = parameters['objects.cachedEstimate'].safeParse({...(input && typeof input === 'object' && !Array.isArray(input) ? input : {}), id});
+          if (!parsed.success || (input && typeof input === 'object' && Object.hasOwn(input, 'id'))) throw new HttpFailure(400, 'invalid-request');
+          const {id: _id, ...estimate} = parsed.data;
+          const clientId = estimate.clientId ?? header('x-scan-device');
+          return send(response, 200, await service.cachedEstimate(id, {...estimate, ...(clientId ? {clientId} : {})}));
         }
         if (action.startsWith('print/')) {
           if (method !== 'POST') throw new HttpFailure(405, 'method-not-allowed');
@@ -746,10 +797,12 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           }
           case 'ask': {
             // A choice Ask's answer (PR 7): {askId, choices: [optionId]}.
-            const input = await json<{askId?: unknown; choices?: unknown}>(request);
+            const input = await json<{askId?: unknown; choices?: unknown; text?: unknown}>(request);
             if (typeof input.askId !== 'string' || !/^[0-9a-f-]{36}$/.test(input.askId) || !Array.isArray(input.choices) || input.choices.length > 32
               || input.choices.some(choice => typeof choice !== 'string' || choice.length > 64)) throw new HttpFailure(400, 'invalid-request');
-            object = await service.answerAsk(id, input.askId, input.choices as string[]);
+            if (input.text !== undefined && (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 2000 || input.choices.length))
+              throw new HttpFailure(400, 'invalid-request');
+            object = await service.answerAsk(id, input.askId, input.choices as string[], input.text);
             break;
           }
           case 'model': {
@@ -831,7 +884,13 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
             return send(response, 201, {object: shown(await service.makeFromScan(id, made))});
           }
           // Where the scanned object sits in a fit part made before passes said (docs/protocols/seats.md).
-          case 'locate': { await json<unknown>(request); object = await service.locate(id); break; }
+          case 'locate': {
+            const value=await json<{versionId?:unknown;refresh?:unknown}>(request);
+            if(value?.refresh!==undefined && typeof value.refresh!=='boolean')throw new HttpFailure(400,'invalid-request');
+            const versionId=value?.versionId;
+            if(versionId!==undefined&&(typeof versionId!=='string'||!/^[a-f0-9-]{8,64}$/i.test(versionId)))throw new HttpFailure(400,'invalid-request');
+            object=await service.locate(id,versionId,value?.refresh);break;
+          }
           case 'corrections': {
             const {note, photoNames, messageId} = await json<{note?: unknown; photoNames?: unknown; messageId?: unknown}>(request);
             if (typeof note !== 'string' || !note.trim() || note.length > 4000) throw new HttpFailure(400, 'invalid-request');
@@ -854,7 +913,7 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
             break;
           }
           case 'print': {
-            const input = await json<unknown>(request);
+            const input = await json<unknown>(request, MAX_REQUEST_BYTES);
             if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpFailure(400, 'invalid-request');
             const parsed = parameters['objects.print'].safeParse({...(input as object), id});
             if (!parsed.success || Object.hasOwn(input, 'id')) throw new HttpFailure(400, 'invalid-request');

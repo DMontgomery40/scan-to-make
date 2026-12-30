@@ -31,7 +31,7 @@ const selection = {
   bedType: 'textured_plate', material: 'PLA', plateIndex: 0,
 };
 
-async function setup(t, {progress = false, route, mode = 'bambu', backend = 'bambu-printer-mcp', answer = 'accept', relayTimeoutMs = 5000, choice, dispatch, ephemeral = false, noColour = false, crypto = false, noConnectionType = false, settings = false, supports = false, remote = false, slicer, slicerResult, noSlicerReport = false, noSlicedFacts = false, laidFlat, slicedBytes, slicing, ownProcess, ownProcessArgs, noPlates = false, upload, timeouts} = {}) {
+async function setup(t, {cache, progress = false, route, mode = 'bambu', backend = 'bambu-printer-mcp', answer = 'accept', relayTimeoutMs = 5000, choice, dispatch, ephemeral = false, noColour = false, crypto = false, noConnectionType = false, settings = false, supports = false, remote = false, slicer, slicerResult, noSlicerReport = false, noSlicedFacts = false, laidFlat, slicedBytes, slicing, ownProcess, ownProcessArgs, noPlates = false, upload, timeouts, processNote, reply} = {}) {
   const root = await mkdtemp(join(tmpdir(), 'printer-handoff-'));
   t.after(() => rm(root, {recursive: true, force: true}));
   const log = join(root, 'calls.jsonl');
@@ -42,7 +42,7 @@ async function setup(t, {progress = false, route, mode = 'bambu', backend = 'bam
   const config = {
     backend,
     process: {command: process.execPath, args: [fixture, mode, log], cwd: root,
-      env: {...(progress ? {HANDOFF_FIXTURE_PROGRESS: '1'} : {}), ...(slicedBytes ? {HANDOFF_FIXTURE_SLICED_FILE: join(root, 'fixture-output.3mf')} : {}), ...(laidFlat !== undefined ? {HANDOFF_FIXTURE_LAID_FLAT: String(laidFlat)} : {}), ...(slicerResult ? {HANDOFF_FIXTURE_SLICER_RESULT: join(slicerResults, `${slicerResult}.json`)} : {}), ...(noSlicerReport ? {HANDOFF_FIXTURE_NO_SLICER_REPORT: '1'} : {}), ...(noSlicedFacts ? {HANDOFF_FIXTURE_NO_SLICED_FACTS: '1'} : {}), ...(settings ? {HANDOFF_FIXTURE_SLICE_SETTINGS:'1'} : {}), ...(supports ? {HANDOFF_FIXTURE_SUPPORTS:'1'} : {}), ...(slicing ? {HANDOFF_FIXTURE_SLICING: slicing} : {}), ...(remote ? {HANDOFF_FIXTURE_REMOTE:'1'} : {}), ...(noConnectionType ? {HANDOFF_FIXTURE_NO_CONNECTION_TYPE:'1'} : {}), ...(crypto ? {HANDOFF_FIXTURE_CRYPTO:'1'} : {}), ...(route ? {HANDOFF_FIXTURE_ROUTE: JSON.stringify(route)} : {}), ...(dispatch ? {HANDOFF_FIXTURE_DISPATCH: dispatch} : {}), ...(ephemeral ? {HANDOFF_FIXTURE_EPHEMERAL: '1'} : {}), ...(noColour ? {HANDOFF_FIXTURE_NO_COLOUR:'1'} : {}), ...(ownProcess ? {HANDOFF_FIXTURE_OWN_PROCESS: ownProcess} : {}), ...(ownProcessArgs ? {HANDOFF_FIXTURE_OWN_PROCESS_ARGS: ownProcessArgs} : {}), ...(noPlates ? {HANDOFF_FIXTURE_NO_PLATES: '1'} : {}), ...(upload ? {HANDOFF_FIXTURE_UPLOAD: JSON.stringify({gapsMs: upload})} : {})}},
+      env: {...(cache ? {HANDOFF_FIXTURE_CACHE:cache} : {}), ...(reply ? {HANDOFF_FIXTURE_VERDICT:JSON.stringify(reply)} : {}), ...(processNote ? {HANDOFF_FIXTURE_PROCESS_NOTE:processNote} : {}), ...(progress ? {HANDOFF_FIXTURE_PROGRESS: '1'} : {}), ...(slicedBytes ? {HANDOFF_FIXTURE_SLICED_FILE: join(root, 'fixture-output.3mf')} : {}), ...(laidFlat !== undefined ? {HANDOFF_FIXTURE_LAID_FLAT: String(laidFlat)} : {}), ...(slicerResult ? {HANDOFF_FIXTURE_SLICER_RESULT: join(slicerResults, `${slicerResult}.json`)} : {}), ...(noSlicerReport ? {HANDOFF_FIXTURE_NO_SLICER_REPORT: '1'} : {}), ...(noSlicedFacts ? {HANDOFF_FIXTURE_NO_SLICED_FACTS: '1'} : {}), ...(settings ? {HANDOFF_FIXTURE_SLICE_SETTINGS:'1'} : {}), ...(supports ? {HANDOFF_FIXTURE_SUPPORTS:'1'} : {}), ...(slicing ? {HANDOFF_FIXTURE_SLICING: slicing} : {}), ...(remote ? {HANDOFF_FIXTURE_REMOTE:'1'} : {}), ...(noConnectionType ? {HANDOFF_FIXTURE_NO_CONNECTION_TYPE:'1'} : {}), ...(crypto ? {HANDOFF_FIXTURE_CRYPTO:'1'} : {}), ...(route ? {HANDOFF_FIXTURE_ROUTE: JSON.stringify(route)} : {}), ...(dispatch ? {HANDOFF_FIXTURE_DISPATCH: dispatch} : {}), ...(ephemeral ? {HANDOFF_FIXTURE_EPHEMERAL: '1'} : {}), ...(noColour ? {HANDOFF_FIXTURE_NO_COLOUR:'1'} : {}), ...(ownProcess ? {HANDOFF_FIXTURE_OWN_PROCESS: ownProcess} : {}), ...(ownProcessArgs ? {HANDOFF_FIXTURE_OWN_PROCESS_ARGS: ownProcessArgs} : {}), ...(noPlates ? {HANDOFF_FIXTURE_NO_PLATES: '1'} : {}), ...(upload ? {HANDOFF_FIXTURE_UPLOAD: JSON.stringify({gapsMs: upload})} : {})}},
     selection,
     ...(slicer ? {slicer} : {}),
     timeouts: {connectMs: 5000, toolMs: 5000, elicitationMs: relayTimeoutMs, ...timeouts},
@@ -1181,4 +1181,136 @@ test('HandoffBundleStore.prune removes only old unreferenced terminal bundles an
   }
   assert.ok(!onDisk.has(oldPrinted));
   assert.ok(!onDisk.has(oldFailed));
+});
+
+test('process observations reach the preview without creating a confirmation', async t => {
+  const note = 'The infill also rotated to match the requested surface.';
+  const f = await setup(t, {processNote:note});
+  const result = await f.runner.estimate({stlPath:f.stlPath});
+  assert.equal(result.processNote,note);
+  assert.equal(result.engineeringNote,'Local settings include wall_loops. Check the loaded region.');
+  assert.equal(result.slicerWarning,undefined);
+  assert.equal(result.sliced.slicerWarning,undefined);
+  assert.equal(f.seen.length,0);
+});
+
+test("inspect the verdict before any path and keep the native warning separate from process advice",async t=>{
+  const warning='The slicer found an unsupported cantilever.';
+  const refusal="There is no first layer on this plate.";
+  for(const [reply,code,message] of [
+    [{slicer_report:{failed:true,message:refusal}},'slicer-error',refusal],
+    [{slicer_report:{failed:true}},'slicer-error',/slicer refused/i],
+    [{slicer_report:{failed:true,slicer_message:'native diagnostic'},isError:true},'slicer-error',/slicer refused/i],
+    ...[null,[],{},'warn',{failed:0},{failed:'false'},{failed:false,message:['warning']},
+       {failed:false,slicer_message:27},{failed:false,plate_count:0},{failed:false,plate_count:1.5}]
+       .map(slicer_report=>[{slicer_report,path:true},'slicer-report-unavailable',/update/i]),
+    [{status:'error',code:'process-mismatch',tool:'slice_stl',isError:true,slicer_report:{failed:false,message:warning},
+     message:'Slice completed. Requested 4 walls. The plate uses 2. '+warning},'slicer-error',/Requested 4 walls.*uses 2.*cantilever/]
+  ]){
+    const f=await setup(t,{reply});
+    await assert.rejects(f.runner.run({stlPath:f.stlPath}),e=>{
+      assert.equal(e.code,code);if(typeof message==='string')assert.equal(e.detail,message);else assert.match(e.detail,message);
+      return true;
+    });
+    assert.deepEqual((await f.calls()).filter(call=>call.tool).map(c=>c.tool),['slice_stl']);
+  }
+  for(const key of ['message','slicer_message']){
+    const note='Use the actual skin thickness to calculate bending.';
+    const f=await setup(t,{answer:'decline',reply:{path:true,slicer_report:{failed:false,[key]:warning},process_plan:{note}}});
+    const shown=await f.runner.estimate({stlPath:f.stlPath});
+    assert.equal(shown.slicerWarning,warning);assert.equal(shown.processNote,note);
+    assert.equal(f.seen.length,0);
+    await assert.rejects(f.runner.run({stlPath:f.stlPath,presliced:shown.sliced,expectedSha256:shown.sliced.sha256}),{code:'slicer-warning-declined'});
+    assert.deepEqual(f.seen.map(e=>e.message),[warning]);
+    assert.equal((await f.calls()).filter(c=>c.tool==='slice_stl').length,1);
+    assert.equal((await f.calls()).filter(c=>c.tool==='print_3mf').length,0);
+  }
+});
+
+test("an automatic profile switch is shown next to engineering advice without asking to override it",async t=>{
+  const advice="The slicer switched the process profile from Fine to Standard.";
+  const note="The deposited direction ran at 45°.";
+  const f=await setup(t,{reply:{path:true,slicer_report:{failed:false,advice},process_plan:{note}}});
+  const shown=await f.runner.estimate({stlPath:f.stlPath});
+  assert.equal(shown.processNote,advice+" "+note);
+  assert.equal(shown.slicerWarning,undefined);
+  assert.equal(f.seen.length,0);
+});
+
+const markedDesign=(name='counterpart_inserts')=>Buffer.from(zipSync({
+  ...unzipSync(sixPlates()),['Metadata/'+name+'.config']:strToU8('owned by the printer service')
+}));
+const markedSlice=()=>Buffer.from(zipSync({
+  'Metadata/plate_1.gcode':strToU8('; previously checked slice'),
+  'Metadata/counterpart_assembly.config':strToU8('portable guide')
+}));
+const guideFixture=(plate=1)=>({version:1,verified:true,plate,title:'Fit both magnets',steps:[
+  {title:'Prepare the inserts',detail:'Check both poles.'},
+  {layer:17,title:'Place in the open recesses',detail:'North up on the left.',mapPng:PNG_1PX.toString('base64')}
+]});
+
+test('a prepared plate reopens with the checked stops on both a fresh slice and a preview replay',async t=>{
+  const plan=guideFixture();
+  const f=await setup(t,{settings:true,slicedBytes:markedSlice(),
+    reply:{path:true,insert_plan:plan,inspectionPlan:plan}});
+  const stlPath=join(f.root,'bracket.3mf');
+  await writeFile(stlPath,markedDesign());
+  const shown=await f.runner.estimate({stlPath});
+  assert.deepEqual(shown.insertPlan,plan);
+  assert.equal(f.seen.length,0,'opening a guide adds no question');
+  const again=await f.runner.run({stlPath,expectedSha256:shown.sliced.sha256,presliced:shown.sliced});
+  assert.deepEqual(again.insertPlan,plan);
+  assert.equal((await f.calls()).filter(c=>c.tool==='slice_stl').length,1);
+  assert.equal((await f.calls()).filter(c=>c.tool==='print_3mf').length,1);
+  assert.equal(f.seen.length,1,'only the fixture printer confirmation');
+});
+
+test('unrecognized hardware on an older service never prints an empty closed pocket',async t=>{
+  for(const reply of [{path:true},{path:true,insert_plan:guideFixture()},
+      {path:true,inspectionPlan:guideFixture(2)},
+      {path:true,inspectionPlan:{...guideFixture(),verified:false}},
+      {path:true,inspectionPlan:{...guideFixture(),steps:[]}},
+      {path:true,inspectionPlan:guideFixture(),insert_plan:{...guideFixture(),title:'Different count'}}]){
+    const f=await setup(t,{settings:true,slicedBytes:markedSlice(),reply});
+    const stlPath=join(f.root,'coupler.3mf');
+    await writeFile(stlPath,markedDesign());
+    await assert.rejects(f.runner.run({stlPath}),{code:'slicer-error'});
+    assert.ok(!(await f.calls()).some(c=>['print_3mf','upload_gcode'].includes(c.tool)));
+  }
+});
+test('replay detects a missing guide from the prepared bytes even if the original source has no marker',async t=>{
+  const f=await setup(t,{settings:true});
+  await assert.rejects(f.runner.run({stlPath:f.stlPath,presliced:{bytes:markedSlice(),extension:'.3mf'}}),{code:'slicer-error'});
+  assert.ok(!(await f.calls()).some(c=>c.tool==='print_3mf'));
+});
+test('a malformed illustration cannot replace the usable written guide',async t=>{
+  const plan=guideFixture();plan.steps[1].mapPng='untrusted';
+  const f=await setup(t,{settings:true,slicedBytes:markedSlice(),reply:{path:true,insert_plan:plan,inspectionPlan:plan}});
+  const shown=await f.runner.estimate({stlPath:f.stlPath});
+  assert.equal(shown.insertPlan.steps[1].detail,plan.steps[1].detail);
+  assert.equal(shown.insertPlan.steps[1].mapPng,undefined);
+});
+
+test('a lookup without advertised support leaves the slicer idle',async t=>{
+  const f=await setup(t);
+  assert.equal(await f.runner.lookupEstimate({stlPath:f.stlPath}),undefined);
+  assert.equal((await f.calls()).some(c=>c.tool==='slice_stl'),false);
+});
+test('a cold lookup never falls back to a slice or dispatch',async t=>{
+  const f=await setup(t,{cache:'miss'});
+  assert.equal(await f.runner.lookupEstimate({stlPath:f.stlPath}),undefined);
+  const attempts=(await f.calls()).filter(c=>['slice_stl','inspect_print_file','print_3mf'].includes(c.tool));
+  assert.deepEqual(attempts.map(c=>[c.tool,c.arguments.cache_only]),[['slice_stl',true]]);
+});
+test('a warm lookup inspects exactly the requested settings and warning',async t=>{
+  const f=await setup(t,{cache:'hit',supports:true,processNote:'Checked local settings'});
+  const q={stlPath:f.stlPath,slicer:{enableSupport:false,processIntent:{goals:['clear-through']}}};
+  const saved=await f.runner.lookupEstimate(q);
+  assert.equal(saved.processNote,'Checked local settings');
+  assert.ok(saved.sliced.bytes.length>0);
+  await f.runner.estimate(q);
+  const calls=await f.calls(),[lookup,regular]=calls.filter(c=>c.tool==='slice_stl');
+  assert.equal(calls.filter(c=>c.tool==='inspect_print_file').length,2);
+  assert.deepEqual(lookup.arguments,{...regular.arguments,cache_only:true});
+  assert.equal(calls.some(c=>c.tool==='print_3mf'),false);
 });

@@ -141,6 +141,8 @@ export interface StmObject {
   title?: string;
   /** Curated starter identity; never inherited by Duplicate. */
   starterId?: string;
+  /** The printer engine's fixed coupon process only applies to these exact unsliced bytes. */
+  specimen?: {sha256:string; process:import('./material-lab.js').SpecimenProcess; binding?:import('./material-lab.js').SpecimenBinding};
   /** Make something that fits, or copy an object. */
   kind?: 'fit' | 'copy' | 'published';
   /** The published model this project prints, credited on the project page (`thumbnail` relative to its folder). */
@@ -265,8 +267,43 @@ export interface StmObject {
      * made it said (docs/protocols/seats.md). Absent for a model with no scan to fit, or one whose pass didn't say.
      */
     seats?: import('./seats.js').Seat[];
+    /** Optional gallery explanation for a fit that cannot yet be shown. */
+    togetherNotice?:string;
+    /** Added only to the public view of a kit whose merged STL has been checked. */
+    placementLayout?:true;
+    /** An older layout can contain independently movable pieces. Their
+     * transforms are for the gallery alone. Never alter the model file. */
+    installation?: {source:string;inputSha256?:string;scanSha256?:string;parts:{index:number;faces:number;bounds_mm:number[][]}[];
+      prior?:import('./seats.js').Seat[];poses?:import('./seats.js').Seat[]};
+    /** Local proof for an explicit placement. The printable file,
+     * display frame and capture may each change independently. */
+    placement?: {frame:'model'|'use';meshSha256:string;modelSha256:string;scanSha256:string;pendingLayout?:true;
+      seats:import('./seats.js').Seat[]};
+    /** Display only. These seats are in use() coordinates, not the print
+     * layout. Clients that only understand model seats must not mix them. */
+    assembly?: {
+      mesh: string; sha256: string; modelSha256?: string;
+      seats?: import('./seats.js').Seat[];
+      scene?: string; sceneBytes?: number; sceneSha256?: string;
+      scanScale?: number;
+      /** Retained for recovery when a legacy placement's frame cannot be proved. Not a display pose. */
+      previousSeats?:import('./seats.js').Seat[];
+      scanSha256?: string;
+      capture?: {sha256:string;format?:number;support:import('../capture-converter.js').CaptureSupport|null};
+      frame?: 'use'|'model';
+      /** A standalone model was checked for independently movable pieces. */
+      layoutChecked?: boolean;
+      recipe?: string;
+      groups?: {triangles:number;filament:number}[];
+      subjects?: {name:string;bounds_mm:number[][]}[];
+    };
     /** The designer's supports choice for this model, sent to the slicer as it is. */
     supports?: import('../touchup/runner.js').TouchupSupports;
+    processIntent?: import('../touchup/runner.js').TouchupResult['processIntent'];
+    processSuggested?: true;
+    /** Accepted process on this printer. Each entry also binds the plate and exact model bytes. */
+    designPrinterKey?: string;
+    designSlices?: import('../touchup/runner.js').DesignSlice[];
     engine?: SavedEngine;
     /**
      * The design source a pass keeps for the next "Ask for changes", relative paths: Fusion's `design.f3d` and
@@ -309,6 +346,7 @@ export interface StmObject {
     /** The print was handed to Bambu Connect: the person finishes it there. */
     sentVia?: 'bambu-connect';
     settings?: PrintSettings;
+    insertPlan?: import('@scan-to-make/contracts/counterpart').PrintEstimate['insertPlan'];
     /**
      * The spools this print uses, as the printer MCP reported them when it was sent (colour `#RRGGBB`, material, name):
      * one for a one-spool print, one per model filament (`index`) for a multi-part model. The result is drawn in them.

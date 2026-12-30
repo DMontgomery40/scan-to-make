@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 mac=$(cd "$(dirname "$0")/.." && pwd)
-# One trunk: the payload (and so the installed app) comes only from a clean commit on origin/main.
+# Local developer builds may supply an explicit source archive under a logged override.
 head=$("$mac/../../scripts/trunk_guard.sh" 'the Mac payload')
 if [ -n "${SOURCE_ARCHIVE:-}" ] && [ -z "${STM_TRUNK_OVERRIDE:-}" ]; then
   echo 'SOURCE_ARCHIVE is not provably from origin/main; build from a main checkout (or set STM_TRUNK_OVERRIDE for local debugging).' >&2

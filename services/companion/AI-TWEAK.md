@@ -15,13 +15,14 @@ that it names. Keys are never written to disk or to the manifest.
 | `none` (default) | nothing; the step is skipped | — |
 | `claude-code` | the user's own `claude -p` | the user's Claude Code login |
 | `codex-cli` | the user's own `codex exec` | the user's Codex login |
+| `antigravity-cli` | the user's own `agy` CLI | the user's Antigravity login |
 | `api` + `SCAN_TO_MAKE_AI_PROVIDER=anthropic` | `claude -p` | the key in `SCAN_TO_MAKE_AI_KEY_ENV` |
 | `api` + `SCAN_TO_MAKE_AI_PROVIDER=openai` | `codex exec` | the key in `SCAN_TO_MAKE_AI_KEY_ENV` |
 | `endpoint` + `SCAN_TO_MAKE_AI_ENDPOINT` | `codex exec` against that URL | optional key in `SCAN_TO_MAKE_AI_KEY_ENV` |
 
 - **Other settings:**
-  - `SCAN_TO_MAKE_AI_MODEL` (Claude: `claude-opus-5-5`; Codex: `gpt-6-astra`);
-  - `SCAN_TO_MAKE_AI_EFFORT` (Codex reasoning effort; default `xhigh`);
+  - `SCAN_TO_MAKE_AI_MODEL` (Claude: `claude-opus-5-5`; Codex: `gpt-6-astra`; Antigravity: `loginModel('antigravity-cli').model`);
+  - `SCAN_TO_MAKE_AI_EFFORT` (reasoning effort for Claude Code, Anthropic API, and Codex; default `xhigh`);
   - `SCAN_TO_MAKE_AI_TIMEOUT_MS` (default and maximum 30 minutes per attempt).
 - **Executables:**
   - `SCAN_TO_MAKE_CLAUDE_PATH` and `SCAN_TO_MAKE_CODEX_PATH`. Without them, the CLI looks on `PATH`, `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. If the selected CLI isn't in any of those, it reads the `PATH` the user's login shell builds (`$SHELL -ilc`, then the account's shell, then `/bin/zsh` on macOS, then `launchctl getenv PATH`), the way T3 Code finds CLIs from a GUI process. Only that `PATH` is kept; nothing else from the shell reaches a run.
@@ -36,7 +37,7 @@ The call gets a fresh, empty temporary folder.
 **Claude Code** runs as:
 
 ```
-claude -p "Reply with the single word OK." --model <model> --dangerously-skip-permissions --setting-sources ''
+claude -p "Reply with the single word OK." --model <model> --effort <effort> --dangerously-skip-permissions --setting-sources ''
   --settings '{"disableAllHooks":true,"autoMemoryEnabled":false,"enabledPlugins":{}}'
   --strict-mcp-config --mcp-config '{"mcpServers":{}}' --output-format stream-json --verbose
 ```

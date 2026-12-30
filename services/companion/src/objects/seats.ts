@@ -1,4 +1,5 @@
 import {readFile} from 'node:fs/promises';
+import type {StmObject} from './store.js';
 
 /**
  * Where the scanned object sits in a fit part (docs/protocols/seats.md): one rigid placement of the scan in the part's
@@ -14,10 +15,16 @@ import {readFile} from 'node:fs/promises';
  * (`translationMm`): exactly the transform `cad_check_fit` takes, so one number set serves both.
  */
 export interface Seat {
+  /** True only when the whole original is replaced, so drawing both
+   * here would put two copies on top of each other. */
+  replacesScan?: true;
   /** "left", "middle", "right": only when there is more than one. */
   name?: string;
   translationMm: [number, number, number];
   rotationDeg: [number, number, number];
+  /** One physical length measured independently on the subject. Calibrate
+   * the capture about its own origin before the rigid placement. */
+  sizeReference?: {label: string; scanMm: number; measuredMm: number};
   /** What the printer MCP's `cad_check_fit` said for this seat, when the worker ran it. Information, never a verdict here. */
   check?: {minimumGapMm?: number; interferenceMm3?: number; clear?: boolean};
 }
@@ -47,22 +54,52 @@ export function parseSeats(raw: unknown, publicText: (text: string) => string = 
       ...(finite(check.interferenceMm3, 1e12) && check.interferenceMm3 >= 0 ? {interferenceMm3: check.interferenceMm3} : {}),
       ...(typeof check.clear === 'boolean' ? {clear: check.clear} : {}),
     } : undefined;
-    seats.push({...(name ? {name} : {}), translationMm, rotationDeg, ...(kept && Object.keys(kept).length ? {check: kept} : {})});
+    let sizeReference: Seat['sizeReference'];
+    if (entry.sizeReference !== undefined) {
+      const q = entry.sizeReference as Record<string, unknown>;
+      if (!q || typeof q.label !== 'string' || !q.label.trim() || q.label.length > 120 ||
+        !finite(q.scanMm, LIMIT_MM) || !finite(q.measuredMm, LIMIT_MM) ||
+        q.scanMm <= 0 || q.measuredMm <= 0 || q.measuredMm < q.scanMm * 0.5 || q.measuredMm > q.scanMm * 2) return undefined;
+      const label = publicText(q.label.trim()).trim();
+      if (!label || label.length > 120) return undefined;
+      sizeReference = {label, scanMm:q.scanMm, measuredMm:q.measuredMm};
+    }
+    // Repeated copies of the same physical object share one scan frame.
+    if (seats.length && JSON.stringify(seats[0]?.sizeReference) !== JSON.stringify(sizeReference)) return undefined;
+    if(entry.replacesScan===true && raw.length!==1)return undefined;
+    seats.push({...(sizeReference ? {sizeReference} : {}),...(entry.replacesScan===true?{replacesScan:true as const}:{}),...(name ? {name} : {}), translationMm, rotationDeg, ...(kept && Object.keys(kept).length ? {check: kept} : {})});
   }
   return seats;
 }
 
-/** The seat as a 4×4 row-major matrix: Rz·Ry·Rx, then the translation (trimesh `euler_matrix(…, 'sxyz')`). */
-export function seatMatrix(seat: Pick<Seat, 'translationMm' | 'rotationDeg'>): number[] {
+/**
+ * Check the recorded size when accepting a new placement. Keep the evidence
+ * with its revision. A later measurement should never move a previous one.
+ */
+export function referenceProblem(object: Pick<StmObject,'fit'|'checkedSizes'>, seats: Seat[]): string | undefined {
+  const q = seats[0]?.sizeReference;
+  if (!q) return;
+  const same = (row:{label:string}) => row.label.trim().toLowerCase() === q.label.toLowerCase();
+  const checked = object.checkedSizes?.find(row=>same(row) && row.certainty==='measured');
+  const known = checked ?? (object.fit?.sizeSource==='measured' ? object.fit.measured?.find(same) : undefined);
+  if (known?.mm !== q.measuredMm ||
+    (checked?.from==='scan' && checked.asked !== undefined && checked.asked !== q.scanMm)) {
+    return 'The scan correction does not match a recorded measurement of this object.';
+  }
+}
+
+/** Row-major 4×4. Calibrate the capture first. Then apply Rz·Ry·Rx and the translation in mm. */
+export function seatMatrix(seat: Pick<Seat, 'translationMm' | 'rotationDeg' | 'sizeReference'>): number[] {
   const [ax, ay, az] = seat.rotationDeg.map(degrees => degrees * Math.PI / 180) as [number, number, number];
   const [cx, sx, cy, sy, cz, sz] = [Math.cos(ax), Math.sin(ax), Math.cos(ay), Math.sin(ay), Math.cos(az), Math.sin(az)];
   const [tx, ty, tz] = seat.translationMm;
+  const k = seat.sizeReference ? seat.sizeReference.measuredMm / seat.sizeReference.scanMm : 1;
   return [
     cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx, tx,
     sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx, ty,
     -sy, cy * sx, cy * cx, tz,
     0, 0, 0, 1,
-  ].map(value => value + 0);
+  ].map((value, i) => (i < 12 && i % 4 !== 3 ? value * k : value) + 0);
 }
 
 export function transformPoint(matrix: number[], [x, y, z]: [number, number, number]): [number, number, number] {

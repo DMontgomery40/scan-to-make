@@ -34,6 +34,7 @@ data class ProjectGallery(val entries: List<Entry>) {
         /** The size chip's word for what it measures. */
         val measures: String, val sizeMm: List<Double>? = null, val photos: List<String> = emptyList(),
     ) {
+        val isPlacementSurface: Boolean get() = kind == Kind.Part || kind == Kind.Plate
         /** "Part · 213 × 43 × 82 mm" when the size is known. */
         fun sizeText(measured: List<Double>? = null): String? = sizeWords(measured ?: sizeMm)?.let { "$measures · $it" }
 
@@ -67,9 +68,15 @@ data class ProjectGallery(val entries: List<Entry>) {
             val entries = parts.map { Entry(it.id, if (it.isPlate) Kind.Plate else Kind.Part, it.label, it.drawing, it.colour, if (it.isPlate) "Plate" else "Part", it.sizeMm) }.toMutableList()
             val scans = scanModels(project, scanOnThisDevice)
             val part = parts.singleOrNull()
-            val seats = project.current?.seats.orEmpty()
+            val pose = project.current?.assembly
+            val seats = pose?.seats ?: project.current?.seats.orEmpty()
+            if (pose != null && project.kind == "fit" && seats.isNotEmpty() && scans.firstOrNull()?.lowercase(Locale.ROOT)?.endsWith(".usdz") == true) {
+                val drawing = if (seats.singleOrNull()?.replacesScan == true) Drawing.Model(pose.mesh)
+                    else Drawing.Assembly(pose.mesh, scans[0], seats)
+                entries += Entry("together", Kind.Together, "Together", drawing, Colour.Neutral, "Together")
+            }
             // Only where it is drawn right today: a USDZ scan. A handheld STL scan gets no Together until the project carries its frame.
-            if (part != null && seats.isNotEmpty() && scans.isNotEmpty() && scans[0].lowercase(Locale.ROOT).endsWith(".usdz")) {
+            if (pose == null && part != null && seats.isNotEmpty() && scans.isNotEmpty() && scans[0].lowercase(Locale.ROOT).endsWith(".usdz")) {
                 val turns = part.drawing is Drawing.Model || part.drawing is Drawing.Parts
                 // A copy's Together is the part in the scan's place (#691, CounterpartKit): the part as it is drawn, never
                 // the scan drawn over it. A fit's is the part (its merged mesh, when drawn part by part) with the object in each seat.
@@ -79,7 +86,7 @@ data class ProjectGallery(val entries: List<Entry>) {
             }
             // A fit laid out on plates is still one fit: its merged mesh, the frame its seats are in, never the plates' parts,
             // which lie where they print. An imported file has no such mesh (`model.stl` is only the chosen one of several STLs).
-            if (parts.size > 1 && parts.all { it.isPlate } && project.kind != "copy" && seats.isNotEmpty() && scans.firstOrNull()?.lowercase(Locale.ROOT)?.endsWith(".usdz") == true) {
+            if (pose == null && parts.size > 1 && parts.all { it.isPlate } && project.kind != "copy" && seats.isNotEmpty() && scans.firstOrNull()?.lowercase(Locale.ROOT)?.endsWith(".usdz") == true) {
                 partMesh(project)?.takeIf { it != "model.stl" }?.let {
                     entries += Entry("together", Kind.Together, "Together", Drawing.Assembly(it, scans[0], seats), Colour.Neutral, "Together")
                 }
@@ -241,8 +248,10 @@ fun Project.still(entry: ProjectGallery.Entry): Still {
  * A part made to fit a scanned object, made before passes said where it sits: the computer can find it. Only for a
  * USDZ scan, the one frame Together is drawn in today.
  */
-val Project.canLocate: Boolean get() = kind == "fit" && scan?.lowercase(Locale.ROOT)?.endsWith(".usdz") == true && current != null &&
-    current.model.lowercase(Locale.ROOT).endsWith(".stl") && current.seats.isNullOrEmpty() &&
+val Project.supportsPlacement: Boolean get() = current?.model?.startsWith("versions/") != true || current.versionPlacement == true
+val Project.canLocate: Boolean get() = supportsPlacement && current?.togetherNotice == null && kind == "fit" && scan?.lowercase(Locale.ROOT)?.endsWith(".usdz") == true && current != null &&
+    (current.model.lowercase(Locale.ROOT).endsWith(".stl") || current.assembly != null || current.placementLayout == true) &&
+    (current.assembly?.seats ?: current.seats).isNullOrEmpty() &&
     state != Project.State.Printing && state != Project.State.TouchingUp
 
 /**

@@ -1,4 +1,5 @@
 import type {CallToolResult, Tool} from '@modelcontextprotocol/sdk/types.js';
+import {DisplayWorkspace} from './display-workspace.js';
 import type {PrinterHandoffConfig} from './config.js';
 import type {ElicitationContext, ElicitationRelay} from './elicitation.js';
 import {PrinterMcpClient, PrinterMcpError, type PrinterToolCallOptions, type PrinterToolCatalog} from './mcp-client.js';
@@ -108,6 +109,7 @@ function sleep(clock: SessionClock, ms: number, signal?: AbortSignal): Promise<v
  * connection is reopened by the next call after the backoff.
  */
 export class PrinterSession {
+  readonly display = new DisplayWorkspace();
   readonly id: string;
   #config: PrinterHandoffConfig;
   readonly #options: PrinterSessionOptions;
@@ -364,7 +366,9 @@ export class PrinterSession {
     const attempt = (async () => {
       let client!: SessionClient;
       const factory: SessionClientFactory = this.#options.clientFactory ?? ((config, opts) => new PrinterMcpClient(config, opts));
-      client = factory(this.#config, {relay: this.#options.relay, onStderr: this.#options.onStderr, onClose: () => this.#lost(client)});
+      const process=this.#config.process;
+      const config={...this.#config,process:{...process,env:this.display.environment(process.env)}};
+      client = factory(config, {relay: this.#options.relay, onStderr: this.#options.onStderr, onClose: () => this.#lost(client)});
       try {
         const catalog = await client.connect();
         if (this.#closed) { await client.close().catch(() => undefined); throw new PrinterMcpError('session-closed'); }

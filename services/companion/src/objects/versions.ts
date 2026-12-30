@@ -147,6 +147,17 @@ export async function sealVersion(object: StmObject, dir: string, result: NonNul
     // Multipart designs keep the merged mesh as well as the printable 3MF.
     const mesh = join(dirname(result.model), 'model.stl');
     if (mesh !== result.model) await copy(mesh, 'model.stl');
+    // Never let a sealed design refer to the next current assembly.
+    const {assembly: pose, ...noPose} = result;
+    if (pose) {
+      const mesh = await copy(pose.mesh, 'use.stl');
+      const scene = pose.scene && await copy(pose.scene, 'together.usdz');
+      const exists = async (path: string) => !reused || await regularFile(dir, join(dir,path));
+      const {scene: _scene, sceneBytes, sceneSha256, ...assembly} = pose;
+      result = mesh && await exists(mesh)
+        ? {...noPose, assembly:{...assembly, mesh, ...(scene && await exists(scene) ? {scene, sceneBytes, sceneSha256} : {})}}
+        : noPose;
+    }
     // #691: each part's own mesh, so a sealed design is drawn in its colours as it was.
     const parts: NonNullable<typeof result.parts> = [];
     for (const part of result.parts ?? []) {

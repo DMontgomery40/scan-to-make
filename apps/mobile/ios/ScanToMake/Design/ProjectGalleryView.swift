@@ -69,13 +69,20 @@ struct ProjectGalleryView: View {
     }
 
     /// What the stage's downloads depend on.
-    private var wantKey: String { "\(project.id)#\(ownMesh ?? "")#\(project.scan ?? "")#\(project.mediaVersionTag)#\(String(describing: project.scanFiles))#\(scenePhase)#\(entry?.id ?? "")#\(Self.partMeshes(entry).joined(separator: ","))" }
+    private var wantKey: String { "\(project.id)#\(ownMesh ?? "")#\(project.scan ?? "")#\(project.mediaVersionTag)#\(String(describing: project.scanFiles))#\(scenePhase)#\(entry?.id ?? "")#\(Self.partMeshes(entry).map { project.assemblyDigest(for: $0) ?? $0 }.joined(separator: ","))" }
 
     /// #691: the part meshes the shown entry draws. They can arrive after the project is ready (a `project.updated` whose
     /// `keys` include `current`), with the same entry and media version, so they are part of what the stage wants: their
     /// arrival starts their downloads and the stage redraws without leaving the page.
     static func partMeshes(_ entry: ProjectGallery.Entry?) -> [String] {
         if let entry, case .parts(let drawn) = entry.drawing { return drawn.map(\.mesh) }
+        if let entry, entry.kind == .together {
+            switch entry.drawing {
+            case .model(let path) where path.hasSuffix("/together.usdz"): return [path]
+            case .assembly(let path, _, _) where path.hasSuffix("/use.stl"): return [path]
+            default: break
+            }
+        }
         return []
     }
 
@@ -181,13 +188,12 @@ struct ProjectGalleryView: View {
         case .model(let drawn) where entry.kind == .part || entry.kind == .together || drawn == "model.stl": (drawn, nil)
         case .model: (nil, scanURL == nil ? scanModel : nil)
         // Together needs both: the scan, and the part (review S4: with the scan here and the part missing it said nothing).
-        case .assembly: togetherScanURL == nil ? (nil, togetherModel) : (effectiveModelURL == nil ? ownMesh ?? "model.stl" : nil, nil)
+        case .assembly(let part, _, _): togetherScanURL == nil ? (nil, togetherModel) : (part, nil)
         case .picture: (nil, nil)
         // #691: the first part whose mesh isn't here yet; its fetch says why.
         case .parts(let drawn): (drawn.first { store.models.file(project, $0.mesh) == nil }?.mesh, nil)
         }
-        let partsMissing: Bool = if case .parts = entry.drawing { true } else { false }
-        let fetch: ModelFiles.Fetch? = if let path { effectiveModelURL == nil || partsMissing ? store.models.fetch(project, path) : nil }
+        let fetch: ModelFiles.Fetch? = if let path { store.models.file(project, path) == nil ? store.models.fetch(project, path) : nil }
             else if case .file(let file)? = model { store.models.fetch(project, file) }
             else if case .tooLarge? = model { .tooLarge } else { nil }
         let retryPath: String? = path ?? { if case .file(let file)? = model { return file }; return nil }()
@@ -232,10 +238,10 @@ struct ProjectGalleryView: View {
         case .model where entry.kind == .scan:
             guard case .file(let path) = scanModel else { return nil }
             paths = [path]
-        case .model: paths = [ownMesh ?? "model.stl"]
-        case .assembly:
+        case .model(let path): paths = [path]
+        case .assembly(let part, _, _):
             guard case .file(let scan) = togetherModel else { return nil }
-            paths = [ownMesh ?? "model.stl", scan]
+            paths = [part, scan]
         case .parts(let parts): paths = parts.map(\.mesh)
         case .picture: return nil
         }
@@ -249,10 +255,10 @@ struct ProjectGalleryView: View {
         switch entry.drawing {
         case .model(let path):
             let part = entry.kind == .part || entry.kind == .together || path == "model.stl"
-            return ModelStage(url: part ? effectiveModelURL : scanURL, tint: tint(entry.colour))
-        case .assembly(_, _, let seats):
+            return ModelStage(url: part ? store.models.file(project, path) : scanURL, tint: tint(entry.colour))
+        case .assembly(let part, _, let seats):
             // Both models or neither: a part with no scan at its seats would not be Together.
-            return ModelStage(url: togetherScanURL == nil ? nil : effectiveModelURL, tint: tint(entry.colour),
+            return ModelStage(url: togetherScanURL == nil ? nil : store.models.file(project, part), tint: tint(entry.colour),
                               object: togetherScanURL, seats: seats.map(\.matrix))
         case .parts(let meshes):
             let parts = stageParts(meshes)
@@ -367,7 +373,11 @@ struct ProjectGalleryView: View {
                 Button { showingPhotos = true } label: { Label(entry.photos.count == 1 ? "1 photo" : "\(entry.photos.count) photos", systemImage: "photo.on.rectangle") }
                     .stageButton().buttonBorderShape(barEdge != nil ? .circle : .automatic).accessibilityIdentifier("gallery-photos")
             }
-            if entry.kind == .part, let locate, project.canLocate {
+            if entry.isPlacementSurface, let text = project.current?.togetherNotice {
+                Text(text).font(.caption).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10).padding(.vertical, 6).stageChip().accessibilityIdentifier("gallery-availability")
+            }
+            if entry.isPlacementSurface, let locate, project.canLocate {
                 Button(action: locate) { Label("See it together", systemImage: "cube.transparent") }
                     .stageButton().buttonBorderShape(barEdge != nil ? .circle : .automatic).disabled(working).accessibilityIdentifier("gallery-locate")
                     .accessibilityHint("Your Mac works out where the scanned object sits in this part, without changing it")

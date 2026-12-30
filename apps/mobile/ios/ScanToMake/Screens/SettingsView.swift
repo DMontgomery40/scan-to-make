@@ -81,6 +81,10 @@ struct SettingsView: View {
                          SettingsLinkRow(symbol: "cube.transparent.fill", tint: .indigo, title: "How scanning works", detail: nil))
                     link(URL(string: "#scan", relativeTo: CounterpartIdentifiers.helpPage)!.absoluteURL,
                          SettingsLinkRow(symbol: "ruler.fill", tint: .teal, title: "Getting the size right", detail: "Measure the size that needs to fit"))
+                    link(URL(string: "#privacy", relativeTo: CounterpartIdentifiers.helpPage)!.absoluteURL,
+                         SettingsLinkRow(symbol: "hand.raised.fill", tint: .blue, title: "Privacy", detail: nil))
+                    link(URL(string: "#report", relativeTo: CounterpartIdentifiers.helpPage)!.absoluteURL,
+                         SettingsLinkRow(symbol: "exclamationmark.bubble.fill", tint: .orange, title: "Report a Problem", detail: nil))
                     link(CounterpartIdentifiers.scanRig,
                          SettingsLinkRow(symbol: "rotate.3d.fill", tint: .filament, title: "Print the scan rig", detail: "By Kass 3D on MakerWorld. For casual photos, not professional equipment."))
                 } header: { Text("Help") }

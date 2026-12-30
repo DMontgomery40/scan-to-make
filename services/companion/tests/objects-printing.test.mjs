@@ -823,7 +823,13 @@ test('the same file written again without its colours keeps them, the chosen pla
     for (const pass of ['done', 'unchanged']) {
       await f.correct();
       assert.equal((await f.service.get(f.object.id)).publishedSelection.plateIndex, 1, pass);
-      assert.deepEqual(await f.service.colourMapping(f.object.id), before, `${pass}: the same rows, for the same model version`);
+      const mapped = await f.service.colourMapping(f.object.id);
+      if (pass === 'done') assert.deepEqual(mapped, before);
+      else {
+        // An unchanged pass keeps the person's actual selection rather than restoring the original suggestion.
+        assert.deepEqual(mapped,{...before,resume:{quality:'standard',strength:'standard',pauseBeforeLayers:[]},
+          filaments:before.filaments.map(({distance,verdict,...part})=>({...part,slot:spool.slot,note:'From the last preview.'}))});
+      }
       await f.service.estimate(f.object.id, {filaments: [spool], filamentsModelVersion: before.modelVersion});
       assert.deepEqual(f.runs.at(-1).estimate.selection.amsMapping, [-1, 0], pass);
     }
@@ -1458,6 +1464,29 @@ test('a companion restart resumes the monitor of a dispatched print instead of f
   assert.equal(f.events.filter(e => e.type === 'print.milestone').length, 0, 'no milestone sent twice');
 });
 
+test('a restored pause stays one pause until the same job runs and pauses again', async t => {
+  const f = await setup(t, {reports: [status('PAUSE', 0), status('RUNNING', 2), status('PAUSE', 3)]});
+  const startedAt = new Date(f.clock.t - 90_000).toISOString();
+  const observedAt = new Date(f.clock.t - 5000).toISOString();
+  const printId = '8a2b4c6d-1e3f-4a5b-8c7d-9e0f1a2b3c4d';
+  await f.store.update(f.object.id, o => ({...o, state: 'printing', print: {
+    bundleId: '00000000-0000-4000-8000-000000000001', printId, destinationId: 'current',
+    destination: {id: 'current', name: 'Fixture'}, dispatchedAt: startedAt, jobName: JOB,
+    monitor: {phase: 'watching', startedAt, lastReportAt: observedAt, milestonesSent: [], firstLayerSent: false},
+    live: {...status('PAUSE', 0), source: 'counterpart', observedAt},
+  }}));
+  await f.store.recoverInterrupted();
+  await f.service.resume();
+  await until(() => f.events.some(e => e.type === 'print.status'));
+  const transitions = () => f.events.map(e => e.type).filter(type => ['print.paused','print.resumed'].includes(type));
+  assert.deepEqual(transitions(), [], 'reconnecting to the same pause must not send a second alert');
+  for (const expected of ['printing', 'paused']) {
+    await f.tick();
+    await until(async () => (await f.store.get(f.object.id)).print.live.state === expected);
+  }
+  assert.deepEqual(transitions(), ['print.resumed','print.paused']);
+});
+
 test('a print still being prepared at a restart is interrupted, and flagged when it may have reached the printer', async t => {
   const f = await setup(t);
   const bundle = await f.deps.print.services.store.create({stl: STL, prompt: '', backend: 'bambu-printer-mcp'});
@@ -1805,7 +1834,9 @@ test('a print whose job the printer can\'t identify is "sent", never "printed"; 
   for (let i = 0; i < 70 && (await never.service.get(never.object.id)).print.monitor.phase !== 'ended'; i++) await never.tick();
   const ended = await until(async () => { const o = await never.service.get(never.object.id); return o.state === 'sent' ? o : undefined; });
   assert.equal(ended.print.monitor.endState, 'sent');
-  assert.ok(never.events.some(e => e.type === 'print.sent'));
+  // The monitor persists the terminal state before it publishes the event.
+  // Require both, allowing the asynchronous publish to complete.
+  await until(() => never.events.find(e => e.type === 'print.sent'));
   assert.equal(never.events.some(e => e.type === 'print.not-started'), false, 'no identity: not seeing it proves nothing');
 });
 
@@ -2901,4 +2932,32 @@ test('physics cache invalidates when bedType or nozzleType changes on the printe
   f.deps.print.services.selection = {model: 'h3c', bedType: 'Smooth PEI Plate', nozzleType: 'stainless_steel'};
   await f.service.estimate(f.object.id);
   assert.equal(f.runs.filter(r => r.estimate).length, 3, 'nozzleType change must reslice');
+});
+
+test('engineering details follow the live setting without re-slicing, editing the recipe or creating a warning',async t=>{
+  const f=await setup(t,{reports:[status('RUNNING',10)],sliceArgs:true});
+  const slice=shownSlice('already sliced');
+  let calls=0;
+  f.deps.print.services.runner.estimate=async()=>{
+    calls++;
+    return {...slice,previewSupported:true,estimate:{seconds:60,grams:1},settings:{},
+      processNote:'Visible surface faces up.',engineeringNote:'Check thin areas in the preview.'};
+  };
+  const get=async()=>f.service.estimate(f.object.id);
+  const start=await get();
+  assert.equal(start.processNote,'Visible surface faces up.');
+  await f.deps.settings.changeLab(previous=>({...previous,enabled:true}));
+  const engineering=await get();
+  assert.equal(engineering.processNote,'Visible surface faces up. Check thin areas in the preview.');
+  await f.deps.settings.changeLab(previous=>({...previous,enabled:false}));
+  const standard=await get();
+  assert.equal(standard.processNote,start.processNote);
+  for(const shown of [start,engineering,standard]){
+    assert.equal(shown.sliceSha256,start.sliceSha256);
+    assert.equal(shown.engineeringNote,undefined);
+    assert.equal(shown.slicerWarning,undefined);
+    (await import('@scan-to-make/contracts/counterpart')).PrintEstimateSchema.parse(shown);
+  }
+  assert.ok(start.sliceSha256);
+  assert.equal(calls,1);
 });

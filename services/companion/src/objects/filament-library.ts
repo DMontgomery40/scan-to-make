@@ -47,7 +47,9 @@ export function defaultsFromPresets(presets: readonly FilamentPreset[]): Record<
 /** Pick the best matching slicer preset from the printer MCP for a given material family. */
 export function matchPresetForMaterial(presets: readonly FilamentPreset[], material: string): FilamentPreset | undefined {
   const family = polymerFamily(material);
-  const matching = presets.filter(p => polymerFamily(p.material) === family);
+  const normalize = (v:string) => v.trim().toUpperCase().replace(/[ -]+/g,'-');
+  const exact = presets.filter(p => normalize(p.material) === normalize(material));
+  const matching = exact.length ? exact : presets.filter(p => polymerFamily(p.material) === family);
   if (!matching.length) return undefined;
   return matching.find(p => p.source === 'system' && /\bgeneric\b/i.test(p.displayName))
     ?? matching.find(p => p.source === 'system')
@@ -102,22 +104,147 @@ export function polymerFamily(material: string): string {
   return cleaned;
 }
 
+export type Feed = NonNullable<CustomFilamentSpec['reportedFeed']> & {nozzle?:{flow:string}; colour?:string; opacity?:string};
+function reportedFeed({material,filamentId,name,nameSource,profileSource}:Feed):Feed {
+  return {material,...(filamentId?{filamentId}:{}),...(name&&nameSource?{name,nameSource}:{}),
+    ...(profileSource?{profileSource}:{})};
+}
+type Reader = {feedCompatibility?:(input:Record<string,unknown>)=>Promise<unknown>};
+/** Only local library IDs cross to the sheet. Keep the exact lookup inputs
+ * beside the IDs through print preflight. Never accept a match from a client. */
+export const checkedLibrary = Symbol('engine-resolved library labels');
+export type CompatibleProfiles = {compatibleLibraryIds?:string[]; libraryFilamentId?:string; [checkedLibrary]?:{spools:ReadonlyMap<string,string>;feed:Feed} | "unavailable"};
+
+export function libraryLabel({name,material,source,vendor,filamentId,basePreset,finish,opacity,settings,colour}:SpareFilament) {
+  return {name,material,source,vendor,filamentId,basePreset,finish,opacity,colour,
+    ...(settings?.diameterMm?{strandMm:settings.diameterMm}:{})};
+}
+
+export async function checkLibraryProfiles(runner:Reader|undefined, loaded:readonly Feed[], spares:readonly SpareFilament[], link=false):Promise<CompatibleProfiles[]> {
+  if(!runner?.feedCompatibility || !loaded.length || !spares.length)return [];
+  const sparesOnHand=spares.map(libraryLabel);
+  const result=await runner.feedCompatibility({
+    loaded:loaded.map(t=>({...reportedFeed(t),...(t.nozzle?.flow?{toolFlow:t.nozzle.flow}:{}),
+      ...(t.colour ? {colour:t.colour, ...(t.name?{name:t.name}:{}), ...(t.opacity ? {opacity:t.opacity} : {})} : {})})),
+    sparesOnHand,...(link?{link}:{}),
+  });
+  // A server predating this capability returns undefined. An explicit empty
+  // match set on a current server must survive all the way to each client.
+  if(result===undefined)return [];
+  const parsed=z.object({status:z.literal('feed_classes'),indices:z.array(
+    z.array(z.number().int().min(0).max(spares.length-1)).max(spares.length)
+  ).length(loaded.length), matches:z.array(z.number().int().min(0).max(spares.length-1).nullable()).length(loaded.length).optional()}).safeParse(result);
+  if(!parsed.success)throw new InvalidStateError('The printer service returned incomplete filament choices. Reload your spools.');
+  const snapshot=new Map(spares.map((s,i)=>[s.id,JSON.stringify(sparesOnHand[i])]));
+  // Compatibility authorizes a profile. A unique display match only tells the library
+  // where to show it. Neither proves which physical roll was calibrated.
+  const {matches}=parsed.data;
+  return parsed.data.indices.map((row,i)=>{
+    const index=matches?.[i];
+    const equivalent=index!=null && row.includes(index) && matches!.indexOf(index)===matches!.lastIndexOf(index)
+      ? spares[index]?.id : undefined;
+    return {compatibleLibraryIds:row.map(k=>spares[k]!.id),
+      ...(equivalent?{libraryFilamentId:equivalent}:{}),
+      [checkedLibrary]:{spools:snapshot,feed:reportedFeed(loaded[i]!)}};
+  });
+}
+
 /** Fail-closed compatibility check: never slice e.g. ABS temperatures onto a loaded PLA spool. */
-export function assertLibraryCompatibleWithLoaded(librarySpool: SpareFilament, loadedMaterial: string): void {
-  const libFamily = polymerFamily(librarySpool.material);
-  const loadedFamily = polymerFamily(loadedMaterial);
-  if (libFamily !== loadedFamily) {
+export function assertLibraryCompatibleWithLoaded(librarySpool: SpareFilament, loadedMaterial: string, result?: CompatibleProfiles): void {
+  const snapshot = result?.[checkedLibrary];
+  if (snapshot==='unavailable') throw new InvalidStateError('The printer service could not check library profiles. Reload your spools or use the printer default.');
+  if (snapshot && snapshot.spools.get(librarySpool.id) !== JSON.stringify(libraryLabel(librarySpool)))
+    throw new InvalidStateError('The Filament Library profile changed. Reopen Print and check your spool.');
+  const compatible = snapshot ? result?.compatibleLibraryIds?.includes(librarySpool.id)
+    : polymerFamily(librarySpool.material) === polymerFamily(loadedMaterial);
+  if (!compatible) {
     throw new InvalidStateError(
       `“${librarySpool.name ?? librarySpool.material}” is a ${librarySpool.material} profile and can’t be used on a loaded ${loadedMaterial} spool. Choose a ${loadedMaterial} profile or load ${librarySpool.material}.`,
     );
   }
 }
 
+export function spareDisplayName(spool: SpareFilament): string {
+  const name = spool.name?.trim();
+  const vendor = spool.vendor?.trim();
+  if (name) {
+    if (vendor && !name.toLowerCase().startsWith(vendor.toLowerCase())) return `${vendor} ${name}`;
+    return name;
+  }
+  return [vendor, spool.material.trim()].filter(Boolean).join(' ') || spool.material.trim();
+}
+
+/** Nominal strand gauge (mm) for a library spare: explicit setting, explicit mm label, else 1.75 mm. */
+export function spareStrandMm(spool: SpareFilament): number {
+  const explicit = spool.settings?.diameterMm;
+  if (typeof explicit === 'number' && Number.isFinite(explicit) && explicit >= 1.5) return explicit;
+  const text = [spool.name, spool.material, spool.basePreset].filter(Boolean).join(' ');
+  const match = text.match(/(?:^|[ (])([12]\.\d{1,2})\s*mm(?:\b|$)/i);
+  if (match && Number(match[1]) >= 1.5) return Number(match[1]);
+  return 1.75;
+}
+
+const normSpareKey = (value: string) =>
+  value.trim().replace(/[®™]/g, '').replace(/[\s_/-]+/g, ' ').toLowerCase();
+
+/**
+ * Match a design's declared material string against the user's complete Filament Library without
+ * ever using mere polymer similarity. Returns `unique` only when one spare unambiguously matches,
+ * `ambiguous` when multiple similar spares match (so the user confirms intention), or `none`.
+ */
+export function matchLibrarySpares(
+  query: string | undefined,
+  library: readonly SpareFilament[],
+): {kind: 'unique'; spool: SpareFilament} | {kind: 'ambiguous'; spools: SpareFilament[]} | {kind: 'none'} {
+  const q = query ? normSpareKey(query) : '';
+  if (!q || !library.length) return {kind: 'none'};
+
+  const exactMatches = library.filter(spool => {
+    const full = normSpareKey(spareDisplayName(spool));
+    const name = spool.name ? normSpareKey(spool.name) : '';
+    const qualified = normSpareKey([
+      spool.vendor,
+      spool.material,
+      spool.opacity === 'translucent' ? 'translucent' : spool.opacity === 'clear' ? 'clear' : undefined,
+      spool.finish,
+    ].filter(Boolean).join(' '));
+    return full === q || (name && name === q) || (qualified && qualified === q);
+  });
+  if (exactMatches.length === 1) return {kind: 'unique', spool: exactMatches[0]!};
+  if (exactMatches.length > 1) return {kind: 'ambiguous', spools: exactMatches};
+
+  // Secondary check: every query token must appear as a whole token in the spare's full identity,
+  // and polymer family must agree when the query names a polymer. Never widen a specific query
+  // (e.g. brand/colour/grade) to an unrelated roll of the same polymer.
+  const qTokens = q.split(' ').filter(Boolean);
+  if (qTokens.length < 2) return {kind: 'none'};
+  const qFamily = polymerFamily(q);
+  const qHasFamily = qFamily !== q.toUpperCase();
+  const tokenMatches = library.filter(spool => {
+    if (qHasFamily && polymerFamily(spool.material) !== qFamily) return false;
+    const descriptor = normSpareKey([
+      spool.vendor,
+      spool.name,
+      spool.material,
+      spool.finish,
+      spool.opacity === 'translucent' ? 'translucent' : spool.opacity === 'clear' ? 'clear' : undefined,
+    ].filter(Boolean).join(' '));
+    const words = new Set(descriptor.split(' ').filter(Boolean));
+    return qTokens.every(token => words.has(token));
+  });
+  if (tokenMatches.length === 1) return {kind: 'unique', spool: tokenMatches[0]!};
+  if (tokenMatches.length > 1) return {kind: 'ambiguous', spools: tokenMatches};
+  return {kind: 'none'};
+}
+
 /** Convert a Filament Library spool into the real CustomFilamentSpec sent to slice_stl.custom_filaments. */
-export function toCustomFilamentSpec(spool: SpareFilament): CustomFilamentSpec {
+export function toCustomFilamentSpec(spool: SpareFilament, approved?:CompatibleProfiles): CustomFilamentSpec {
+  const verified=approved?.[checkedLibrary];
+  if(verified)assertLibraryCompatibleWithLoaded(spool,verified==='unavailable'?spool.material:verified.feed.material,approved);
   const {colour, opacity} = normalizeLibraryColour(spool.colour, spool.opacity);
   const displayName = [spool.vendor, spool.name].filter(Boolean).join(' ').trim() || `${spool.material} (${colour})`;
   return {
+    ...(verified && verified!=='unavailable' ? {reportedFeed:verified.feed} : {}),
     name: displayName.slice(0, 120),
     material: spool.material,
     colour,
@@ -166,11 +293,11 @@ export function buildSetAmsSlotArgs(
     || spool.settings?.nozzleTemp !== undefined;
   let tempRange: {nozzle_temp_min: number; nozzle_temp_max: number} | undefined;
   if (hasExplicitTemp) {
-    const tempMin = spool.settings?.nozzleTempMin ?? Math.max(1, (spool.settings?.nozzleTemp ?? spool.settings!.nozzleTempMax!) - 20);
-    const tempMax = spool.settings?.nozzleTempMax ?? Math.min(300, (spool.settings?.nozzleTemp ?? tempMin) + 20);
-    const clampedMin = Math.max(1, Math.min(300, Math.round(tempMin)));
-    const clampedMax = Math.max(clampedMin, Math.min(300, Math.round(tempMax)));
-    tempRange = {nozzle_temp_min: clampedMin, nozzle_temp_max: clampedMax};
+    // A single declared point is not evidence for 20 more degrees. Forward only the supplied bounds.
+    const tempMin = spool.settings?.nozzleTempMin ?? spool.settings?.nozzleTemp ?? spool.settings!.nozzleTempMax!;
+    const tempMax = spool.settings?.nozzleTempMax ?? spool.settings?.nozzleTemp ?? tempMin;
+    if (tempMin > tempMax) throw new InvalidStateError('Check the nozzle temperature and range in Filament Library. The maximum is below the minimum.');
+    tempRange = {nozzle_temp_min:tempMin, nozzle_temp_max:tempMax};
   } else if (!filamentProfile) {
     throw new InvalidStateError(
       `“${spool.name ?? spool.material}” has no nozzle temperature range or slicer preset. Set its temperatures or base preset in Filament Library before assigning it to a slot.`,

@@ -1,0 +1,33 @@
+[
+  {
+    "slot": 0,
+    "material": "PA-CF",
+    "name": "PA-CF",
+    "filamentId": "",
+    "colour": "#FFFF87",
+    "destinationId": "test-1",
+    "feed": "ams",
+    "compatibleLibraryIds": [
+      "6e205402-96f2-4492-89b8-aa05603b5913"
+    ]
+  },
+  {
+    "slot": 1,
+    "material": "PP",
+    "name": "PP",
+    "filamentId": "",
+    "colour": "#FFFF87",
+    "destinationId": "test-1",
+    "feed": "ams",
+    "compatibleLibraryIds": []
+  },
+  {
+    "slot": 2,
+    "material": "PLA",
+    "name": "PLA",
+    "filamentId": "",
+    "colour": "#FFFF87",
+    "destinationId": "test-1",
+    "feed": "ams"
+  }
+]

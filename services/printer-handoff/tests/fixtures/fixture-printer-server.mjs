@@ -46,15 +46,17 @@ const number = {type: 'number'};
 const integer = {type: 'integer'};
 const bool = {type: 'boolean'};
 const sliceProps = {
+  ...(process.env.HANDOFF_FIXTURE_VERDICT?{slice_plate:integer}:{}),
   stl_path: string, bambu_model: {type: 'string', enum: ['p1s']}, nozzle_diameter: string,
   bed_type: string, nozzle_type: string, slicer_type: string, slicer_profile: string,
   filament_profile: string, load_filaments: string, filament_colours: string, template_name: string,
   use_printer_filaments: bool, orient: bool, arrange: bool, ensure_on_bed: bool,
 };
+if (process.env.HANDOFF_FIXTURE_CACHE) sliceProps.cache_only=bool;
 if (process.env.HANDOFF_FIXTURE_NO_COLOUR === '1') delete sliceProps.filament_colours;
 if (process.env.HANDOFF_FIXTURE_SLICE_SETTINGS === '1') Object.assign(sliceProps, {layer_height: number, wall_loops: integer, sparse_infill_density: string, repetitions: integer});
 // The slice_stl support arguments a newer MCP takes (enable_support, support_type).
-if (process.env.HANDOFF_FIXTURE_SUPPORTS === '1') Object.assign(sliceProps, {enable_support: bool, support_type: {type: 'string', enum: ['normal(auto)', 'tree(auto)', 'normal(manual)', 'tree(manual)']}});
+if (process.env.HANDOFF_FIXTURE_SUPPORTS === '1') Object.assign(sliceProps, {process_intent: {type:'object'}, enable_support: bool, support_type: {type: 'string', enum: ['normal(auto)', 'tree(auto)', 'normal(manual)', 'tree(manual)']}});
 const bambuPrintProps = {
   connection_mode:string, connection_type:string, three_mf_path: string, bambu_model: string, bed_type: string, nozzle_type: string,
   nozzle_diameter: string, nozzle_diameters: {type: 'array', items: number}, plate_index: integer,
@@ -212,6 +214,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     return {...text(value), structuredContent: value};
   }
   if (name === 'slice_stl') {
+    if (args.cache_only === true && process.env.HANDOFF_FIXTURE_CACHE==='miss') return {
+      content:[{type:'text',text:'No matching slice.'}],structuredContent:{cache_miss:true}};
     // A real Bambu Studio result.json, returned as bambu-printer-mcp's slicer_result (verbatim).
     const slicerResult = process.env.HANDOFF_FIXTURE_SLICER_RESULT ? JSON.parse(readFileSync(process.env.HANDOFF_FIXTURE_SLICER_RESULT, 'utf8')) : undefined;
     // slicer_report, the verdict both MCPs give beside it since 1.1.63 / 1.2.36 (HANDOFF_FIXTURE_NO_SLICER_REPORT: an older MCP).
@@ -221,7 +225,18 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     const path = join(directory, mode === 'generic-gcode' ? 'sliced.gcode' : 'sliced.3mf');
     writeFileSync(path, process.env.HANDOFF_FIXTURE_SLICED_FILE ? readFileSync(process.env.HANDOFF_FIXTURE_SLICED_FILE)
       : path.endsWith('.3mf') ? `fixture 3mf ${Date.now()}-${Math.random()}` : `; fixture gcode ${Date.now()}-${Math.random()}\n`);
-    return slicerResult ? {...text(path), structuredContent: {path, slicer_result: slicerResult, ...report}} : text(path);
+    if(process.env.HANDOFF_FIXTURE_VERDICT){
+      const {path:include,isError,inspectionPlan:_,...receipt}=JSON.parse(process.env.HANDOFF_FIXTURE_VERDICT);
+      return {isError:!!isError,content:include?text(path).content:receipt.message?text(receipt.message).content:[],
+        structuredContent:{...receipt,...(include?{path}:{})}};
+    }
+    const plan = process.env.HANDOFF_FIXTURE_PROCESS_NOTE;
+    const {createHash}=await import('node:crypto');
+    const manufacturing_report={plate_index:0,artifact_sha256:createHash('sha256').update(readFileSync(path)).digest('hex'),
+      resolved_process:{construction_note:'Local settings include wall_loops. Check the loaded region.'}};
+    return slicerResult || plan ? {...text(path), structuredContent: {path,
+      ...(slicerResult ? {slicer_result: slicerResult, ...report} : {}),
+      ...(plan ? {process_plan: {note:plan},manufacturing_report} : {})}} : text(path);
   }
   if (name === 'inspect_print_file') {
     // As bambu-printer-mcp 1.1.60 / mcp-3d-printer-server 1.2.34: the exact file's hash, and its G-code preview when asked.
@@ -230,7 +245,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNgYGAAAAAEAAHI6uv5AAAAAElFTkSuQmCC';
     const preview = args.include_preview === true && process.env.HANDOFF_FIXTURE_PREVIEW !== 'none' ? {artifact_sha256: sha256, plate_index: args.plate_index ?? 0, mm_per_pixel: 0.125,
       views: [{name: 'top', label: 'Top, as it sits on the bed', png_base64: png, width: 1, height: 1}, {name: 'bed_side', label: 'Bed side, turned over toward you', png_base64: png, width: 1, height: 1}]} : undefined;
-    return text({receipt_version: '1', dispatchAuthorized: false, artifact: {sha256}, selection: {bambu_model: args.bambu_model, plate_index: args.plate_index ?? 0},
+    const {inspectionPlan}=JSON.parse(process.env.HANDOFF_FIXTURE_VERDICT||'{}');
+    return text({receipt_version: '1', ...(inspectionPlan?{insert_plan:inspectionPlan}:{}),dispatchAuthorized: false, artifact: {sha256}, selection: {bambu_model: args.bambu_model, plate_index: args.plate_index ?? 0},
       inspection: {model: args.bambu_model, plate: args.plate_index ?? 0}, ...(process.env.HANDOFF_FIXTURE_NO_SLICED_FACTS === '1' ? {} : {sliced: facts(readFileSync(args.file_path), args.plate_index ?? 0)}), ...(preview ? {preview} : {})});
   }
   if (name === 'confirm_temperatures') return text({compatible: true, peakNozzleTempC: 220});

@@ -194,3 +194,21 @@ test('the size-sources fixture: every client\'s answer is accepted or measured a
     assert.deepEqual(answeredSizes(fixture.ask, answer.sizes, answer.measured).map(size => size.certainty), answer.certainty, answer.name);
   }
 });
+
+test('suggested answers survive the worker boundary, including the write-in route', () => {
+  const question='What finish should the face have?';
+  function extract(options){return structured({ask:{question, options}}, s=>s).ask.options;}
+  assert.deepEqual(extract(['Matte','Polished']),['Matte','Polished']);
+  for(const options of [['Just one'],['A','a'],['A',null],['A','B'.repeat(121)]]) assert.equal(extract(options),undefined);
+});
+
+test('the process is typed, retained and cannot smuggle arbitrary slicer settings', () => {
+  const processIntent = {goals:['smooth-highest'],direction_deg:17};
+  assert.deepEqual(structured({processIntent},s=>s).processIntent,processIntent);
+  assert.throws(()=>structured({processIntent:{...processIntent,nozzle_temperature:400}},s=>s));
+  const scoped = {goals:['clear-through'],clear_slots:[2,4]};
+  assert.deepEqual(structured({processIntent:scoped},s=>s).processIntent, scoped);
+  for (const clear_slots of [[], [0], [1.5], ['2'], [2,2], [65], Array.from({length:17}, (_,i)=>i+1)]) {
+    assert.throws(()=>structured({processIntent:{...scoped,clear_slots}},s=>s));
+  }
+});

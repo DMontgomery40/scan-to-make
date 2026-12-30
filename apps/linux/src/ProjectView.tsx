@@ -1,3 +1,4 @@
+import { PrintAssemblyGuide } from "./PrintAssemblyGuide";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { call, importFiles, openLink, openProject } from "./bridge";
 import {
@@ -255,7 +256,7 @@ function AskCard({
       {ask.options && (
         <Action
           className="primary"
-          disabled={!selected.length}
+          disabled={!selected.length || !!text.trim()}
           run={() =>
             mutate("objects.answerAsk", {
               id: project.id,
@@ -307,7 +308,7 @@ function AskCard({
       )}
       {ask.answers.includes("text") && (
         <label className="field">
-          {fields ? "Anything the numbers don’t say" : "Your answer"}
+          {fields ? "Anything the numbers don’t say" : ask.type === "choice" ? "Or write your own answer" : "Your answer"}
           <textarea
             value={text}
             maxLength={2000}
@@ -333,7 +334,9 @@ function AskCard({
         <Action
           className={fields ? undefined : "primary"}
           run={() =>
-            mutate("objects.answerCloseup", {
+            ask.type === "choice"
+              ? mutate("objects.answerAsk", { id: project.id, askId: ask.id, choices: [], text: text.trim() })
+              : mutate("objects.answerCloseup", {
               id: project.id,
               bestGuess: false,
               ...(text.trim() ? { text: text.trim() } : {}),
@@ -670,7 +673,7 @@ export function ProjectPage({
       </header>
       <div className="project-layout">
         <div className="project-main">
-          <Stage key={earlier?.id ?? "newest"} project={shown} locate={earlier ? undefined : () => void mutate("objects.locate", { id: p.id })} />
+          <Stage key={earlier?.id ?? "newest"} project={shown} locate={p.state === "printing" || p.state === "touching-up" ? undefined : (refresh) => void mutate("objects.locate", { id: p.id, ...(refresh ? {refresh} : {}), ...(earlier ? { versionId: earlier.id } : {}) })} />
           {earlier && (
             <div className="viewing-bar" data-testid="viewing-earlier-design">
               <div>
@@ -1164,6 +1167,8 @@ export function ProjectPage({
                   "No print yet"}
               </h3>
               <p>{p.print?.live?.job?.stage ?? words(p)}</p>
+              {p.print?.insertPlan && <PrintAssemblyGuide plan={p.print.insertPlan}
+                paused={p.print.live?.state === "paused"} layer={p.print.live?.job?.layer} />}
               {p.print?.live?.job?.progress !== undefined && (
                 <progress value={p.print.live.job.progress} max={100} />
               )}

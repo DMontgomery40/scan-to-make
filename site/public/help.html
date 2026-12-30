@@ -4,22 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Counterpart Help</title>
-<meta name="description" content="How to set up Counterpart on a Mac or Linux computer, connect an iPhone, iPad or Android phone, start a project, print it, and fix common problems.">
+<meta name="description" content="Set up Counterpart on Mac or Linux, connect your iPhone, iPad, or Android phone, start a project, tailor parts to your printer and materials, and solve common issues.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Counterpart">
 <meta property="og:url" content="https://counterpart.dtmont.com/help">
 <meta property="og:title" content="Counterpart Help">
-<meta property="og:description" content="How to set up Counterpart on a Mac or Linux computer, connect an iPhone, iPad or Android phone, start a project, print it, and fix common problems.">
+<meta property="og:description" content="Set up Counterpart on Mac or Linux, connect your iPhone, iPad, or Android phone, start a project, tailor parts to your printer and materials, and solve common issues.">
 <meta property="og:image" content="https://counterpart.dtmont.com/og-card.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Counterpart: Make the part that fits. Scan it, describe it, or paste a link. Sliced and printed on your 3D printer. Beside it, Counterpart’s Print sheet showing what will print, and the printer’s camera view of the blue-grey parts printing on the bed. iPhone, iPad, Mac, Android and Linux. counterpart.dtmont.com">
+<meta property="og:image:alt" content="Counterpart. Make the part that fits. Automatically tailored to your printer, tooling, materials, and physics — then sliced and printed. Beside it, Counterpart’s live Bambu Lab P1S spools, What will print sliced preview, and the printer’s camera showing blue-grey parts finishing on the bed. iPhone, iPad, Mac, Android and Linux. counterpart.dtmont.com">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Counterpart Help">
-<meta name="twitter:description" content="How to set up Counterpart on a Mac or Linux computer, connect an iPhone, iPad or Android phone, start a project, print it, and fix common problems.">
+<meta name="twitter:description" content="Set up Counterpart on Mac or Linux, connect your iPhone, iPad, or Android phone, start a project, tailor parts to your printer and materials, and solve common issues.">
 <meta name="twitter:image" content="https://counterpart.dtmont.com/og-card.png">
-<meta name="twitter:image:alt" content="Counterpart: Make the part that fits. Scan it, describe it, or paste a link. Sliced and printed on your 3D printer. Beside it, Counterpart’s Print sheet showing what will print, and the printer’s camera view of the blue-grey parts printing on the bed. iPhone, iPad, Mac, Android and Linux. counterpart.dtmont.com">
+<meta name="twitter:image:alt" content="Counterpart. Make the part that fits. Automatically tailored to your printer, tooling, materials, and physics — then sliced and printed. Beside it, Counterpart’s live Bambu Lab P1S spools, What will print sliced preview, and the printer’s camera showing blue-grey parts finishing on the bed. iPhone, iPad, Mac, Android and Linux. counterpart.dtmont.com">
 <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0c0c0e" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="favicon.png" type="image/png">
@@ -33,8 +33,9 @@
   <div class="wrap">
     <a class="brand" href="./"><img src="icon-256.png" alt="" width="30" height="30"><span>Counterpart</span></a>
     <nav aria-label="Site">
-      <a href="./#platforms">Platforms</a>
+      <a href="./#personalized">Tailored to you</a>
       <a href="./#printers">Printers</a>
+      <a class="keep" href="engineering.html">Engineering</a>
       <a class="keep" href="changelog.html">Changelog</a>
       <a class="keep" href="help.html" aria-current="page">Help</a>
       <a class="nav-cta" href="./#downloads">Download</a>
@@ -48,21 +49,33 @@
     <input id="help-search" class="search" type="search" placeholder="Search (press /)" autocomplete="off">
     <details class="toc-disclosure">
     <summary>Contents</summary>
+    <p class="toc-group">Getting started</p>
     <ol class="toc">
       <li><a href="#setup">Set up</a></li>
       <li><a href="#pair">Connect a phone</a></li>
       <li><a href="#start">Start a project</a></li>
       <li><a href="#scan">Scanning and sizes</a></li>
-      <li><a href="#engineering">Target printer &amp; engineering</a></li>
+    </ol>
+    <p class="toc-group">Design and print</p>
+    <ol class="toc">
       <li><a href="#working">While it works</a></li>
+      <li><a href="#engineering">Tailored to your printer</a></li>
+      <li><a href="#material-lab">Material Lab and tooling</a></li>
+      <li><a href="#standalone-qa">Engineering Q&amp;A</a></li>
       <li><a href="#print">Printing</a></li>
-      <li><a href="#printers">Printers</a></li>
       <li><a href="#after">After it prints</a></li>
+    </ol>
+    <p class="toc-group">Printers and support</p>
+    <ol class="toc">
+      <li><a href="#printers">Printers</a></li>
       <li><a href="#settings">Settings and updates</a></li>
       <li><a href="#notifications">Notifications</a></li>
       <li><a href="#trouble">Troubleshooting</a></li>
       <li><a href="#report">Report a problem</a></li>
-      <li><a href="#privacy">Privacy</a></li>
+    </ol>
+    <p class="toc-group">Privacy and credits</p>
+    <ol class="toc">
+      <li><a href="#privacy">Privacy and AI retention</a></li>
       <li><a href="#credits">Credits</a></li>
     </ol>
     </details>
@@ -70,198 +83,237 @@
 
   <main class="help-body" id="help-body">
     <h1>Counterpart Help</h1>
-    <p class="lede">Counterpart turns a scan, a description, or a link into the part you need, printed on your 3D printer. Your computer designs it or cleans up your scan and runs your printer; your phone scans, sends and checks. This guide goes in that order: set up the computer, connect a phone, make something.</p>
+    <p class="lede">Counterpart turns a scan, a description, or a link into a part built for your 3D printer. Your computer handles design, scan cleanup, slicing, and printing, while your phone captures objects and follows along from anywhere. Start with the quick setup below, and explore deeper engineering features whenever you want them.</p>
     <p class="nomatch" hidden>Nothing in the guide mentions <q></q>. Try a shorter word, or press Escape to see everything.</p>
+
+    <div class="callout">
+      <p><strong>Current release and development source</strong></p>
+      <p>This guide covers <strong>2.0 Beta 12</strong> (paired with <code>bambu-printer-mcp 1.1.144</code> and <code>mcp-3d-printer-server 1.2.115</code>). Newer engine features marked <span class="dev-note">Development source</span> live on the current <code>main</code> branch ahead of the next release. For deeper mechanical, material, and multi-printer workflows, see the <a href="engineering.html">Engineering and Personalization Guide</a>.</p>
+    </div>
 
     <section id="setup" aria-labelledby="setup-h">
       <h2 id="setup-h">Set up</h2>
-      <p>You need three things: Counterpart on a computer, a 3D printer, and a phone if you want to scan. Downloads for every platform are on the <a href="./#downloads">home page</a>, with <a href="beta.html">setup steps</a> for each.</p>
+      <p>Install Counterpart on your computer, add your printer, and connect a phone if you plan to scan or monitor prints away from your desk. Downloads live on the <a href="./#downloads">home page</a>, with step-by-step installation instructions on the <a href="beta.html">setup page</a>.</p>
       <h3>1. Your computer</h3>
       <ul>
-        <li><strong>Mac:</strong> an Apple silicon Mac with macOS 27. Move Counterpart to Applications and open it. It lives in the menu bar, with a window for your projects. Allow Local Network access when macOS asks.</li>
-        <li><strong>Linux:</strong> Ubuntu 26.04 on an x86_64 PC. Install the .deb, or open the AppImage. Counterpart keeps running in the background.</li>
+        <li><strong>Mac</strong> needs an Apple silicon Mac running macOS 27. Move Counterpart to Applications and open it. It runs in the menu bar with a window for your projects. Allow Local Network access when macOS prompts you.</li>
+        <li><strong>Linux</strong> needs Ubuntu 26.04 on an x86_64 PC. Install the <code>.deb</code> package or open the AppImage. Counterpart stays running in the background.</li>
       </ul>
       <h3>2. Your printer</h3>
-      <p>Open <span class="path">Settings › Printers</span> and add your printer. Counterpart installs the free printer software it needs. Install the slicer that software uses — the app that prepares files for the printer, such as Bambu Studio. Already printing from Claude or Codex? Counterpart finds that setup and uses it as it is.</p>
+      <p>Open <span class="path">Settings › Printers</span> and add your printer. Counterpart installs the free open-source printer software it needs. Install the slicer that software uses, such as Bambu Studio or OrcaSlicer. If you already print from Claude or Codex, Counterpart detects that setup and uses it directly.</p>
       <h3>3. Design and scan cleanup</h3>
       <ul>
-        <li><strong>AI, for design and changes:</strong> choose Claude Code, Codex, an API key, or a local model in Settings. Printing a published model doesn't need it.</li>
-        <li>Counterpart sets up its own design and physics engine on your computer. It uses about 500 MB on a Mac or 850 MB on Linux. On Linux, the engine needs <code>bubblewrap</code>.</li>
-        <li>To free that space and keep your designs, choose <strong>Take Out</strong> in Settings on your computer, phone or iPad. The engine stays off your computer until you choose <strong>Set Up</strong>.</li>
-        <li>Autodesk Fusion is optional.</li>
+        <li><strong>AI for design and edits</strong> uses Claude Code, Codex, an API key, or a local model configured in Settings. Printing a published model works even with AI turned off.</li>
+        <li>Counterpart installs its built-in design and physics engine automatically on your computer. It uses about 500 MB on Mac or 850 MB on Linux. On Linux, the engine requires <code>bubblewrap</code>.</li>
+        <li>To reclaim that disk space while keeping every project intact, choose <strong>Take Out</strong> in Settings on your computer, phone, or iPad. The engine stays removed until you choose <strong>Set Up</strong>.</li>
+        <li>Autodesk Fusion remains an optional workflow for people who want their designs in Fusion.</li>
       </ul>
       <h3>4. Your phone</h3>
-      <p>Install Counterpart on your iPhone, iPad or Android phone, then <a href="#pair">connect it</a>.</p>
+      <p>Install Counterpart on your iPhone, iPad, or Android phone, then <a href="#pair">connect it to your computer</a>.</p>
     </section>
 
     <section id="pair" aria-labelledby="pair-h">
       <h2 id="pair-h">Connect a phone</h2>
-      <p>Your phone connects to your computer so it can send scans and descriptions, and follow the work and the print. You connect once; there's no account.</p>
+      <p>Connecting your phone takes a few seconds and requires no account. Once paired, your phone sends scans, photos, and requests straight to your computer and tracks live prints.</p>
       <ul>
-        <li><strong>Same Apple Account</strong> (iPhone or iPad with a Mac): open Counterpart on the phone. It finds your Mac through iCloud and connects by itself.</li>
-        <li><strong>QR code:</strong> on the Mac, click the Counterpart menu bar icon and choose Add a Phone; on Linux, open Settings. Point the phone's camera at the code.</li>
-        <li><strong>Nearby code:</strong> on the same Wi-Fi, choose to look on this Wi-Fi. Both screens show the same six-digit code; check it matches, then allow the phone.</li>
+        <li><strong>Same Apple Account</strong> connects an iPhone or iPad to your Mac automatically through iCloud when you open the app.</li>
+        <li><strong>QR code</strong> works across all devices. Click the Counterpart menu bar icon on Mac and choose <strong>Add a Phone</strong>, or open Settings on Linux, then scan the code with your phone camera.</li>
+        <li><strong>Nearby Wi-Fi code</strong> lets you choose Look on This Wi-Fi on the same network. Confirm the six-digit code matches on both screens and approve the connection.</li>
       </ul>
-      <p><strong>Away from home:</strong> with a Mac, your iPhone keeps showing projects and updates through iCloud. To reach your computer from anywhere, put the phone and the computer on the same Tailscale network.</p>
-      <p>Remove a connected phone in Settings on the phone or the computer.</p>
+      <p>Away from home, an iPhone or iPad paired with a Mac keeps receiving project summaries and updates over private iCloud. To reach your Mac or Linux computer directly from anywhere, put both devices on the same Tailscale network. You can remove a connected phone at any time in Settings.</p>
     </section>
 
     <section id="start" aria-labelledby="start-h">
       <h2 id="start-h">Start a project</h2>
-      <p>The first time you open Counterpart, it offers two starter projects: Kass 3D's <a href="https://makerworld.com/en/models/1531561">3D scan platform</a> and 3D Print Masters Hub's <a href="https://makerworld.com/en/models/198362-vernier-caliper-ruler-two-lengths">vernier caliper</a>.</p>
-      <p>For your own idea, tap <strong>New</strong> on your phone, or <strong>New Project</strong> on the computer. Choose <strong>Make something that fits</strong> or <strong>Copy something</strong>, then add as much or as little as you like:</p>
+      <p>On first launch, Counterpart offers two ready-to-print starter projects so you can test your printer immediately, including Kass 3D’s <a href="https://makerworld.com/en/models/1531561">3D scan platform</a> and 3D Print Masters Hub’s <a href="https://makerworld.com/en/models/198362-vernier-caliper-ruler-two-lengths">vernier caliper</a>.</p>
+      <p>For your own part, tap <strong>New</strong> on your phone or <strong>New Project</strong> on your computer. Choose <strong>Make something that fits</strong> or <strong>Copy something</strong>, then share as much or as little as you have.</p>
       <ul>
-        <li><strong>Describe it.</strong> “A hook for a 25 mm tube that holds a mug.” Name a known product and Counterpart looks up its sizes.</li>
-        <li><strong>Photograph it.</strong> One or two photos and a sentence. A ruler or caliper in the picture helps with sizes.</li>
-        <li><strong>Scan it.</strong> See <a href="#scan">Scanning and sizes</a>.</li>
-        <li><strong>Paste a link</strong> to a model on MakerWorld, Printables or Thingiverse. Counterpart prints the designer's own file, credits them, and changes only what you ask.</li>
+        <li><strong>Describe it</strong> in plain words, such as “a hook for a 25 mm tube that holds a mug”. Name a real product and Counterpart looks up its published dimensions.</li>
+        <li><strong>Photograph it</strong> with one or two clear pictures and a short sentence. Placing a ruler or caliper in the frame helps when an exact size matters.</li>
+        <li><strong>Scan it</strong> with LiDAR or walk-around photos. See <a href="#scan">Scanning and sizes</a>.</li>
+        <li><strong>Paste a link</strong> to a model on MakerWorld, Printables, or Thingiverse. Counterpart prints the designer’s own file, credits them on the project, and edits only what you request.</li>
       </ul>
-      <p>On the computer you can also drop photos, STL, 3MF or USDZ files into a new project. If you have more than one printer configured, pick which printer the project is designed for right in the new-project sheet — see <a href="#engineering">Target printer &amp; engineering</a>.</p>
+      <p>On Mac or Linux, you can also drag photos, STL, 3MF, or USDZ files directly into a new project. If you have more than one printer configured, pick the target printer right in the new-project sheet so the design matches that machine from the first pass.</p>
       <div class="shots">
-        <figure class="mac"><a class="shot wide" href="made/mic-mount.jpg"><img src="made/mic-mount.jpg" width="960" height="720" loading="lazy" alt="The design Counterpart made: a cap for a monitor arm’s 36 mm round post, with a cradle for a RØDE VideoMic GO II"></a><figcaption>“Attach my RØDE VideoMic GO II to the round post on my monitor arm” — the design Counterpart made.</figcaption></figure>
+        <figure class="mac"><a class="shot wide" href="made/mic-mount.jpg"><img src="made/mic-mount.jpg" width="960" height="720" loading="lazy" alt="The design Counterpart made showing a cap for a monitor arm’s 36 mm round post with a cradle for a RØDE VideoMic GO II"></a><figcaption>“Attach my RØDE VideoMic GO II to the round post on my monitor arm” — sized from a ruler photo across three passes.</figcaption></figure>
       </div>
     </section>
 
     <section id="scan" aria-labelledby="scan-h">
       <h2 id="scan-h">Scanning and sizes</h2>
       <h3>iPhone and iPad</h3>
-      <p>Scanning uses LiDAR on an iPhone Pro or iPad Pro. Put the object on a table with space around it, in good, even light. Walk slowly around it following the guide on screen, then flip it over if you need the bottom. Matte objects scan best; shiny, clear or very dark ones are hard for any scanner.</p>
+      <p>LiDAR scanning runs on iPhone Pro and iPad Pro. Place the object on a clear table in even light, walk slowly around it following the on-screen guide, and flip it over if you need the underside. Matte surfaces scan most cleanly, while glossy, clear, or very dark surfaces challenge any optical scanner.</p>
       <h3>Android</h3>
-      <p>Walk around the object while Counterpart takes a set of photos. Your computer builds the model from them.</p>
-      <h3>With a scan rig</h3>
-      <p>For small objects, a rig gives steadier scans, and Counterpart guides each ring. Print <a href="https://makerworld.com/en/models/1531561">Kass 3D's scan platform</a>: it's one of the starter projects.</p>
-      <h3>Scan in hand · Labs</h3>
-      <p>Holding the object and turning it in front of the camera isn't ready yet. Walk around it, use a rig, or send photos.</p>
-      <h3>Getting the size right</h3>
-      <p>Phone scans are good to a few millimetres. For a part that has to fit exactly, measure the size that matters with a caliper and say it in plain words, or put the caliper in a photo. What changed shows where each size came from.</p>
-    </section>
-
-    <section id="engineering" aria-labelledby="engineering-h">
-      <h2 id="engineering-h">Target printer, Filament Library &amp; engineering</h2>
-      <p>Counterpart does not generate a generic mesh and leave printability to luck. Before modelling, it reads your target printer’s real hardware profile, loaded spools, and saved Filament Library so the part’s mechanics, clearances and materials match what your machine can actually make.</p>
-      <h3>Choosing which printer a project is designed for</h3>
-      <ul>
-        <li><strong>One printer configured:</strong> Counterpart targets that printer automatically, using its bed volume, nozzle sizes, enclosure capabilities, and loaded spools.</li>
-        <li><strong>Multiple printers configured:</strong> Use the target-printer picker when starting a project (or before a design pass) to choose which machine you are designing for — whether that is a compact 180 mm A1 mini, an enclosed P1S or X1C, a dual-nozzle H2D, a 9-dock H3C toolchanger, or a Prusa Nextruder, Klipper or OctoPrint printer.</li>
-        <li><strong>Standalone MCP clients:</strong> When driving <code>bambu-printer-mcp</code> or <code>mcp-3D-printer-server</code> directly from another MCP host, a single configured printer is targeted automatically; when no printer model is configured (or when multiple printers are supplied to <code>design_guidance</code> on current MCP releases), MCP elicitation asks which printer to design for.</li>
-      </ul>
-      <h3>How Counterpart uses your Filament Library</h3>
-      <p>Your <strong>Filament Library</strong> holds specialty, engineering and spare spools you keep on hand alongside whatever is loaded in the printer right now. During a design pass, Counterpart passes your library inventory (<code>sparesOnHand</code>) along with loaded trays so the design engine knows when you have PETG, ASA, ABS, Nylon, or specific TPU Shore grades available — and suggests an unloaded library spool when loaded PLA would soften or fail under load.</p>
-      <h3>Engineering &amp; physics checks built into every pass</h3>
-      <ul>
-        <li><strong>Function-driven fits &amp; volumetric checks:</strong> Each mating surface gets a clearance matched to its job (drop-in, slip fit, friction grip, snap-over, or crush ribs) rather than a single guessed offset. When a scan or published envelope is present, Counterpart checks volumetric interference (<code>0.00 mm³</code> target) and minimum gap before finalizing.</li>
-        <li><strong>Compliant-mechanism forces &amp; beam mechanics:</strong> Snap fits, clips and flexures are sized around working vs. hard-stop flexural strain bands, continuous in-plane wall-loop routing instead of weak Z-axis layer bonds, calculated clip-in and one-handed unclip forces in Newtons, positive mechanical retention, and unstrained rest states where possible to minimize creep and stress relaxation.</li>
-        <li><strong>Thermal ceilings &amp; polymer properties:</strong> Glass-transition (T<sub>g</sub>) and heat-deflection (HDT) limits are checked against the part’s environment and duty (flagging PLA softening above ~55 °C and warning when sustained 70 °C sun-baked dashboard loads exceed both PLA and PETG), alongside tensile modulus, elongation at break and Charpy impact toughness.</li>
-        <li><strong>TPU Shore grades &amp; multi-material joints:</strong> Designs distinguish structural Shore 68D TPU from compliant 95A, 90A, 85A and 75A soft elastomers. Compatible polyurethanes can thermally fuse across stepped lap joints, while dissimilar polymers (such as TPU to PLA or PETG) use mechanical dovetail, trapped T-slot, or wrap-around interlocks.</li>
-        <li><strong>H3C multi-shore &amp; optical colour mixing:</strong> On a 9-dock Bambu Lab H3C, Counterpart plans around the in-rack AMS-3H soft-TPU bypass, the dedicated 2.85 mm TPU285 hotend dock for soft elastomers, mixed nozzle sizes and Standard/High Flow docks, and PLA Palette CMYKW optical colour mixing.</li>
-        <li><strong>Printability &amp; post-slice verification:</strong> Layer-step overhang trigonometry, bridge anchorage and support-free orientation are verified against the real slice before the part reaches <a href="#print">What will print</a>.</li>
-      </ul>
+      <p>Walk around the object while Counterpart captures a ring of photos. Your Mac or Linux computer reconstructs the 3D mesh from those images.</p>
+      <h3>Using a scan rig</h3>
+      <p>For small objects, a turntable rig produces steadier geometry and lets Counterpart guide each ring. Print <a href="https://makerworld.com/en/models/1531561">Kass 3D’s scan platform</a> straight from your starter projects.</p>
+      <h3>Scan in hand (Labs)</h3>
+      <p>Holding an object and rotating it in front of the camera is still experimental and unavailable in the current build. Walk around the object, use a scan rig, or send photos.</p>
+      <h3>Measurements are always optional</h3>
+      <p>You never have to measure an object just to start a project. Phone scans are typically accurate to a few millimetres, which is plenty for many everyday holders and brackets. Whenever a mating surface needs a tight fit, measure that one critical dimension with a caliper and type it in plain words, or include the caliper in a photo. The project’s change summary records where each dimension came from.</p>
     </section>
 
     <section id="working" aria-labelledby="working-h">
       <h2 id="working-h">While it works</h2>
       <ul>
-        <li>Each project shows what it's doing and about how long is left. Put your phone down: it tells you when it's ready.</li>
-        <li>If your computer can't see part of the object, it asks: <strong>Camera</strong> for a close-up, <strong>Photos</strong> to pick one, or <strong>Best guess</strong> to carry on.</li>
-        <li>When it's ready, turn it in 3D and check the size in millimetres. Ask for changes in plain words, like “make it 2 mm wider”.</li>
-        <li>On the computer, <strong>Activity</strong> lists every step.</li>
+        <li>Each project shows its current step and estimated time remaining. Put your phone down while your computer works, and Counterpart notifies you when the model is ready.</li>
+        <li><strong>When Counterpart asks a question.</strong> Ordinary indoor designs run straight through without interrupting you or asking about rain and weather. If a hidden detail is unclear, Counterpart asks for a photo through <strong>Camera</strong>, lets you choose from <strong>Photos</strong>, or lets you tap <strong>Best guess</strong>. In <span class="dev-note">Development source</span>, when a consequential unknown or unreported tool would change the part meaningfully, Counterpart asks one focused question with clear multiple-choice options and a write-in box where your own words always take priority.</li>
+        <li><strong>Review and refine.</strong> Spin the finished model in 3D, check its size in millimetres, and request edits in everyday language such as “make the clamp 1.5 mm thicker” or “give it a matte finish”.</li>
+        <li>On your computer, <strong>Activity</strong> records every step of the pass.</li>
       </ul>
+    </section>
+
+    <section id="engineering" aria-labelledby="engineering-h">
+      <h2 id="engineering-h">Tailored to your printer and materials</h2>
+      <p>Ask for the same object on two different printers and Counterpart produces two different designs built for each machine. Before modelling, it reads your target printer’s real build volume, nozzles, loaded spools, and saved Filament Library so orientation, clearances, wall routing, and polymers fit what your hardware can make.</p>
+      <h3>Targeting one printer or several</h3>
+      <ul>
+        <li><strong>Single printer</strong> setups are targeted automatically using your machine’s bed size, nozzle diameter, enclosure capabilities, and loaded trays.</li>
+        <li><strong>Multiple printers</strong> let you pick the target machine in the new-project sheet or before a design pass, whether you are building for an open-frame 180 mm A1 mini, an enclosed P1S or X1C, a dual-nozzle H2D, a nine-dock H3C toolchanger, or a Prusa, Klipper, or OctoPrint printer.</li>
+        <li><strong>Direct MCP use</strong> from another MCP host targets a sole configured printer automatically, and uses MCP elicitation to ask which printer to design for when multiple machines are present or none is selected.</li>
+      </ul>
+      <h3>Loaded spools and your Filament Library</h3>
+      <p>Your <strong>Filament Library</strong> keeps track of specialty, engineering, and spare spools you own alongside whatever is loaded right now. Counterpart passes your saved spares into each design pass so it knows when you have PETG, ASA, ABS, Nylon, fiber-filled blends, or soft TPU Shore grades on hand. If loaded PLA would soften in a warm environment, Counterpart can recommend a better-suited spare from your library while keeping unloaded spares separate from ready-to-print trays.</p>
+      <h3>What the built-in engine checks</h3>
+      <ul>
+        <li><strong>Function-driven fits</strong> assign clearances based on how each surface works, such as drop-in pockets, slip fits, friction grips, snap-over tabs, or crush ribs, checked for volumetric interference against scans and reference envelopes.</li>
+        <li><strong>Joining printed parts and moving joints</strong> (<span class="dev-note">Development source</span>) compare how pieces should meet before drawing geometry. For a quick-swap cover or self-aligning mount, printed shoulders, rails, or keys line the parts up and carry sideways load while magnets only pull the seam shut — or a printed latch, clip, or retainer holds it without magnets. The engine weighs serviceable post-install hardware (pressing in, capping, or bonding magnets after printing with no mid-print pause) against magnets captured mid-print. On printers with independently fed tools, it can also explore pairing rigid and soft materials — or multiple stocked hardnesses — for moving joints and cushions anchored with printed keys and stops, with zero assumed chemical bond and real slice verification before promising performance. Imported or published files stay untouched. See the <a href="engineering.html#joints">joining, magnets, and rigid-flex guide</a>.</li>
+        <li><strong>Compliant mechanisms and strength</strong> size flexures, clips, and brackets around working strain bands, hard travel stops, continuous in-plane wall loops, positive catch shoulders, and unstrained rest states.</li>
+        <li><strong>Material grades, heat, and finishes</strong> check glass-transition and heat-deflection ceilings, keep verified datasheets separate from generic slicer recipes, choose thermal fusion for compatible polyurethanes or mechanical interlocks for dissimilar polymers, and plan surface finishes and process intent (<span class="dev-note">Development source</span>).</li>
+        <li><strong>Real slice verification</strong> checks overhang overlap, bridge anchorage, and support access on an actual slice before the part reaches <a href="#print">What will print</a>.</li>
+      </ul>
+      <p>For side-by-side examples across printers, detailed material evidence rules, and print-farm workflows, read the <a href="engineering.html">Engineering and Personalization Guide</a>.</p>
+    </section>
+
+    <section id="material-lab" aria-labelledby="material-lab-h">
+      <h2 id="material-lab-h">Material Lab, nozzles, and optional measurements <span class="dev-note">Development source</span></h2>
+      <p>Open <span class="path">Settings › Printers › Filament Library › Material Lab</span> on Mac, iPhone, iPad, Android, or Linux. Best available estimates, <strong>Engineering question</strong>, and <strong>Nozzles and toolheads</strong> all work even when <strong>Engineering measurements</strong> is switched off.</p>
+      <h3>Nozzles and toolheads (works with measurements off)</h3>
+      <p>Open <strong>Nozzles and toolheads</strong> to record installed or spare hardware that your printer cannot report automatically, along with an optional diameter in millimetres. For example, you can add a spare 0.2 mm stainless nozzle or a 0.6 mm hardened High Flow hotend marked <strong>Spare</strong> or <strong>Installed</strong>. A spare is considered only when a swap could help, keeping routine designs free of unnecessary tooling questions.</p>
+      <h3>Optional engineering measurements</h3>
+      <p>Engineering measurements are off by default so everyday projects stay completely frictionless. Turn them on only when you want tighter clearances, measured stiffness, friction, or load response for a specific printer and filament recipe.</p>
+      <ol>
+        <li>Choose your printer, a saved spool (or two spools for paired layer-transfer tests), and a protocol under <strong>What to measure</strong>.</li>
+        <li>Optional <strong>Spool identity</strong> lets you choose <strong>Link loaded spool</strong> only when the printer reports a stable tag. Counterpart never auto-links a spool and never infers spool identity from colour or name. If no stable tag is available, Counterpart tells you that measurements stay with the library spool. Use <strong>Unlink</strong> to detach a feed, or <strong>Start new spool</strong> to retire the old identity and remove links so earlier readings stop entering new designs while your history stays intact.</li>
+        <li>Select <strong>Create Test Project</strong> to add the specimen to Projects. Solid strip tests use two wall loops and 100% infill (with 0.20 mm layers for paired two-material laminates), while <strong>Effective density</strong> disables supports so you can print the 40 × 40 × 6.4 mm pad with your planned perimeter and infill settings.</li>
+        <li>When entering readings, an optional <strong>Specimen</strong> picker lists recent matching test projects (defaulting to <strong>Other matching specimen</strong>). Selecting a project fills in its planned setup defaults, and Counterpart reminds you to confirm how you actually printed it because a project records the planned setup and never proves a completed print.</li>
+        <li>Open <strong>Match future designs</strong> to record the test setup (nozzle, layer height, perimeters, infill, bed axis, test temperature, print profile, and test-specific fields). Enter your instrument, resolution, lot and test conditions, and readings. Timed traces include the fixed input in every row, using <code>Elapsed s, Deflection mm, Fixed load N</code> for <strong>Creep under load</strong> and <code>Elapsed s, Force N, Fixed travel mm</code> for <strong>Force relaxation</strong>.</li>
+      </ol>
+      <p>Complete setups that match the reference protocol appear as <strong>Available for matching setups</strong> and are reused only when printer, physical spool and recipe, optional partner, hardware, test, load, and conditions all match. Partial records save as <strong>History only</strong> for reference without entering design passes. Raw measurement logs stay local on your computer, and turning measurements off keeps your history intact. Always review <a href="#printer-identity">printer identity, measurement accuracy, and safety</a> before relying on lab readings for load-bearing parts. See all <a href="engineering.html#material-lab">fifteen Material Lab protocols</a> in the Engineering Guide.</p>
+    </section>
+
+    <section id="standalone-qa" aria-labelledby="standalone-qa-h">
+      <h2 id="standalone-qa-h">Engineering Q&amp;A, in Counterpart or standalone <span class="dev-note">Development source</span></h2>
+      <h3>Ask inside Counterpart (works with Engineering measurements off)</h3>
+      <p>Open <span class="path">Filament Library › Material Lab › Engineering question</span> on Mac, iPhone, iPad, Android, or Linux. Type into <strong>Describe the part, load or finish</strong> and choose <strong>Ask about this setup</strong> to compare an existing design or check a material using your chosen AI, selected printer, spools, and recorded nozzles with no project or test print required. Counterpart displays the answer, separate assumptions and limits, expandable <strong>Engine results</strong> for recorded calculations (or notes “Model reply without a recorded calculation”), and follow-up choices with a <strong>Your own answer</strong> write-in and <strong>Continue</strong> whenever a consequential unknown matters.</p>
+      <h3>Ask standalone from any MCP client (no app required)</h3>
+      <p>Engineers can also run a built local checkout of either printer MCP server directly from any stdio MCP client (<code>node /path/to/bambu-printer-mcp/dist/index.js</code> or <code>node /path/to/mcp-3D-printer-server/dist/index.js</code>, with npm <code>npx</code> support once released). No Counterpart app, printer credentials, slicer, CAD design pass, or bench test is required.</p>
+      <p>For example, calling <code>cad_materials</code> with <code>beam</code> on a 64 mm × 12 mm × 4 mm <code>Bambu ASA</code> cantilever hook arm under a 2 N tip load shows that replacing the middle 50% (2 mm) with a centered <code>Bambu PET-CF</code> core cuts bending deflection by 18.1%, from 1.422 mm (sheet spread 1.332 to 1.526 mm) to 1.164 mm (1.096 to 1.243 mm), because a centered half-thickness core carries only 12.5% of the bending moment of inertia. That screening check assumes a straight, dense, clamped beam at catalog sheet conditioning (80 °C annealed and dried for 12 h) with a bonded core, short-term linear response, and no curved-root stress concentration.</p>
+      <p>See the <a href="engineering.html#standalone-qa">full worked comparison, setup snippet, and operation list</a>, or open <code>docs/ENGINEERING.md</code> inside a checkout of <a href="https://github.com/DMontgomery40/bambu-printer-mcp">bambu-printer-mcp</a> or <a href="https://github.com/DMontgomery40/mcp-3D-printer-server">mcp-3D-printer-server</a>.</p>
     </section>
 
     <section id="print" aria-labelledby="print-h">
       <h2 id="print-h">Printing</h2>
       <ol>
-        <li>Tap <strong>Print</strong>. Choose the printer, quality, strength and the number of copies.</li>
-        <li>Choose filament from what's loaded. For a multi-colour model or a <strong>Print Together</strong> plate combining 2–64 finished projects (STL or single-part 3MF) on one bed (supported on printable Bambu Lab models through <code>bambu-printer-mcp</code> and <code>mcp-3d-printer-server</code>), each part or group gets a loaded spool (including mixed nozzle sizes and Standard or High Flow docks on H3C), and it tells you when the match is only close.</li>
-        <li><strong>What will print</strong> shows the print prepared for your printer (sliced): the top as it sits on the bed, and the bed side turned toward you, with the time and grams. Print sends exactly that.</li>
-        <li>To drop in magnets or nuts, add a <strong>pause before a layer</strong>. Resume when they're in.</li>
-        <li>If the printer needs an answer first, Counterpart asks you.</li>
+        <li>Tap <strong>Print</strong>, then pick your printer, quality, strength, and copy count.</li>
+        <li>Choose filament from your loaded trays. Selecting a spool updates the 3D preview right away, including clear and translucent materials. For multi-colour models, assign spools across your available slots (including compatible 0.2 to 0.8 mm Standard or High Flow docks on H3C within current slicer rules). Separately, <strong>Print Together</strong> lets you combine 2 to 64 finished STL or single-part 3MF projects onto one plate on supported Bambu Lab models with individual or shared spool groups. Counterpart flags when a colour match is only close or when a dock is unavailable.</li>
+        <li>Choose <strong>Slice to Print</strong> to review <strong>What will print</strong>, which renders the exact sliced file from the top and the bed side along with estimated time and filament weight. On new designs built with verified insert metadata when your slicer supports it (<span class="dev-note">Development source</span>), the slice estimate also shows automatic <strong>assembly instructions</strong> (hardware list, pole direction, and post-print or mid-print steps) and verified <strong>automatic layer pauses</strong> checked against the actual sliced toolpaths. Slicer capability and slice verification remain authoritative, and arbitrary imported or published files are not modified automatically.</li>
+        <li>If you want to stop before specific layers on any supported print — for example, to drop in a nut or custom hardware or do a manual filament swap — open <strong>Advanced</strong> in the Print sheet to add optional manual stops (<span class="dev-note">Development source</span>, shown as <strong>Add a Pause</strong> in Beta 12). Manual stops run in addition to any automatic stops for that design.</li>
+        <li>Answer any prompt the printer raises, then start the print.</li>
       </ol>
-      <p>While it prints, the project shows progress, the layer, the time left and the printer's camera, with <strong>Pause</strong> and <strong>Stop</strong>.</p>
+      <p>While printing, the project shows live progress, current layer, remaining time, and your printer’s camera, with live <strong>Pause</strong>, <strong>Resume</strong>, and <strong>Stop</strong> controls. When a print with an automatic assembly guide reaches a scheduled pause, the guide expands automatically so you can check placement and pole direction before resuming.</p>
       <div class="shots">
-        <figure class="mac"><a class="shot wide" href="screens/mac-print-sheet.webp"><img src="screens/mac-print-sheet.webp" width="720" height="578" loading="lazy" alt="The Print sheet on a Mac for one plate of a kit: the plate picker, a Bambu Lab P1S with its loaded spools, what will print from the top and the bed side, the colour going to spool A4 Blue Gray PLA Basic, quality, strength, copies, Add a Pause, and 3 h 31 m, 157 g"></a><figcaption>The Print sheet on a Mac. For a kit, pick the plate at the top.</figcaption></figure>
-        <figure class="mac"><a class="shot wide" href="screens/bed-screws-done.webp"><img src="screens/bed-screws-done-640.webp" width="640" height="360" loading="lazy" alt="A Bambu Lab P1S camera view at layer 137 of 201: blue-grey screws, nuts and knobs nearly finished on the plate"></a><figcaption>The printer's camera, at layer 137 of 201.</figcaption></figure>
+        <figure class="mac"><a class="shot wide" href="screens/mac-print-sheet.webp"><img src="screens/mac-print-sheet.webp" width="720" height="578" loading="lazy" alt="The Print sheet on a Mac for one plate of a kit showing the plate picker, a Bambu Lab P1S with its loaded spools, What will print from the top and bed side, spool A4 Blue Gray PLA Basic, quality, strength, copies, Add a Pause, and 3 h 31 m with 157 g"></a><figcaption>The Print sheet on Mac. Multi-plate kits include a plate picker along the top.</figcaption></figure>
+        <figure class="mac"><a class="shot wide" href="screens/bed-screws-done.webp"><img src="screens/bed-screws-done-640.webp" width="640" height="360" loading="lazy" alt="A Bambu Lab P1S camera view at layer 137 of 201 showing blue-grey screws, nuts and knobs nearly finished on the plate"></a><figcaption>Live printer camera view inside Counterpart at layer 137 of 201.</figcaption></figure>
       </div>
-    </section>
-
-    <section id="printers" aria-labelledby="printers-h">
-      <h2 id="printers-h">Printers</h2>
-      <p>Counterpart works with Bambu Lab, Prusa, Klipper, OctoPrint, Duet, Repetier and Creality printers, through free printer software it installs from <span class="path">Settings › Printers</span>: <a href="https://dmontgomery40.github.io/bambu-printer-mcp/">bambu-printer-mcp</a> or <a href="https://dmontgomery40.github.io/mcp-3D-printer-server/">mcp-3D-printer-server</a>.</p>
-      <ul>
-        <li><span class="path">Settings › Printers</span> lists each printer and offers <strong>Update</strong> when there's a newer version. Updates wait until the printer isn't printing.</li>
-        <li><strong>Filament Library</strong> stores your spare and specialty spools (including custom slicer presets, opacity and temperature ranges) so both the Print sheet and the design pass know what materials you have on hand.</li>
-        <li><strong>Connection</strong> chooses how Counterpart reaches the printer, such as your local network or Bambu Cloud.</li>
-        <li>On a phone, <strong>Printers</strong> shows each printer, what's loaded and its camera.</li>
-      </ul>
     </section>
 
     <section id="after" aria-labelledby="after-h">
       <h2 id="after-h">After it prints</h2>
       <ul>
-        <li>Counterpart asks <strong>Did it fit?</strong> <strong>It works</strong> marks the project Done. <strong>Needs changes</strong> lets you say what's wrong.</li>
-        <li>Done projects stay printable: <strong>Print another</strong> prints it again. A file with several plates remembers which ones have printed.</li>
-        <li><strong>Hide from Home</strong> tidies a project away without deleting it.</li>
+        <li>When a print completes, Counterpart asks <strong>Did it fit?</strong> Tap <strong>It works</strong> to mark the project Done, or choose <strong>Needs changes</strong> to describe what to tweak in plain words.</li>
+        <li>Finished projects stay ready to reprint with <strong>Print another</strong>, and multi-plate kits remember which plates you have already printed.</li>
+        <li>Choose <strong>Hide from Home</strong> to tidy completed projects away without deleting them.</li>
+      </ul>
+    </section>
+
+    <section id="printers" aria-labelledby="printers-h">
+      <h2 id="printers-h">Printers</h2>
+      <p>Counterpart supports Bambu Lab, Prusa, Klipper, OctoPrint, Duet, Repetier, and Creality printers through open-source printer software installed from <span class="path">Settings › Printers</span>, powered by <a href="https://dmontgomery40.github.io/bambu-printer-mcp/">bambu-printer-mcp</a> and <a href="https://dmontgomery40.github.io/mcp-3D-printer-server/">mcp-3D-printer-server</a>.</p>
+      <ul>
+        <li><strong>Updates</strong> appear right beside each printer in <span class="path">Settings › Printers</span> and wait automatically until no print is running.</li>
+        <li><strong>Default printer</strong> sets which machine new projects target automatically, while existing projects keep their assigned printer.</li>
+        <li><strong>Filament Library</strong> stores your spare and specialty spools, including slicer presets imported from your slicer, opacity, finishes, and nozzle temperature ranges.</li>
+        <li><strong>Connection</strong> selects how Counterpart reaches your printer, such as your local network or Bambu Cloud.</li>
+        <li>On your phone, the <strong>Printers</strong> tab shows every configured printer, its loaded spools, and its live camera.</li>
       </ul>
     </section>
 
     <section id="settings" aria-labelledby="settings-h">
       <h2 id="settings-h">Settings and updates</h2>
-      <p>Notifications, AI, connected devices and general options are on the phone and the computer alike. So is <strong>Add Printer</strong>: it lists the printers your printer MCPs found, filled in, and asks only for what they can’t find, such as the access code.</p>
-      <p>If a button in this guide is missing on your phone, update Counterpart on your computer. The Mac app updates itself; on Linux, install the newer package.</p>
+      <p>Notifications, AI configuration, connected devices, Filament Library, and <strong>Add Printer</strong> work across both your phone and computer. Add Printer lists machines discovered by your printer MCPs and asks only for details it cannot detect automatically, such as a LAN access code.</p>
+      <p>If a feature mentioned in this guide is missing on your phone, update Counterpart on your computer first. The Mac app updates itself automatically through <strong>Check for Updates</strong>, and Linux updates by installing the newer <code>.deb</code> or AppImage package.</p>
     </section>
 
     <section id="notifications" aria-labelledby="notifications-h">
       <h2 id="notifications-h">Notifications</h2>
-      <p>Counterpart tells you when a project is ready, when your computer has a question, when a print is halfway, when it finishes, and when something goes wrong. Switch each one off in <span class="path">Settings › Notifications</span>.</p>
+      <p>Counterpart alerts you when a design is ready, when your computer has a question, when a print reaches halfway, when it finishes, and when an error needs attention. Toggle each category individually in <span class="path">Settings › Notifications</span>.</p>
       <ul>
-        <li><strong>iPhone and iPad:</strong> notifications, a Live Activity on the Lock Screen while it prints, and widgets.</li>
-        <li><strong>Android:</strong> notifications for “Ready to print” and “Did it fit?”.</li>
-        <li><strong>Mac and Linux:</strong> desktop notifications.</li>
+        <li><strong>iPhone and iPad</strong> support push notifications, a Lock Screen Live Activity while printing, and Home Screen widgets.</li>
+        <li><strong>Android</strong> supports notifications for “Ready to print” and “Did it fit?”.</li>
+        <li><strong>Mac and Linux</strong> display native desktop notifications.</li>
       </ul>
     </section>
 
     <section id="trouble" aria-labelledby="trouble-h">
       <h2 id="trouble-h">Troubleshooting</h2>
       <div class="faq glass">
-        <details><summary>My phone can't find my computer</summary><p>Make sure Counterpart is open on the computer and both are on the same Wi-Fi. On iPhone, check Settings › Counterpart › Local Network is on. Turn off a VPN that might block it. Then connect again with the QR code.</p></details>
-        <details><summary>Making it stopped with an error</summary><p>The project says what went wrong. Check your AI connection in Settings, then open the project and choose Try Again.</p></details>
-        <details><summary>The print didn't start</summary><p>Open the project: it shows what the printer said. If the printer shows an error on its own screen, clear it there, then print again. If Bambu Cloud refused the print, switch the printer's Connection to your local network in Settings › Printers.</p></details>
-        <details><summary>I don't see What will print</summary><p>Update Counterpart on your computer, and update your printer software in Settings › Printers.</p></details>
-        <details><summary>The size is a little off</summary><p>Measure the size that matters with a caliper and say it in Ask for changes, like “the tube is 25.4 mm across”. It redoes that part only.</p></details>
-        <details><summary>Android won't install the app</summary><p>Allow your browser, or the app you opened the file from, to install apps when Android asks.</p></details>
-        <details><summary>I don't see a button this page mentions</summary><p>Update Counterpart on your computer, then reopen the app on your phone.</p></details>
+        <details><summary>My phone cannot find my computer</summary><p>Confirm Counterpart is running on your computer and both devices are on the same Wi-Fi network. On iPhone, verify Settings › Counterpart › Local Network is enabled and pause any VPN that blocks local traffic, then connect again using the QR code.</p></details>
+        <details><summary>A design pass stopped with an error</summary><p>Open the project to read the exact message. Verify your AI connection in Settings, then choose Try Again.</p></details>
+        <details><summary>The print did not start</summary><p>Open the project to see what the printer returned. If the printer shows an alert on its own screen, clear it there and try again. If Bambu Cloud declined the job, switch the printer’s Connection to your local network in Settings › Printers.</p></details>
+        <details><summary>I do not see What will print</summary><p>Update Counterpart on your computer, then update your printer software in Settings › Printers.</p></details>
+        <details><summary>The finished size is slightly off</summary><p>Measure the mating dimension with a caliper and describe it in Ask for changes, such as “the tube is 25.4 mm across”. Counterpart adjusts that dimension cleanly.</p></details>
+        <details><summary>Android blocks installing the APK</summary><p>Allow your browser or file manager to install apps when Android prompts you.</p></details>
+        <details><summary>A button from this guide is missing</summary><p>Update Counterpart on your computer, then reopen the app on your phone. Features marked Development source ship in the upcoming release.</p></details>
       </div>
     </section>
 
     <section id="report" aria-labelledby="report-h">
       <h2 id="report-h">Report a problem and send logs</h2>
-      <p><strong>Any platform (Mac, Linux, Android, iPhone or iPad):</strong> <a href="https://github.com/DMontgomery40/scan-to-make/issues/new/choose">open a report on GitHub</a> to report a bug, share how your printer worked, or send general feedback. Reports of successful prints help just as much as failures. For issues specific to your printer software, you can also check <a href="https://github.com/DMontgomery40/bambu-printer-mcp/issues">bambu-printer-mcp</a> or <a href="https://github.com/DMontgomery40/mcp-3D-printer-server/issues">mcp-3D-printer-server</a>.</p>
-      <p><strong>On iPhone or iPad:</strong> you can also use Send Beta Feedback in TestFlight, or take a screenshot in Counterpart and share it with the developer. Say what you tried, what you expected, what happened, the project name and the approximate time.</p>
-      <p>Include your phone and computer models and OS versions, Counterpart’s version on your phone, your printer’s firmware, slicer and connection method. You don’t need to copy anything from Settings › Printers: the diagnostics ZIP below includes Counterpart’s version on the computer, your printers and the printer software each one uses, with its version.</p>
-      <p>Just after the problem, open <strong>Settings › Advanced › Export Diagnostics…</strong> on the Mac, or <strong>Settings › About › Export Diagnostics…</strong> on Linux. It saves a ZIP of Counterpart’s logs, its recent events, your printers and their printer software, and the printer software’s own diagnostics (its connection log, for example). It removes the access codes, passwords, keys, tokens and email addresses it recognises, so look before you send. A <span class="path">notes.txt</span> inside says if anything didn’t answer, such as printer software too old to add its own diagnostics. Exporting does not upload or send it. GitHub issues are public and diagnostics still include printer serial numbers and local network addresses, so review the ZIP before attaching it to an issue — or email it to the beta feedback address shown in TestFlight using the same time and project name as your screenshot report.</p>
-      <p>Your phone or tablet has its own: <strong>Settings › Share Diagnostics…</strong> on iPhone and iPad, or <strong>Settings › Help › Share Diagnostics…</strong> on Android. It makes a ZIP of what the phone itself knows (its connection to your computer, recent request errors and the scans it keeps, without the pictures) and opens the share sheet. It works even when your computer is away. Include the computer’s ZIP too when you can: that is where the printer’s side is.</p>
-      <p>Printer testing can start with an existing STL or 3MF. It does not require scanning, AR, or an AI connection. In-hand scanning is Labs work and is unavailable in this build; AR preview issues do not prevent printer testing.</p>
+      <p><strong>Any platform (Mac, Linux, Android, iPhone, or iPad).</strong> Visit GitHub to <a href="https://github.com/DMontgomery40/scan-to-make/issues/new/choose">open a report</a>, share how your printer performed, or send feedback. Reports of successful prints help just as much as bug reports. For printer-driver or slicer questions, you can also check <a href="https://github.com/DMontgomery40/bambu-printer-mcp/issues">bambu-printer-mcp</a> or <a href="https://github.com/DMontgomery40/mcp-3D-printer-server/issues">mcp-3D-printer-server</a>.</p>
+      <p><strong>On iPhone or iPad.</strong> You can also send Beta Feedback through TestFlight, or take a screenshot inside Counterpart and share it with the developer. Describe what you tried, what you expected, what happened, the project name, and the approximate time.</p>
+      <p>Include your phone and computer models, OS versions, phone app version, printer firmware, slicer, and connection method. You do not need to copy Settings › Printers manually because the diagnostics ZIP below includes your computer’s Counterpart version, configured printers, and printer software versions.</p>
+      <p>Right after an issue happens, open <strong>Settings › Advanced › Export Diagnostics…</strong> on Mac, or <strong>Settings › About › Export Diagnostics…</strong> on Linux. Counterpart saves a local ZIP containing its logs, recent events, configured printers, and printer software diagnostics such as connection logs. It strips recognised access codes, passwords, keys, tokens, and email addresses, and includes a <span class="path">notes.txt</span> noting anything that did not respond. Exporting never uploads anything automatically. Because GitHub issues are public and diagnostics still include printer serial numbers and local network addresses, inspect the ZIP before attaching it publicly, or email it to the beta feedback address listed in TestFlight with matching time and project details.</p>
+      <p>Your phone or tablet has its own export under <strong>Settings › Share Diagnostics…</strong> on iPhone and iPad, or <strong>Settings › Help › Share Diagnostics…</strong> on Android. It bundles connection logs, recent request errors, and scan metadata without photos, and works even while away from your computer. Include the computer’s ZIP whenever you can because printer logs live there.</p>
+      <p>You can test printing right away with an existing STL or 3MF file without scanning, AR, or an AI provider. In-hand scanning is Labs work and is unavailable in this build, and AR preview issues never block printer testing.</p>
     </section>
 
     <section id="privacy" aria-labelledby="privacy-h">
-      <h2 id="privacy-h">Privacy</h2>
-      <p>Counterpart is self-hosted: it runs on your Mac or Linux computer, and nothing goes to a Counterpart cloud. It has no accounts and no subscription. Your computer stores your scans, photos and projects, and your phone reaches it directly, at home or over Tailscale. Counterpart is developed in public at <a href="https://github.com/DMontgomery40/scan-to-make">github.com/DMontgomery40/scan-to-make</a>, and the printer software it installs is open source (GPL-2.0).</p>
+      <h2 id="privacy-h">Privacy, safety, and AI retention</h2>
+      <h3 id="printer-identity">Printer identity, measurement accuracy, and safety</h3>
+      <p>Counterpart uses your printer’s serial number when available to associate calibration and Material Lab measurements with the exact machine that produced the specimen. Precision and accuracy directly affect material integrity and safety. Two printers of the same model can produce different clearances, stiffness, and layer adhesion, so a calibration from another machine can make a part seem tighter or stronger than it really is.</p>
+      <p>When no serial number is available, Counterpart falls back to the configured printer identity. Recheck your printer selection after any hardware swap, especially when reusing a local network address. Match the physical spool, nozzle, print settings, orientation, conditioning, environment, and load history before relying on a saved reading. Repeat measurements assess precision, checking against a known reference assesses accuracy, and critical parts always require validation under their actual service conditions.</p>
+      <h3>Hosted AI and Zero Data Retention (ZDR)</h3>
+      <p>Printer identifiers, including serial numbers, can reach your chosen AI provider inside tool results, diagnostic text, or project context. <strong>If your organization restricts retention of printer serial numbers, use a provider and project approved for Zero Data Retention (ZDR).</strong> Confirm coverage across your exact account, project, model, endpoint, tools, and intermediary logging paths, because a standard subscription alone does not establish ZDR. Review <a href="https://developers.openai.com/api/docs/guides/your-data/">OpenAI’s API data controls</a> and <a href="https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data">Anthropic’s commercial retention terms</a> for eligibility and exceptions.</p>
+      <p>Under ZDR, a hosted provider still processes each request in transit. If a provider must never receive a printer serial number at all, run a fully local model with local tools and cloud fallback disabled, or strip identifiers before transmission.</p>
+      <h3>Where your data goes</h3>
+      <p>Counterpart is self-hosted on your Mac or Linux computer with no Counterpart cloud, no account, and no subscription. Your scans, photos, Material Lab raw logs, and projects are stored on your machine. Pictures that a design or cleanup needs go to the AI provider you choose, as listed below. Your phone connects directly over your local network or Tailscale. Counterpart is developed openly at <a href="https://github.com/DMontgomery40/scan-to-make">github.com/DMontgomery40/scan-to-make</a> alongside its GPL-2.0 printer software.</p>
       <ul>
-        <li><strong>With a Mac,</strong> your iPhone or iPad also reads project summaries and updates from your own private iCloud when you're away.</li>
-        <li><strong>Lock Screen updates</strong> go through Counterpart's relay at counterpart.dtmont.com, which receives the project name, the printer name, the progress and your phone's delivery token so Apple can deliver them. You turn it on in the Mac's Settings.</li>
-        <li><strong>AI:</strong> design, changes and AI cleanup use the provider you choose in Settings, under your own account. What it needs for the job, including views of the model and your close-ups, goes to that provider. A local model keeps it on your network. Off turns AI off.</li>
-        <li><strong>Printing:</strong> Counterpart reaches your printer from your computer.</li>
-        <li><strong>Beta diagnostics:</strong> exporting logs saves a local ZIP. You choose whether to send it. It includes device and printer names, printer serial numbers, network addresses, recent events and error details, and removes the access codes, passwords, keys, tokens and email addresses it recognises; look through the export before sharing it.</li>
+        <li><strong>Private iCloud on Mac</strong> lets your iPhone or iPad view project summaries and updates while away from home.</li>
+        <li><strong>Lock Screen Live Activities</strong> pass through Counterpart’s relay at counterpart.dtmont.com with only the project name, printer name, print progress, and Apple delivery token when you enable Live Activity updates in Mac Settings.</li>
+        <li><strong>AI providers</strong> receive only what a design, edit, or scan-cleanup pass needs, including model views and close-ups, under your own account. Choosing a local model keeps all traffic on your network, and turning AI off disables cloud calls completely.</li>
+        <li><strong>Printing</strong> travels directly from your computer to your printer.</li>
+        <li><strong>Diagnostics exports</strong> stay local as a ZIP file until you choose to share them. Exports include device names, printer names, serial numbers, local addresses, recent events, and errors while redacting recognised access codes, passwords, keys, tokens, and email addresses. Review every export before sharing it.</li>
       </ul>
     </section>
 
     <section id="credits" aria-labelledby="credits-h">
       <h2 id="credits-h">Credits</h2>
       <ul>
-        <li>3D scan platform: <a href="https://makerworld.com/en/models/1531561">Kass 3D on MakerWorld</a>. Vernier caliper: <a href="https://makerworld.com/en/models/198362-vernier-caliper-ruler-two-lengths">3D Print Masters Hub on MakerWorld</a>.</li>
-        <li>Published models you print are credited to their designers on the project, with a link to the original.</li>
-        <li>Printing: <a href="https://dmontgomery40.github.io/bambu-printer-mcp/">bambu-printer-mcp</a> and <a href="https://dmontgomery40.github.io/mcp-3D-printer-server/">mcp-3D-printer-server</a>.</li>
-        <li>Open-source licences are in the app under <span class="path">Settings › About</span>.</li>
+        <li>Starter models come from <a href="https://makerworld.com/en/models/1531561">Kass 3D on MakerWorld</a> (3D scan platform) and <a href="https://makerworld.com/en/models/198362-vernier-caliper-ruler-two-lengths">3D Print Masters Hub on MakerWorld</a> (vernier caliper).</li>
+        <li>Published models you print remain credited to their original designers on the project with a link back to the source.</li>
+        <li>Printing and CAD execution run on <a href="https://dmontgomery40.github.io/bambu-printer-mcp/">bambu-printer-mcp</a> and <a href="https://dmontgomery40.github.io/mcp-3D-printer-server/">mcp-3D-printer-server</a>.</li>
+        <li>Open-source licences appear inside the app under <span class="path">Settings › About</span>.</li>
       </ul>
     </section>
   </main>
@@ -270,7 +322,7 @@
 <footer class="foot">
   <div class="wrap">
     <p>Scan it. Describe it. Paste a link. Print the part that fits.</p>
-    <p class="foot-links"><a href="./">Home</a> <a href="beta.html">Setup</a> <a href="changelog.html">Changelog</a> <a href="#report">Feedback</a> <a href="#privacy">Privacy</a> <a href="#credits">Credits</a></p>
+    <p class="foot-links"><a href="./">Home</a> <a href="engineering.html">Engineering</a> <a href="beta.html">Setup</a> <a href="changelog.html">Changelog</a> <a href="#report">Feedback</a> <a href="#privacy">Privacy</a> <a href="#credits">Credits</a></p>
   </div>
 </footer>
 

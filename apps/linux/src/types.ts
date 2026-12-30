@@ -166,6 +166,14 @@ export interface ActiveFilament {
   color?: string;
 }
 
+export type ScanSeat = {
+  name?: string;
+  replacesScan?: boolean;
+  translationMm: number[];
+  rotationDeg: number[];
+  sizeReference?: { label: string; scanMm: number; measuredMm: number };
+};
+
 export interface Project {
   /**
    * Client-only (#691): how many times an event said this project's design files changed in place (`project.updated`
@@ -217,8 +225,13 @@ export interface Project {
     changes?: { tag: string; text: string }[];
     /** This 3MF prints with the settings it carries (a designer's project), as its printer's MCP says. */
     ownSettings?: boolean;
+    togetherNotice?: string;
+    versionPlacement?: boolean;
+    placementLayout?: boolean;
+    assembly?: { mesh: string; seats?: ScanSeat[];
+      scene?: string; sceneBytes?: number; sceneSha256?: string };
     /** A fit's places for the scanned object (docs/protocols/seats.md). */
-    seats?: { name?: string; translationMm: number[]; rotationDeg: number[] }[];
+    seats?: ScanSeat[];
     /**
      * #691: each part of a multi-part design as the printer MCP meshed it (packages/contracts/fixtures/project-parts.json):
      * `mesh` a project path in the 3MF's build frame, `plate` 0-based (absent: on every plate), `filament` optional 1-based MCP filament index.
@@ -273,6 +286,7 @@ export interface Project {
   /** What was asked and answered for the project this one was made from (#600, contracts `InheritedHistorySchema`). */
   inherited?: InheritedHistory;
   print?: {
+    insertPlan?: PrintInsertPlan;
     uncertain?: boolean;
     /** Set once the file was sent to the printer. */
     dispatchedAt?: string;
@@ -452,6 +466,9 @@ export interface Printer {
   incomplete?: { missing: string[]; fill: Record<string, string> };
 }
 export interface Filament {
+  compatibleLibraryIds?: string[];
+  /** Unique current saved library profile matching this loaded spool; absent on older companions or when none/ambiguous. */
+  libraryFilamentId?: string;
   opacity?: FilamentOpacity;
   slot: number;
   colour: string;
@@ -474,7 +491,7 @@ export interface Filament {
  */
 export interface UnavailableFilament
   extends Pick<Filament, "slot" | "destinationId">,
-    Partial<Pick<Filament, "opacity" | "name" | "material" | "colour" | "filamentId">> {
+    Partial<Pick<Filament, "opacity" | "name" | "material" | "colour" | "filamentId" | "libraryFilamentId">> {
   label: string;
   feed: string;
   reason: string;
@@ -487,9 +504,19 @@ export interface SpoolLimits {
   /** Non-blocking notice from the printer MCP (such as a missing required material while other spools are loaded). */
   notice?: string;
 }
+/** Optional verified preview settings returned on `objects.filaments` / `objects.colourMapping` to initialize the sheet. */
+export interface PrintResume {
+  quality?: "draft" | "standard" | "fine" | string;
+  strength?: "standard" | "strong" | "max" | string;
+  copies?: number;
+  pauseBeforeLayers?: number[];
+  libraryFilamentId?: string;
+  libraryFilamentIds?: (string | null)[];
+}
 /** `objects.filaments`: selectable spools for a single-material model, plus any limits or notice. */
 export interface FilamentMenu extends SpoolLimits {
   filaments: Filament[];
+  resume?: PrintResume;
 }
 /** `objects.colourMapping`: a multi-colour model's parts, and the spool the printer MCP proposes for each. */
 export interface ColourMapping extends SpoolLimits {
@@ -508,6 +535,7 @@ export interface ColourMapping extends SpoolLimits {
   modelVersion?: string;
   /** One print here can use spools from different feeds. An older companion doesn't say, and it can't. */
   mixedFeeds?: boolean;
+  resume?: PrintResume;
 }
 export interface Estimate {
   destinationId: string;
@@ -516,6 +544,9 @@ export interface Estimate {
   seconds?: number;
   grams?: number;
   layers?: number;
+  layerHeightMm?: number;
+  wallLoops?: number;
+  infillPercent?: number;
   warnings?: string[];
   copies?: number;
   /** The sliced file this estimate made; Print sends it as `sliceSha256` (packages/contracts PrintEstimateSchema). */
@@ -538,6 +569,8 @@ export interface Estimate {
   ownSettingsUpdate?: string;
   spoolNote?: string;
   slicerWarning?: string;
+  processNote?: string;
+  insertPlan?: PrintInsertPlan;
 }
 export interface HostStatus {
   buildId?: string | null;
@@ -673,4 +706,9 @@ export interface ObtainStep {
   message: string;
   approveUrl?: string;
   value?: string;
+}
+
+export interface PrintInsertPlan {
+  title: string;
+  steps: { title: string; detail: string; layer?: number; mapPng?: string }[];
 }

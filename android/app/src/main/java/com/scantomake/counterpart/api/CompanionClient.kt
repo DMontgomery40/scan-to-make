@@ -77,6 +77,16 @@ class CompanionClient(
         const val DEPTH_LIMIT = 8 * 1024 * 1024
         const val UUID = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"
 
+        internal fun jsonRequestLimit(method: String, path: String): Int {
+            if ((method == "POST" || method == "DELETE") && path.endsWith("/capture-manifest")) return 256 * 1024
+            if (method != "POST") return 16 * 1024
+            if (path.endsWith("/start")) return 128 * 1024
+            if (path == "/v1/filaments/lab" || path.endsWith("/estimate") || path.endsWith("/estimate/cached") || path.endsWith("/print")) {
+                return 64 * 1024
+            }
+            return 16 * 1024
+        }
+
         private const val ONE = "/v1/objects/$UUID"
         private val UUID_PATTERN = Pattern(UUID)
         private val DEVICE_MODEL_PATTERN = Pattern("[A-Za-z0-9,._ -]{1,64}")
@@ -93,15 +103,21 @@ class CompanionClient(
         private val DELETE_DEVICE = Pattern("/v1/devices/[^/]+")
         private val PUT_SCAN = Pattern("$ONE/scan")
         private val POST_IMPORT = Pattern("$ONE/(start|cancel-pass|duplicate|make-from-scan|locate|corrections|closeup|model|ask|plate-selection|photos|capture|capture-depth|capture-camera|reconstruction)")
-        private val POST_PRINT = Pattern("$ONE/(print|printer|print-confirmation|estimate|print/pause|print/resume|print/cancel)")
+        private val POST_PRINT = Pattern("$ONE/(print|printer|print-confirmation|estimate|estimate/cached|print/pause|print/resume|print/cancel)")
         private val POST_SETTINGS_ACTION = Pattern("/v1/settings/(ai/test|fusion/setup|cad/setup)")
         private val POST_MCP_UPDATE = Pattern("/v1/printers/mcp/mcp-[0-9a-f]{16}/update")
         private val POST_PRINTER_MCP = Pattern("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/mcp")
         private val POST_DEFAULT_PRINTER = Pattern("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/default")
         private val POST_PRINTER_SETUP = Pattern("/v1/printers/setup/(discover|check|obtain|add)")
         private val FILAMENT_ITEM = Pattern("/v1/filaments/$UUID")
-        /** Print Together asks the companion to arrange and slice-check up to 64 models: allow it the companion's 180 s. */
-        const val PLATE_TIMEOUT_MS = 180_000L
+        /** Print Together asks the companion to arrange and slice-check up to 64 models: outlive the companion's 180 s. */
+        const val PLATE_TIMEOUT_MS = 190_000L
+        /** Pause/resume/cancel may wait for a 10 min printer confirmation (730 s on the companion). */
+        const val CONTROL_TIMEOUT_MS = 740_000L
+        /** Direct printer filament reads, slot writes and preset catalogs/imports may cold-start the printer MCP (120 s on the companion). */
+        const val FILAMENT_TIMEOUT_MS = 130_000L
+        /** Sheet filament menu and colour mapping may cold-start the MCP and inspect plates (90 s on the companion). */
+        const val SHEET_FILAMENTS_TIMEOUT_MS = 100_000L
 
         /** The scope a route needs (its path without the query), or null when the phone never calls it. */
         fun scope(method: String, path: String): String? {
@@ -132,7 +148,7 @@ class CompanionClient(
                     if (path == "/v1/filaments") return "projects:write"
                 }
                 "POST" -> {
-                    if (path == "/v1/filaments/identify" || path == "/v1/filaments/import" || PRINTER_SLOT.matches(path)) return "projects:write"
+                    if (path == "/v1/filaments/identify" || path == "/v1/filaments/import" || path == "/v1/filaments/lab" || PRINTER_SLOT.matches(path)) return "projects:write"
                     if (path == "/v1/objects" || POST_IMPORT.matches(path)) return "captures:import"
                     // Print Together needs printing too (`printer-handoff:use`): [makePlate] checks it before sending.
                     if (path == "/v1/objects/plate") return "captures:import"
@@ -157,7 +173,7 @@ class CompanionClient(
             val message = error?.get("message").str
             val code = error?.get("code").str
             val newer = path.startsWith("/v1/events") || path.startsWith("/v1/settings") || path.endsWith("/camera.jpg") || path.contains("/print/") ||
-                path.endsWith("/estimate") || path.contains("/asks/") || path.startsWith("/v1/devices") || path.endsWith("/settings") ||
+                path.endsWith("/estimate") || path.endsWith("/estimate/cached") || path.contains("/asks/") || path.startsWith("/v1/devices") || path.endsWith("/settings") ||
                 path.startsWith("/v1/printers/") || path.startsWith("/v1/objects/printers/") ||
                 path.endsWith("/capture-camera") || path.endsWith("/reconstruction") || path.contains("/reconstruction-preview") ||
                 path.endsWith("/cancel-pass") || path == "/v1/objects/plate" || path == "/v1/filaments" || path.startsWith("/v1/filaments/")
@@ -241,8 +257,7 @@ class CompanionClient(
         var body: ByteArray? = null
         if (json != null) {
             val data = WireJson.encodeToString(JsonObject.serializer(), json).toByteArray()
-            val start = method == "POST" && path.endsWith("/start")
-            if (data.size > (if (start) 128 * 1024 else 16 * 1024)) throw CompanionException.transport("invalid-request")
+            if (data.size > jsonRequestLimit(method, path)) throw CompanionException.transport("invalid-request")
             body = data
         }
         val reply = send(method, path, body, timeoutMs = timeoutMs)
@@ -310,6 +325,8 @@ class CompanionClient(
     /** A whole number goes out as `64`, not `64.0`, as the other clients send it. */
     private fun wholeOrDecimal(mm: Double): Number =
         if (mm % 1.0 == 0.0 && kotlin.math.abs(mm) < 1e15) mm.toLong() else mm
+    suspend fun answerPreference(id: String, askId: String, text: String): Project =
+        one(request("POST", "/v1/objects/$id/ask", jsonOf("askId" to askId, "choices" to emptyList<String>(), "text" to text)))
     suspend fun choosePublishedPlate(id: String, askId: String, choice: String): Project =
         one(request("POST", "/v1/objects/$id/ask", jsonOf("askId" to askId, "choices" to listOf(choice))))
     suspend fun addModelFile(id: String, name: String, bytes: ByteArray): Project {
@@ -336,7 +353,11 @@ class CompanionClient(
     suspend fun makeFromScan(id: String, kind: String, instructions: String, fit: ProjectFit? = null, destinationId: String? = null, deferStart: Boolean = false) =
         one(request("POST", "/v1/objects/$id/make-from-scan", makeFromScanBody(kind, instructions, fit, destinationId, deferStart)))
     /** Where the scanned object sits in a fit part made before passes said: a short pass that changes no geometry (docs/protocols/seats.md). */
-    suspend fun locate(id: String) = one(request("POST", "/v1/objects/$id/locate", JsonObject(emptyMap())))
+    suspend fun locate(id: String, versionId: String? = null, refresh: Boolean = false) = one(request("POST", "/v1/objects/$id/locate",
+        JsonObject(buildMap {
+            versionId?.let { put("versionId", JsonPrimitive(it)) }
+            if (refresh) put("refresh", JsonPrimitive(true))
+        })))
 
     /**
      * capture-camera v1 for the frames already uploaded (`POST …/capture-camera`, ≤ 4 MiB). Sent as raw
@@ -385,8 +406,8 @@ class CompanionClient(
     }
 
     suspend fun printers(): PrinterCatalog = WireJson.decodeFromJsonElement(request("GET", "/v1/objects/printers"))
-    suspend fun filaments(id: String): LoadedSpools = WireJson.decodeFromJsonElement(request("GET", "/v1/objects/$id/filaments"))
-    suspend fun colourMapping(id: String): ColourMapping = WireJson.decodeFromJsonElement(request("GET", "/v1/objects/$id/colour-mapping"))
+    suspend fun filaments(id: String): LoadedSpools = WireJson.decodeFromJsonElement(request("GET", "/v1/objects/$id/filaments", timeoutMs = SHEET_FILAMENTS_TIMEOUT_MS))
+    suspend fun colourMapping(id: String): ColourMapping = WireJson.decodeFromJsonElement(request("GET", "/v1/objects/$id/colour-mapping", timeoutMs = SHEET_FILAMENTS_TIMEOUT_MS))
     suspend fun selectPrinter(id: String, destinationId: String) = one(request("POST", "/v1/objects/$id/printer", jsonOf("destinationId" to destinationId)))
 
     /**
@@ -430,17 +451,17 @@ class CompanionClient(
         val params = listOf("destinationId" to destinationId, "material" to material, "query" to query)
             .filterNot { it.second.isNullOrBlank() }.joinToString("&") { (key, value) -> "$key=${encodeURIComponent(value.orEmpty())}" }
         val path = "/v1/filaments/presets" + if (params.isEmpty()) "" else "?$params"
-        return WireJson.decodeFromJsonElement(request("GET", path))
+        return WireJson.decodeFromJsonElement(request("GET", path, timeoutMs = FILAMENT_TIMEOUT_MS))
     }
 
     suspend fun importFilamentPresets(destinationId: String? = null, presetIds: List<String>? = null): FilamentImport =
         WireJson.decodeFromJsonElement(request("POST", "/v1/filaments/import",
-            jsonOf("destinationId" to destinationId, "presetIds" to presetIds)))
+            jsonOf("destinationId" to destinationId, "presetIds" to presetIds), timeoutMs = FILAMENT_TIMEOUT_MS))
 
     suspend fun printerFilaments(destinationId: String): LoadedSpools {
         val path = "/v1/objects/printers/$destinationId/filaments"
         if (!PRINTER_FILAMENTS.matches(path)) throw CompanionException.transport("invalid-request")
-        return WireJson.decodeFromJsonElement(request("GET", path))
+        return WireJson.decodeFromJsonElement(request("GET", path, timeoutMs = FILAMENT_TIMEOUT_MS))
     }
 
     /** The write may succeed even when the companion could not refresh the printer afterwards. */
@@ -452,7 +473,7 @@ class CompanionClient(
              else amsId !in 0..135 || trayId !in 0..8 || nozzle != null)) throw CompanionException.transport("invalid-request")
         val reply = request("POST", path, jsonOf(
             "amsId" to amsId, "trayId" to trayId, "external" to external.takeIf { it }, "nozzle" to nozzle,
-            "libraryFilamentId" to libraryFilamentId, "clear" to clear.takeIf { it }))
+            "libraryFilamentId" to libraryFilamentId, "clear" to clear.takeIf { it }), timeoutMs = FILAMENT_TIMEOUT_MS)
         val resultObj = reply["result"].obj
         val status = resultObj?.get("status").str?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         val message = resultObj?.get("message").str?.trim()?.takeIf { it.isNotEmpty() }
@@ -460,6 +481,9 @@ class CompanionClient(
         return SlotUpdateReply(status = status, message = message, spools = spools)
     }
 
+
+    suspend fun materialLab(input: JsonObject): MaterialLabReply =
+        WireJson.decodeFromJsonElement(request("POST", "/v1/filaments/lab", input, 255_000))
 
     suspend fun spareFilaments(): List<SpareFilament> = spools(request("GET", "/v1/filaments"))
 
@@ -482,6 +506,31 @@ class CompanionClient(
     suspend fun estimate(id: String, destinationId: String?, choice: PrintChoice): SliceEstimate =
         WireJson.decodeFromJsonElement(request("POST", "/v1/objects/$id/estimate", choice.estimateBody(destinationId), timeoutMs = ESTIMATE_TIMEOUT_MS))
 
+    sealed class CachedEstimateResult {
+        data class Hit(val estimate: SliceEstimate) : CachedEstimateResult()
+        data object Running : CachedEstimateResult()
+        data object Miss : CachedEstimateResult()
+    }
+
+    /**
+     * Checks whether the companion already has a verified sliced artifact (or an in-flight slice) for these exact
+     * choices without ever invoking the slicer. Returns Miss against an older companion; throws on transient errors so
+     * callers can retry.
+     */
+    suspend fun cachedEstimate(id: String, destinationId: String?, choice: PrintChoice): CachedEstimateResult {
+        val body = try {
+            request("POST", "/v1/objects/$id/estimate/cached", choice.estimateBody(destinationId), timeoutMs = 140_000)
+        } catch (e: CompanionException) {
+            if (e.isUnsupported || e.code == "not-found") return CachedEstimateResult.Miss
+            throw e
+        }
+        val status = body["status"].str
+        if (status == "running") return CachedEstimateResult.Running
+        val element = body["estimate"]?.takeUnless { it is kotlinx.serialization.json.JsonNull }
+            ?: return CachedEstimateResult.Miss
+        return CachedEstimateResult.Hit(WireJson.decodeFromJsonElement(element))
+    }
+
     /**
      * Starts preparing the print. The printer MCP still asks its own confirmation. [expectedDestinationId] is the printer
      * the shown preview was sliced for (`SliceEstimate.destinationId`): the computer refuses the print when it would go to
@@ -490,13 +539,13 @@ class CompanionClient(
     suspend fun print(id: String, choice: PrintChoice, expectedPlate: String? = null, expectedDestinationId: String? = null): Project {
         val expected = listOfNotNull(expectedPlate?.let { "expectedPlate" to JsonPrimitive(it) },
             expectedDestinationId?.let { "expectedDestinationId" to JsonPrimitive(it) })
-        return one(request("POST", "/v1/objects/$id/print", JsonObject(choice.body + expected)))
+        return one(request("POST", "/v1/objects/$id/print", JsonObject(choice.body + expected), timeoutMs = 140_000))
     }
     suspend fun answerPrintConfirmation(id: String, response: JsonObject): Project = one(request("POST", "/v1/objects/$id/print-confirmation", response))
 
     enum class PrintControl(val wire: String) { Pause("pause"), Resume("resume"), Cancel("cancel") }
     /** Pause, resume or stop a running print. Older Macs answer `not-supported`. */
-    suspend fun control(id: String, action: PrintControl): Project = one(request("POST", "/v1/objects/$id/print/${action.wire}", JsonObject(emptyMap())))
+    suspend fun control(id: String, action: PrintControl): Project = one(request("POST", "/v1/objects/$id/print/${action.wire}", JsonObject(emptyMap()), timeoutMs = CONTROL_TIMEOUT_MS))
 
     class CameraFrame(val jpeg: ByteArray, val capturedAtMs: Long?, val etag: String?)
 
@@ -504,7 +553,7 @@ class CompanionClient(
     suspend fun camera(projectId: String? = null, destinationId: String? = null, fullScreen: Boolean = false, previous: CameraFrame? = null): CameraFrame {
         val path = if (projectId != null) "/v1/objects/$projectId/camera.jpg"
             else "/v1/objects/printers/${encodeURIComponent(destinationId ?: "")}/camera.jpg"
-        val reply = send("GET", path + if (fullScreen) "?size=full" else "", limit = PHOTO_LIMIT, timeoutMs = 20_000, ifNoneMatch = previous?.etag)
+        val reply = send("GET", path + if (fullScreen) "?size=full" else "", limit = PHOTO_LIMIT, timeoutMs = 30_000, ifNoneMatch = previous?.etag)
         if (reply.status == 304 && previous != null) return previous
         if (reply.status != 200) throw refusal(reply, path)
         if (reply.body.isEmpty()) throw CompanionException("unavailable", "The printer's camera isn't answering right now.")

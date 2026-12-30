@@ -2,6 +2,15 @@ import XCTest
 @testable import CounterpartKit
 
 final class PrinterSettingsClientTests: XCTestCase {
+    func testFeedProfileIDsDistinguishExplicitEmptyAndOldCompanion() throws {
+        let root = (0..<5).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        let data = try Data(contentsOf: root.appending(path: "packages/contracts/fixtures/filament-profile-ids.json"))
+        let feeds = try JSONDecoder().decode([PrinterFilament].self, from: data)
+        XCTAssertEqual(feeds[0].compatibleLibraryIds, ["6e205402-96f2-4492-89b8-aa05603b5913"])
+        XCTAssertEqual(feeds[1].compatibleLibraryIds, [])
+        XCTAssertNil(feeds[2].compatibleLibraryIds)
+    }
+
     func testOnlyDistinctDiscoveryNamesAreSuggestedForTheEditableField() throws {
         let data = Data(#"""
         [

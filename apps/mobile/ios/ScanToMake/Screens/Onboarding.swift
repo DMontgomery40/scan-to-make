@@ -13,6 +13,8 @@ enum FirstRun {
 struct WelcomeView: View {
     let next: () -> Void
 
+    private var deviceKind: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
@@ -27,7 +29,7 @@ struct WelcomeView: View {
                             .shadow(color: Color.filament.opacity(0.5), radius: 26, y: 10)
                             .padding(.top, 24)
                         Text("Counterpart").font(.largeTitle.bold()).padding(.top, 18)
-                        Text("Make things that fit your life, with your iPhone, your Mac and your 3D printer.")
+                        Text("Make things that fit your life, with your \(deviceKind), your Mac and your 3D printer.")
                             .font(.body).foregroundStyle(.secondary).multilineTextAlignment(.center)
                             .padding(.top, 8).padding(.horizontal, 28)
 
@@ -44,7 +46,7 @@ struct WelcomeView: View {
                         }
                         .padding(.horizontal, 20)
                         .padding(.top, 30)
-                        Text("Your Mac does the designing, cleanup and printing. The next step connects this iPhone to it.")
+                        Text("Your Mac does the designing, cleanup and printing. The next step connects this \(deviceKind) to it.")
                             .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, 36).padding(.top, 22)

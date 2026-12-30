@@ -250,3 +250,16 @@ test('shutdown cancels background project workers, waits for their cleanup and r
   await assert.rejects(project(invocation, {}), {name:'AbortError'});
   assert.equal(launches, 1);
 });
+
+test('streamed progress can exceed 1 MiB without consuming the final response allowance', async t=>{
+  const {root}=await fixture(t),helper=join(root,'streamed-progress');
+  await writeFile(helper,'#!'+process.execPath+'\n'+
+    "process.stdin.resume();process.stdin.on('end',()=>{for(let i=0;i<2100;i++)console.log(JSON.stringify({type:'progress',progress:{seconds:i,toolCalls:i,lastText:'⚙'.repeat(200)}}));process.stdout.write(JSON.stringify({toolCalls:2100,seconds:1234,summary:'final ✓'}));});",
+    {mode:0o700});
+  let count=0;
+  const res=await createModelWorker(helper)({kind:'codex-cli'},['project','/unused'],{onProgress:p=>{
+    assert.equal(p.lastText,'⚙'.repeat(200));count++;
+  }});
+  assert.equal(count,2100);
+  assert.deepEqual(JSON.parse(res.stdout),{toolCalls:2100,seconds:1234,summary:'final ✓'});
+});

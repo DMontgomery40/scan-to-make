@@ -278,6 +278,78 @@ public enum PrintPreviewPresentation {
         }
         return "\(name) (\(raw))"
     }
+
+    /// Which fields of a server-returned `PrintResumeSettings` may initialize the print sheet for a scope.
+    /// Never overwrites user edits, never ignores capability restrictions or already-sliced originals, and
+    /// maps positional `libraryFilamentIds` strictly in filament order.
+    public struct ResumeUpdate: Equatable, Sendable {
+        public let quality: PrintQuality?
+        public let strength: PrintStrength?
+        public let copies: Int?
+        public let pauseBeforeLayers: [Int]?
+        /// Single-spool custom library profile override; `some(id)` sets it, `some(nil)` clears a stale default, `nil` leaves unchanged.
+        public let libraryFilamentId: String??
+        /// Multi-part custom library profile overrides keyed by filament `index`; only non-user-edited indices are present.
+        public let partLibraryFilamentIds: [Int: String?]?
+
+        public init(quality: PrintQuality? = nil, strength: PrintStrength? = nil, copies: Int? = nil,
+                    pauseBeforeLayers: [Int]? = nil, libraryFilamentId: String?? = nil,
+                    partLibraryFilamentIds: [Int: String?]? = nil) {
+            self.quality = quality; self.strength = strength; self.copies = copies
+            self.pauseBeforeLayers = pauseBeforeLayers
+            self.libraryFilamentId = libraryFilamentId
+            self.partLibraryFilamentIds = partLibraryFilamentIds
+        }
+    }
+
+    public static func resumeUpdate(
+        from resume: PrintResumeSettings?,
+        slicedOriginal: Bool,
+        offersQuality: Bool,
+        offersStrength: Bool,
+        offersCopies: Bool,
+        offersPauses: Bool,
+        offersCustomFilaments: Bool,
+        qualityPicked: Bool,
+        strengthPicked: Bool,
+        userEditedCopies: Bool,
+        userEditedPauses: Bool,
+        userEditedProfile: Bool,
+        userEditedPartProfiles: Set<Int> = [],
+        filamentIndices: [Int] = []
+    ) -> ResumeUpdate? {
+        guard let resume, !slicedOriginal else { return nil }
+        let quality = (offersQuality && !qualityPicked) ? resume.quality : nil
+        let strength = (offersStrength && !strengthPicked) ? resume.strength : nil
+        let copies = (offersCopies && !userEditedCopies) ? resume.copies : nil
+        // Always clear stale manual stops when a resumed preview had none (`[]` or omitted on older servers).
+        let pauses = (offersPauses && !userEditedPauses) ? (resume.pauseBeforeLayers ?? []) : nil
+
+        var singleProfile: String?? = nil
+        var partProfiles: [Int: String?]? = nil
+        if offersCustomFilaments {
+            if filamentIndices.isEmpty {
+                if !userEditedProfile {
+                    singleProfile = .some(resume.libraryFilamentId)
+                }
+            } else {
+                var mapped: [Int: String?] = [:]
+                let ids = resume.libraryFilamentIds ?? []
+                for (pos, index) in filamentIndices.enumerated() where !userEditedPartProfiles.contains(index) {
+                    mapped[index] = pos < ids.count ? ids[pos] : nil
+                }
+                if !mapped.isEmpty { partProfiles = mapped }
+            }
+        }
+        return ResumeUpdate(
+            quality: quality,
+            strength: strength,
+            copies: copies,
+            pauseBeforeLayers: pauses,
+            libraryFilamentId: singleProfile,
+            partLibraryFilamentIds: partProfiles
+        )
+    }
 }
 
 /// Pure target-printer resolution for New Project, Make From Scan, and Project Detail on iOS, iPadOS, and Mac.

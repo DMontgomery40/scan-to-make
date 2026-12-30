@@ -97,6 +97,11 @@ export const filamentSlicerSettingsSchema = z.strictObject({
 export type FilamentSlicerSettings = z.infer<typeof filamentSlicerSettingsSchema>;
 
 export const customFilamentSpecSchema = z.strictObject({
+  reportedFeed:z.strictObject({
+    material:z.string().trim().min(1).max(128),filamentId:z.string().min(1).max(128).optional(),
+    name:z.string().trim().min(1).max(256).optional(),nameSource:z.enum(['manual','rfid']).optional(),
+    profileSource:z.literal('rfid').optional(),
+  }).optional(),
   name: z.string().trim().min(1).max(120),
   basePreset: z.string().trim().min(1).max(200).optional(),
   vendor: z.string().trim().min(1).max(80).optional(),
@@ -127,13 +132,25 @@ export const printerSlicerSchema = z.strictObject({
   sparseInfillDensity: z.string().regex(/^(100|[1-9]?[0-9])%$/).optional(),
   /** Copies on the plate: slice_stl `repetitions`. */
   repetitions: z.number().int().min(1).max(64).optional(),
+  /** Typed, opaque outcome names and optional pattern orientation. The MCP owns all process recipes. */
+  processIntent:z.strictObject({
+    goals:z.array(z.string().regex(/^[a-z0-9-]{1,48}$/)).min(1).max(6),
+    direction_deg:z.number().int().min(0).max(179).optional(),
+    // Model filament positions supplied by the design pass. Never physical tray IDs.
+    clear_slots:z.array(z.number().int().min(1).max(64)).min(1).max(16)
+      .refine(slots => new Set(slots).size === slots.length).optional(),
+    trial:z.string().regex(/^[a-z0-9-]{1,48}$/).optional(),
+  }).optional(),
   /** The designer's supports choice, sent as slice_stl `enable_support` and `support_type` (false included). */
   enableSupport: z.boolean().optional(),
   supportType: z.enum(['normal(auto)', 'tree(auto)']).optional(),
   /** Pause before these 1-based layers: slice_stl `pause_at_layers`. */
   pauseAtLayers: z.array(z.number().int().min(2).max(100000)).min(1).max(16).optional(),
 });
-export type PrinterSlicer = z.infer<typeof printerSlicerSchema>;
+export type PrinterSlicer = z.infer<typeof printerSlicerSchema> & {
+  /** Transient. A stronger sheet choice must preserve a design’s structural defaults. */
+  designMinimums?: {wall_loops?: number; sparse_infill_density?: string; strength?: 'strong' | 'max'};
+};
 
 export const printerPrintOptionsSchema = z.strictObject({
   bedLeveling: z.boolean().optional(),

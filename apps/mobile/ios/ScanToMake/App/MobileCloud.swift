@@ -1,6 +1,7 @@
 import CloudKit
 import CounterpartKit
 import Observation
+import UIKit
 
 /// Reads the Mac's private database without requiring query indexes for discovery. Enrollment tokens
 /// remain in memory, and account changes discard the previous account's records and change token.
@@ -35,6 +36,8 @@ import Observation
                                      infoValue: Bundle.main.object(forInfoDictionaryKey: CloudBuild.infoKey))
     }
 
+    private static var deviceKind: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
+
     func refresh() async {
         guard !reading else { return }
         guard Self.configured else {
@@ -46,8 +49,8 @@ import Observation
         do {
             let container = CKContainer(identifier: CounterpartIdentifiers.cloudKitContainer)
             guard try await container.accountStatus() == .available else {
-                clear(); message = "Sign in to the same Apple Account on this iPhone and your Mac, or use your Mac's code."
-                alertsMessage = "iCloud isn't available on this iPhone, so alerts arrive only while Counterpart is open on your home network. Sign in to the same Apple Account on both for alerts anywhere."
+                clear(); message = "Sign in to the same Apple Account on this \(Self.deviceKind) and your Mac, or use your Mac's code."
+                alertsMessage = "iCloud isn't available on this \(Self.deviceKind), so alerts arrive only while Counterpart is open on your home network. Sign in to the same Apple Account on both for alerts anywhere."
                 return
             }
             let current = try await container.userRecordID()

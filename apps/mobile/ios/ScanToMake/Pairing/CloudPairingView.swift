@@ -11,6 +11,8 @@ struct CloudPairingView: View {
     @State private var problem: String?
     @State private var pairingTask: Task<Void, Never>?
 
+    private var deviceKind: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
+
     var body: some View {
         if fallback { FindYourMacView(mode: .firstRun, onBack: { fallback = false }) }
         else {
@@ -21,7 +23,7 @@ struct CloudPairingView: View {
                         .font(.system(size: 64)).foregroundStyle(Color.filament)
                     if let connected {
                         Text("Connected to \(connected)").font(.title.bold()).multilineTextAlignment(.center)
-                        Text("Your iPhone and Mac use the same Apple Account, so they found each other.")
+                        Text("Your \(deviceKind) and Mac use the same Apple Account, so they found each other.")
                             .foregroundStyle(.secondary).multilineTextAlignment(.center)
                         Button("Continue") { app.holdPairingScreen = false; app.paired() }.buttonStyle(.glassProminent)
                     } else if let connecting {

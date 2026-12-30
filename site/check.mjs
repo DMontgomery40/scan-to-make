@@ -21,8 +21,8 @@ const fail = message => failures.push(message);
 const pages = readdirSync(root).filter(name => name.endsWith('.html'));
 const ids = Object.fromEntries(pages.map(page => [page, new Set([...readFileSync(join(root, page), 'utf8').matchAll(/\sid="([^"]+)"/g)].map(m => m[1]))]));
 
-// Links the iPhone app opens (CounterpartKit Seams.swift, SettingsView.swift) and the reporting guide must keep working.
-for (const [page, id] of [['help.html', 'scan'], ['help.html', 'setup'], ['help.html', 'report'], ['help.html', 'privacy']]) {
+// Links the apps open (CounterpartKit Seams.swift, SettingsView.swift, Mac ObjectsModel.swift) and the reporting guide must keep working.
+for (const [page, id] of [['help.html', 'scan'], ['help.html', 'setup'], ['help.html', 'report'], ['help.html', 'privacy'], ['beta.html', 'cleanup']]) {
   if (!ids[page]?.has(id)) fail(`the app links to ${page}#${id}, which is missing`);
 }
 
@@ -38,6 +38,10 @@ for (const page of pages) {
     for (const url of RELEASE_LINKS) if (!links.has(url)) fail(page + ': missing release link ' + url);
   }
   for (const href of links) {
+    if (page === 'help.html' && [
+      'https://developers.openai.com/api/docs/guides/your-data/',
+      'https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data',
+    ].includes(href)) continue;
     if (/^(https?:|mailto:)/.test(href)) {
       if (!/^https:\/\/(testflight\.apple\.com\/join\/S4tExVzp$|github\.com\/DMontgomery40\/scan-to-make\/blob\/30e3afdd\/deploy\/companion\/README\.md(#independent-workers-for-the-signed-counterpart-mac-app)?$|fonts\.(googleapis|gstatic)\.com|dmontgomery40\.github\.io\/(bambu-printer-mcp|mcp-3D-printer-server)\/|makerworld\.com\/en\/models\/1531561)/.test(href) && !PUBLIC.test(href) && !RELEASE_LINKS.has(href)) fail(`${page}: outside link not on the public list: ${href}`);
       continue;

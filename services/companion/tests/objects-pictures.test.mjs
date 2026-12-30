@@ -60,9 +60,18 @@ test("a design's parts are drawn in their colours; a copy's Together is the part
   assert.deepEqual(specs.part, {model: 'current/model.3mf', zUp: true, parts}, 'each part in its colour');
   assert.deepEqual(specs.together, specs.part, 'a copy: the part alone where the scan was, no scan drawn over it');
   assert.equal(specs.together.object, undefined);
-  const fit = {...sign, kind: 'fit'};
-  assert.deepEqual(pictureSpecs(fit).together, {...pictureSpecs(fit).part, object: 'scan/scan.usdz', seats: [[1, 0, 0, 0, 0, 1, 0, -19.5, 0, 0, 1, 3, 0, 0, 0, 1]]},
-    'a fit: the part with the scanned object in each seat');
+  const fit = {...sign, kind: 'fit', current: {...sign.current, mergedMesh:'current/model.stl'}};
+  assert.deepEqual(pictureSpecs(fit).together, {model:'current/model.stl', zUp:true, object: 'scan/scan.usdz', seats: [[1, 0, 0, 0, 0, 1, 0, -19.5, 0, 0, 1, 3, 0, 0, 0, 1]]},
+    'legacy seats and the merged design share one frame, unlike the coloured bed meshes');
+  const assembly = {mesh:'current/use.stl', seats};
+  const placed = {...fit, current:{...fit.current, seats:undefined, assembly}};
+  const view = pictureSpecs(placed);
+  assert.deepEqual(view.part, specs.part);
+  assert.deepEqual(view.together, {...pictureSpecs(fit).together, model:assembly.mesh});
+  assert.equal(pictureSpecs({...fit,current:{...fit.current,mergedMesh:undefined}}).together, undefined);
+  assert.equal(pictureSpecs({...fit,current:{...fit.current,assembly:{...assembly, mesh:'versions/123/use.stl'}}}).together, undefined);
+  assert.deepEqual(pictureSpecs({...placed,current:{...placed.current,assembly:{...assembly,scene:'current/together.usdz'}}}).together,
+    {model:'current/together.usdz'}, 'the packed scene already includes the photographed subject');
   const stl = {...base, kind: 'copy', scan: 'scan.usdz', current: {model: 'current/model.stl', renders: [], seats}};
   assert.deepEqual(pictureSpecs(stl).together, {model: 'current/model.stl', zUp: true}, 'a one-colour copy too: the part in the scan\'s place');
   const without = {...base, ...fixture.cases[1].object};

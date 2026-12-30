@@ -151,6 +151,20 @@ export function Settings({
               >
                 Open guide
               </Action>
+              <Action
+                run={() =>
+                  openLink("https://counterpart.dtmont.com/help.html#privacy")
+                }
+              >
+                Privacy
+              </Action>
+              <Action
+                run={() =>
+                  openLink("https://counterpart.dtmont.com/help.html#report")
+                }
+              >
+                Report a problem
+              </Action>
               {onWhatsNew && <button onClick={onWhatsNew}>What’s New</button>}
               <Diagnostics />
               <p>
@@ -742,7 +756,11 @@ function Printers({
           one.
         </p>
       )}
-      <FilamentLibrary settingsVersion={settingsVersion} />
+      <FilamentLibrary
+        settingsVersion={settingsVersion}
+        printers={printers}
+        defaultDestinationId={defaultPrinter?.id}
+      />
       <h3>Printer software</h3>
       {autoUpdate.shown && (
         <>

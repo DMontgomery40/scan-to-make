@@ -318,6 +318,42 @@ final class CompanionClientTests: XCTestCase {
 
     /// #616: an earlier design's thumbnail and model come from `versions/<id>/…`. The phone refused both before it knew
     /// the path (its allowlist and its scope table), so What you have showed a placeholder on iPhone and iPad.
+    func testTogetherGetsItsOwnCacheIdentityWithoutExpiringTheModelOrFullScan() async throws {
+        let bytes = Data("repacked scene".utf8)
+        let fake = FakeTransport { _, _ in HTTPReply(status: 200, body: bytes) }
+        let c = try client(fake)
+        defer { try? FileManager.default.removeItem(at: c.cache) }
+        let scene = "current/together.usdz"
+        func example(_ digest: String) -> Project {
+            project(["kind": "fit", "scan": "scan.usdz", "scanFiles": [["name": "scan.usdz", "bytes": 200_000_000]],
+                     "current": ["model": "current/model.3mf", "renders": [], "mergedMesh": "current/model.stl",
+                                 "assembly": ["mesh": "current/use.stl", "scene": scene, "sceneSha256": digest,
+                                              "sceneBytes": bytes.count, "sha256": String(repeating: "5", count: 64),
+                                              "seats": [["translationMm": [-12, 0, 40], "rotationDeg": [0, 22, 90]]]]]])
+        }
+        let good = example(Hex.sha256(bytes))
+        let replaced = example(String(repeating: "f", count: 64))
+        XCTAssertEqual(good.mediaVersionTag, replaced.mediaVersionTag)
+        XCTAssertNotEqual(good.assemblyFilename(for: scene), replaced.assemblyFilename(for: scene))
+        XCTAssertNil(good.assemblyFilename(for: "model.stl"))
+        XCTAssertNil(good.assemblyFilename(for: "scan/scan.usdz"))
+        let entry = try XCTUnwrap(ProjectGallery(project: good).entries.first { $0.kind == .together })
+        XCTAssertEqual(entry.drawing, .model(scene))
+        XCTAssertNil(entry.ar)
+        let file = try await c.download(good, scene)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        do {
+            _ = try await c.download(replaced, scene)
+            XCTFail("The old scene was accepted under the new digest.")
+        } catch let err as CompanionError {
+            XCTAssertEqual(err.code, "download-failed")
+        }
+        XCTAssertEqual(fake.calls.count, 2)
+        let again = try await c.download(good, scene)
+        XCTAssertEqual(again, file)
+        XCTAssertEqual(fake.calls.count, 2)
+    }
+
     func testASealedDesignsFilesDownloadAndNothingElseUnderVersions() async throws {
         let fake = FakeTransport { _, _ in HTTPReply(status: 200, body: Data("png".utf8)) }
         let c = try client(fake)
@@ -630,6 +666,9 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertEqual(CompanionClient.scope("GET", "/v1/objects/printers/mcp-1a2b/camera.jpg"), "printer-handoff:use")
         XCTAssertEqual(CompanionClient.scope("POST", "/v1/objects/\(id)/print/pause"), "printer-handoff:use")
         XCTAssertEqual(CompanionClient.scope("POST", "/v1/objects/\(id)/estimate"), "printer-handoff:use")
+        XCTAssertEqual(CompanionClient.scope("POST", "/v1/objects/\(id)/estimate/cached"), "printer-handoff:use")
+        XCTAssertNil(CompanionClient.scope("GET", "/v1/objects/\(id)/estimate/cached"))
+        XCTAssertNil(CompanionClient.scope("POST", "/v1/objects/\(id)/estimate/cached/extra"))
         XCTAssertEqual(CompanionClient.scope("POST", "/v1/objects/\(id)/corrections"), "captures:import")
         XCTAssertEqual(CompanionClient.scope("POST", "/v1/objects/\(id)/model"), "captures:import")
         XCTAssertEqual(CompanionClient.scope("POST", "/v1/objects/\(id)/ask"), "captures:import")
@@ -639,6 +678,49 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertEqual(CompanionClient.scope("PATCH", "/v1/settings"), "projects:write")
         XCTAssertNil(CompanionClient.scope("GET", "/v1/auth/devices"), "the phone never calls routes it doesn't know")
         XCTAssertNil(CompanionClient.scope("DELETE", "/v1/objects"))
+    }
+
+    func testExtendedJsonRequestBudgetMatchesCompanionLocalControl() async throws {
+        let id = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a01"
+        XCTAssertEqual(CompanionClient.jsonRequestLimit("POST", "/v1/objects/\(id)/estimate"), 64 * 1024)
+        XCTAssertEqual(CompanionClient.jsonRequestLimit("POST", "/v1/objects/\(id)/estimate/cached"), 64 * 1024)
+        XCTAssertEqual(CompanionClient.jsonRequestLimit("POST", "/v1/objects/\(id)/print"), 64 * 1024)
+        XCTAssertEqual(CompanionClient.jsonRequestLimit("POST", "/v1/filaments/lab"), 64 * 1024)
+        XCTAssertEqual(CompanionClient.jsonRequestLimit("POST", "/v1/objects/\(id)/start"), 128 * 1024)
+        XCTAssertEqual(CompanionClient.jsonRequestLimit("POST", "/v1/objects/\(id)/printer"), 16 * 1024)
+        XCTAssertEqual(CompanionClient.jsonRequestLimit("PATCH", "/v1/settings"), 16 * 1024)
+        for method in ["POST", "DELETE"] {
+            XCTAssertEqual(CompanionClient.jsonRequestLimit(method, "/v1/objects/\(id)/capture-manifest"), 256 * 1024)
+        }
+
+        let fake = FakeTransport { _, _ in json(200, ["status": "miss"]) }
+        let c = try client(fake)
+        let bigNote = String(repeating: "Verify spool path tension and dry box humidity. ", count: 15)
+        let filaments: [[String: Any]] = (0..<12).map { i in
+            [
+                "slot": 28 + i, "colour": "#FFFFFF", "opacity": "translucent",
+                "material": "PETG-TRANSLUCENT", "name": "Tool \(i + 1) Optical PETG",
+                "filamentId": "GFG01", "destinationId": "h3c",
+                "manualFeedNote": bigNote, "suggestion": bigNote,
+            ]
+        }
+        let _: JSONValue = try await c.request("POST", "/v1/objects/\(id)/estimate/cached",
+                                               json: ["destinationId": "h3c", "filaments": filaments], as: JSONValue.self)
+        XCTAssertEqual(fake.calls.count, 1)
+        XCTAssertGreaterThan(fake.calls[0].request.httpBody?.count ?? 0, 16 * 1024)
+
+        // >64 KiB on extended routes and >16 KiB on small routes still stop before leaving the phone.
+        let blocked = FakeTransport { _, _ in XCTFail("oversized request must not leave the phone"); return json(200, [:]) }
+        do {
+            let _: JSONValue = try await client(blocked).request("POST", "/v1/objects/\(id)/estimate",
+                                                                 json: ["destinationId": String(repeating: "a", count: 65 * 1024)], as: JSONValue.self)
+            XCTFail("expected invalid-request")
+        } catch { XCTAssertEqual((error as? CompanionError)?.code, "invalid-request") }
+        do {
+            let _: JSONValue = try await client(blocked).request("POST", "/v1/objects/\(id)/printer",
+                                                                 json: ["destinationId": String(repeating: "a", count: 17 * 1024)], as: JSONValue.self)
+            XCTFail("expected invalid-request")
+        } catch { XCTAssertEqual((error as? CompanionError)?.code, "invalid-request") }
     }
 
     func testRequestsCarryTheCredentialAndModelAndArePinned() async throws {
@@ -1824,6 +1906,54 @@ final class NotificationActionsTests: XCTestCase {
 
         let older = CompanionClient.refusal(HTTPReply(status: 404, body: Data()), path: "/v1/objects/\(id)/cancel-pass")
         XCTAssertTrue(older.isUnsupported)
+    }
+
+    func testPrintControlFilamentPlateAndCameraDeadlinesOutliveCompanionBudgets() async throws {
+        let id = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a02"
+        let fake = FakeTransport { request, _ in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/filaments") {
+                return json(200, ["filaments": []])
+            }
+            if path.hasSuffix("/colour-mapping") {
+                return json(200, ["filaments": [], "trays": []])
+            }
+            if path.hasSuffix("/slot") {
+                return json(200, ["spools": ["filaments": []]])
+            }
+            if path.hasSuffix("/presets") {
+                return json(200, ["presets": [], "fallbackDefaults": [:]])
+            }
+            if path.hasSuffix("/import") {
+                return json(200, ["spools": [], "imported": 0])
+            }
+            if path.hasSuffix("/camera.jpg") {
+                return HTTPReply(status: 200, body: Data([0xff, 0xd8, 0xff, 0xd9]))
+            }
+            return json(200, ["object": ["id": id, "createdAtMs": 1, "updatedAtMs": 2, "state": "ready", "photos": [], "passes": []]])
+        }
+        let store = PairingStore(store: MemoryStore())
+        try store.save(v2Record(), notify: false)
+        let c = CompanionClient(pairing: PairingClient(store: store, transport: fake), transport: fake,
+                                cache: FileManager.default.temporaryDirectory.appending(path: "counterpart-tests-\(UUID().uuidString)"))
+        _ = try await c.control(id, .pause)
+        XCTAssertEqual(fake.calls.last?.request.timeoutInterval, 740, "print control outlives companion's 730 s elicitation window")
+        _ = try await c.makePlate(destinationId: "h3c", items: [PlateLayoutItem(id: id, updatedAtMs: 2, filament: 1)])
+        XCTAssertEqual(fake.calls.last?.request.timeoutInterval, 190, "makePlate outlives companion's 180 s budget")
+        _ = try await c.filaments(id)
+        XCTAssertEqual(fake.calls.last?.request.timeoutInterval, 100)
+        _ = try await c.colourMapping(id)
+        XCTAssertEqual(fake.calls.last?.request.timeoutInterval, 100)
+        _ = try await c.printerFilaments(destinationId: "h3c")
+        XCTAssertEqual(fake.calls.last?.request.timeoutInterval, 130)
+        _ = try await c.setPrinterSlot(destinationId: "h3c", amsId: 0, trayId: 0, clear: true)
+        XCTAssertEqual(fake.calls.last?.request.timeoutInterval, 130)
+        _ = try await c.filamentPresets(destinationId: "h3c")
+        XCTAssertEqual(fake.calls.last?.request.timeoutInterval, 130)
+        _ = try await c.importFilamentPresets(destinationId: "h3c")
+        XCTAssertEqual(fake.calls.last?.request.timeoutInterval, 130)
+        _ = try await c.camera(project: id)
+        XCTAssertEqual(fake.calls.last?.request.timeoutInterval, 30)
     }
 }
 

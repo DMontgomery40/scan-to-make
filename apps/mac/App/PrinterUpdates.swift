@@ -103,7 +103,7 @@ enum McpUpdateStatus: Equatable, Sendable {
     func update(_ mcpId: String, fresh: Bool, socket: String) async {
         record(mcpId, .updating(from: nil, to: nil))
         do {
-            let reply = try await ControlClient(socketPath: socket).updateMcp(mcpId, fresh: fresh)
+            let reply = try await ControlClient(socketPath: socket, timeout: ControlClient.timeout(for: "printers.updateMcp")).updateMcp(mcpId, fresh: fresh)
             // An event may already have moved it on; never step back from a finished state.
             if case .updating = status[mcpId] ?? .updating(from: nil, to: nil) { record(mcpId, McpUpdateStatus(reply)) }
         } catch let error as ControlRemoteError where !error.message.isEmpty {

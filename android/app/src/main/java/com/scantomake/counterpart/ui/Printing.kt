@@ -81,6 +81,7 @@ import com.scantomake.counterpart.api.PrintQuality
 import com.scantomake.counterpart.api.PrintPauses
 import com.scantomake.counterpart.api.PrintPreview
 import com.scantomake.counterpart.api.PrintPreviewMode
+import com.scantomake.counterpart.api.PrintInsertPlan
 import com.scantomake.counterpart.api.PrintStrength
 import com.scantomake.counterpart.api.SpareFilament
 import com.scantomake.counterpart.api.StageTint
@@ -144,16 +145,26 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     // printer of its own is never given one here, and keeps following the computer's default (#913).
     var picked by remember { mutableStateOf<String?>(null) }
     val destinationId = picked ?: project.printerDestinationId ?: catalog?.defaultDestinationId?.takeIf { it.isNotBlank() }
-    // The last spool suggested or picked here, kept through a reread or a failed one. Another spool in its slot is never
-    // chosen for the person, whatever the printer suggests by then.
-    var chosenSpool by remember(destinationId, project.selectedPlate?.id, project.current?.model) { mutableStateOf<PrinterFilament?>(null) }
     val currentMaterial = remember(project.raw) {
         (project.raw["current"] as? kotlinx.serialization.json.JsonObject)?.get("material")
             ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { p -> p.isString }?.content }
     }
     val initialStart = remember(id) { project.printSheetStart() }
-    var qualityPicked by remember(id) { mutableStateOf(false) }
-    var strengthPicked by remember(id) { mutableStateOf(false) }
+    val designs = remember { PrintDesign() }
+    val designChanges = designs.changes(project.current?.designId, project.current?.model)
+    // The last spool suggested or picked for this revision, kept through a reread or a failed one. A different known
+    // design revision starts fresh so its own suggested spool and verified recipe win over the previous revision's.
+    var chosenSpool by remember(destinationId, project.selectedPlate?.id, project.current?.model, designChanges) { mutableStateOf<PrinterFilament?>(null) }
+    val resumeContextKey = remember(id, destinationId, expectedPlate, project.current?.model, designChanges) {
+        "$id|${destinationId.orEmpty()}|${expectedPlate.orEmpty()}|${project.current?.model.orEmpty()}|$designChanges"
+    }
+    var resumeAppliedFor by remember(resumeContextKey) { mutableStateOf<String?>(null) }
+    var qualityPicked by remember(resumeContextKey) { mutableStateOf(false) }
+    var strengthPicked by remember(resumeContextKey) { mutableStateOf(false) }
+    var copiesPicked by remember(resumeContextKey) { mutableStateOf(false) }
+    var pausesPicked by remember(resumeContextKey) { mutableStateOf(false) }
+    var profilePicked by remember(resumeContextKey) { mutableStateOf(false) }
+    var profilesPicked by remember(resumeContextKey) { mutableStateOf(emptySet<Int>()) }
     var quality by remember(id) {
         mutableStateOf(PrintQuality.entries.firstOrNull { it.wire == initialStart.quality } ?: PrintQuality.Standard)
     }
@@ -161,16 +172,19 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
         mutableStateOf(PrintStrength.entries.firstOrNull { it.wire == initialStart.strength } ?: PrintStrength.Standard)
     }
     var copies by remember(id) { mutableStateOf((initialStart.copies ?: 1).coerceIn(1, 64)) }
+    var manualStopsOpen by remember(id) { mutableStateOf(false) }
     var pauseText by remember(id) {
         mutableStateOf(project.print?.settings?.pauseBeforeLayers.orEmpty().distinct().sorted().joinToString(", "))
     }
     LaunchedEffect(project.current?.ownSettings) {
-        if (project.current?.ownSettings == true) {
+        if (project.current?.ownSettings == true && resumeAppliedFor == null) {
             if (!qualityPicked) quality = PrintQuality.Standard
             if (!strengthPicked) strength = PrintStrength.Standard
         }
     }
-    var filaments by remember { mutableStateOf<List<PrinterFilament>?>(null) }
+    var filaments by remember(destinationId, project.selectedPlate?.id, project.current?.model, currentMaterial, designChanges) {
+        mutableStateOf<List<PrinterFilament>?>(null)
+    }
     val colour = chosenSpool?.let { chosen -> filaments?.firstOrNull(chosen::isSameSpool) }?.let { PrintColour.Tray(it) }
     // Loaded spools that can't print now, each with the computer's reason, its words when none suits (#912),
     // and any non-blocking notice (such as a missing required material when other spools are loaded).
@@ -201,11 +215,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
         mutableStateOf(PrintPreviewMode.Color)
     }
     var estimateJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    // Another design can be the same plate of the same model file: its preview, its parts' spools and "I checked" start
-    // over. The loaded spools, quality, strength, copies and pauses aren't about a design, and stay as chosen.
-    val designs = remember { PrintDesign() }
-    val designChanges = designs.changes(project.current?.designId, project.current?.model)
-    var userPickedSpool by remember(destinationId, project.selectedPlate?.id, project.current?.model, currentMaterial) {
+    var userPickedSpool by remember(destinationId, project.selectedPlate?.id, project.current?.model, currentMaterial, designChanges) {
         mutableStateOf(false)
     }
     LaunchedEffect(designChanges) { lastPreview = null; previewMode = PrintPreviewMode.Color }
@@ -213,6 +223,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     val retainedPreview = lastPreview?.takeUnless { designs.known != null && it.designId != null && it.designId != designs.known }
     val wrongDesign = received != null && estimate == null
     var estimating by remember { mutableStateOf(false) }
+    var checkingCache by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     var selectingPrinter by remember { mutableStateOf(false) }
@@ -247,31 +258,86 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
         "filamentLibrary" in capabilities
     val changes by state.settingsChanges.collectAsState()
     var library by remember(destinationId, offersProfiles) { mutableStateOf<List<SpareFilament>>(emptyList()) }
+    var libraryLoaded by remember(destinationId, offersProfiles) { mutableStateOf(false) }
     var libraryError by remember(destinationId) { mutableStateOf<String?>(null) }
     var libraryAttempt by remember { mutableStateOf(0) }
     LaunchedEffect(offersProfiles, destinationId, changes, libraryAttempt) {
-        if (!offersProfiles) return@LaunchedEffect
+        if (!offersProfiles) { libraryLoaded = false; return@LaunchedEffect }
         libraryError = null
-        try { library = app.companion.spareFilaments() }
+        try { library = app.companion.spareFilaments(); libraryLoaded = true }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (_: Exception) { libraryError = "Couldn’t read the Filament Library." }
+        catch (_: Exception) { libraryError = "Couldn’t read the Filament Library."; libraryLoaded = true }
     }
     val liveAms = destination?.capabilities?.filaments == "ams"
     val tray = (singleSpool as? PrintColour.Tray)?.filament
-    var profile by remember(destinationId, expectedPlate, tray, offersProfiles) { mutableStateOf<String?>(null) }
-    var profiles by remember(destinationId, expectedPlate, mapping, offersProfiles) { mutableStateOf(emptyMap<Int, String>()) }
+    var profile by remember(destinationId, expectedPlate, offersProfiles, designChanges) { mutableStateOf<String?>(null) }
+    var profiles by remember(destinationId, expectedPlate, offersProfiles, designChanges) { mutableStateOf(emptyMap<Int, String>()) }
+
+    fun applyResume(
+        resume: com.scantomake.counterpart.api.PrintResume?,
+        multiPartIndices: List<Int>? = null,
+    ) {
+        if (resume == null || project.slicedOriginal || resumeAppliedFor == resumeContextKey) return
+        resumeAppliedFor = resumeContextKey
+        if (!qualityPicked && offersQuality) {
+            PrintQuality.entries.firstOrNull { it.wire == resume.quality }?.let { quality = it }
+        }
+        if (!strengthPicked && offersStrength) {
+            PrintStrength.entries.firstOrNull { it.wire == resume.strength }?.let { strength = it }
+        }
+        if (!copiesPicked && offersCopies) {
+            resume.copies?.takeIf { it in 1..64 }?.let { copies = it }
+        }
+        if (!pausesPicked && offersPauses) {
+            pauseText = (resume.pauseBeforeLayers ?: emptyList()).filter { it >= 2 }.distinct().sorted().joinToString(", ")
+        }
+        if (offersProfiles) {
+            if (multiPartIndices == null) {
+                val id = resume.libraryFilamentId?.trim()?.takeIf { it.isNotEmpty() }
+                if (!profilePicked && id != null) profile = id
+            } else if (resume.libraryFilamentIds != null) {
+                val next = profiles.toMutableMap()
+                multiPartIndices.forEachIndexed { pos, partIndex ->
+                    if (partIndex in profilesPicked) return@forEachIndexed
+                    val id = resume.libraryFilamentIds.getOrNull(pos)?.trim()?.takeIf { it.isNotEmpty() }
+                    if (id != null) next[partIndex] = id else next.remove(partIndex)
+                }
+                profiles = next
+            }
+        }
+    }
+
+    // If a resumed profile no longer exists or is incompatible once the library finishes loading, clear it cleanly.
+    LaunchedEffect(libraryLoaded, library, tray, partSpools, offersProfiles, liveAms) {
+        if (!offersProfiles || !libraryLoaded) return@LaunchedEffect
+        val cur = profile
+        if (cur != null && !profilePicked) {
+            val ok = library.any { it.id == cur && it.compatibleWith(tray?.material.takeIf { liveAms }, tray?.compatibleLibraryIds.takeIf { liveAms }) }
+            if (!ok) profile = null
+        }
+        val map = mapping
+        if (map != null && profiles.isNotEmpty()) {
+            val cleaned = profiles.filter { (partIdx, id) ->
+                if (partIdx in profilesPicked) return@filter true
+                val pos = map.filaments.indexOfFirst { it.index == partIdx }
+                val loaded = partSpools?.getOrNull(pos)
+                library.any { it.id == id && it.compatibleWith(loaded?.material.takeIf { liveAms }, loaded?.compatibleLibraryIds.takeIf { liveAms }) }
+            }
+            if (cleaned.size != profiles.size) profiles = cleaned
+        }
+    }
     val singleProfile = profile.takeIf { mapping == null && !published }
     val partProfiles = mapping?.filaments?.map { profiles[it.index] }
     val selectedProfiles = (partProfiles ?: listOf(singleProfile)).mapIndexedNotNull { index, id ->
         id?.let {
             val loaded = if (mapping == null) tray else partSpools?.getOrNull(index)
-            library.find { item -> item.id == id && item.compatibleWith(loaded?.material.takeIf { liveAms }) }
+            library.find { item -> item.id == id && item.compatibleWith(loaded?.material.takeIf { liveAms }, loaded?.compatibleLibraryIds.takeIf { liveAms }) }
         }
     }
     val missingProfile = selectedProfiles.size != (partProfiles ?: listOf(singleProfile)).count { it != null }
     val estimateChoice = PrintChoice(singleSpool, selectedQuality, selectedStrength, copies = selectedCopies,
         pauseBeforeLayers = estimatePauses ?: emptyList(), spools = partSpools, modelVersion = mapping?.modelVersion,
-        libraryFilamentId = singleProfile, libraryFilamentIds = partProfiles)
+        libraryFilamentId = singleProfile, libraryFilamentIds = partProfiles, overrideDefaults = true)
     val loadedByHand = (mapping?.chosen(mappingSlots) ?: listOf(singleSpool?.filament)).loadedByHand()
     // A multi-colour model slices only with a spool for every part, from one feed unless the computer says they can mix.
     // Spools that can't be used never fall back to printing without a choice.
@@ -300,9 +366,8 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     // A list returns cached status while the companion reads readiness and route guidance in the background.
     LaunchedEffect(Unit) { while (true) { state.loadPrinters(); delay(10_000) } }
     LaunchedEffect(project.printerDestinationId) { picked = null }
-    // The plate and declared material too: each plate and material change can require different spools,
-    // without re-reading the printer's loaded trays when only a designId changes for the same material.
-    LaunchedEffect(destinationId, plateId, project.current?.model, currentMaterial, canPrepare, feedAttempt) {
+    // The plate, declared material and design revision too: each can carry its own suggested spool and verified recipe.
+    LaunchedEffect(destinationId, plateId, project.current?.model, currentMaterial, designChanges, canPrepare, feedAttempt) {
         val read = spoolReads.start(destinationId, plateId, project.mediaVersion)
         val target = destination?.id
         feedProblem = null; filaments = null; unavailable = emptyList(); spoolProblem = null; spoolNotice = null; selectingPrinter = canPrepare; printerProblem = null
@@ -329,6 +394,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
             } else if (!userPickedSpool || chosenSpool == null) {
                 chosenSpool = autoSuggested
             }
+            applyResume(loaded.resume)
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: CompanionException) { if (spoolReads.isCurrent(read)) feedProblem = e.message }
         catch (_: Exception) { if (spoolReads.isCurrent(read)) feedProblem = "Couldn’t read the printer’s filament. Check the connection, then try again." }
@@ -351,6 +417,9 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                 partChoices = loaded.proposedSpools + if (partChoicesFor == chosenFor) partChoices else emptyMap()
                 partChoicesFor = chosenFor
                 mapping = loaded
+                applyResume(loaded.resume, multiPartIndices = loaded.filaments.map { it.index })
+            } else if (loaded.resume != null) {
+                applyResume(loaded.resume)
             }
             mappingLoaded = true
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -403,23 +472,37 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
         localMeshLoading = false
     }
 
-    // Never auto-slice on open or when tapping spools/settings: changing any choice invalidates the current slice
-    // (keeping `lastPreview` visible with live colors) until the user explicitly taps "Slice to Print".
-    LaunchedEffect(estimateChoice.estimateBody(destinationId).toString(), selectedProfiles, spoolLabels, readyToSlice, project.mediaVersion, plateId, designChanges) {
-        estimateJob?.cancel()
-        estimateJob = null
-        estimateReads.cancel()
-        received = null
-        sliceRefusal = null
-        estimating = false
-        if (localMeshes != null) previewMode = PrintPreviewMode.Color
+    val estimateRequestKey = remember(
+        estimateChoice.estimateBody(destinationId).toString(),
+        selectedProfiles,
+        spoolLabels,
+        readyToSlice,
+        project.mediaVersion,
+        plateId,
+        designChanges,
+        feedAttempt,
+        mappingAttempt,
+    ) {
+        listOf(
+            estimateChoice.estimateBody(destinationId).toString(),
+            selectedProfiles,
+            spoolLabels,
+            readyToSlice,
+            project.mediaVersion,
+            plateId,
+            designChanges,
+            feedAttempt,
+            mappingAttempt,
+        )
     }
+    var settledEstimateKey by remember { mutableStateOf<Any?>(null) }
 
     fun sliceNow() {
         if (!readyToSlice || estimating || working || printAway || choosingPlate || !canPrepare || plateChanged || pauseLayers == null) return
         val read = estimateReads.start(destinationId, plateId, project.mediaVersion)
+        val key = estimateRequestKey
         estimateJob?.cancel()
-        received = null; sliceRefusal = null; estimating = true
+        received = null; settledEstimateKey = null; sliceRefusal = null; checkingCache = false; estimating = true
         val choice = estimateChoice
         val dest = destinationId
         estimateJob = scope.launch {
@@ -431,6 +514,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                 if (estimateReads.isCurrent(read) && design != null && answer.designId != null && answer.designId != design) state.reload(id)
                 if (estimateReads.isCurrent(read)) {
                     received = answer
+                    settledEstimateKey = key
                     if (answer.shownSlice != null && (design == null || answer.designId == null || answer.designId == design)) {
                         lastPreview = answer
                         previewMode = PrintPreviewMode.Sliced
@@ -445,6 +529,105 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
             } finally {
                 if (estimateReads.isCurrent(read)) estimating = false
             }
+        }
+    }
+
+    // Never auto-slice an unsliced model on open or when tapping spools/settings: invalidate the current slice
+    // (keeping `lastPreview` visible with live colors), then check for an already-sliced/cached artifact.
+    // Re-checking on reconnect (`printAway`) recovers settings changed while away without re-slicing a settled result.
+    LaunchedEffect(estimateRequestKey, printAway) {
+        val sameSettled = settledEstimateKey == estimateRequestKey && received != null
+        if (!sameSettled) {
+            estimateJob?.cancel()
+            estimateJob = null
+            estimateReads.cancel()
+            received = null
+            settledEstimateKey = null
+            sliceRefusal = null
+            estimating = false
+            checkingCache = false
+            if (localMeshes != null) previewMode = PrintPreviewMode.Color
+        } else if (estimating || checkingCache) {
+            estimateJob?.cancel()
+            estimateJob = null
+            estimateReads.cancel()
+            estimating = false
+            checkingCache = false
+        }
+        if (!readyToSlice || working || printAway || choosingPlate || !canPrepare || plateChanged || pauseLayers == null) return@LaunchedEffect
+        if (sameSettled) return@LaunchedEffect
+        val choice = estimateChoice
+        val dest = destinationId
+        val key = estimateRequestKey
+        if (project.slicedOriginal) {
+            // Already-sliced 3MF: inspect/reuse immediately (0 slice_stl calls) without forcing "Slice to Print".
+            val read = estimateReads.start(dest, plateId, project.mediaVersion)
+            estimating = true
+            try {
+                val answer = app.companion.estimate(id, dest, choice)
+                val design = designs.known
+                if (estimateReads.isCurrent(read) && design != null && answer.designId != null && answer.designId != design) state.reload(id)
+                if (estimateReads.isCurrent(read)) {
+                    received = answer
+                    settledEstimateKey = key
+                    if (answer.shownSlice != null && (design == null || answer.designId == null || answer.designId == design)) {
+                        lastPreview = answer
+                        previewMode = PrintPreviewMode.Sliced
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CompanionException) {
+                if (estimateReads.isCurrent(read)) sliceRefusal = e.message
+            } catch (_: Exception) {
+                if (estimateReads.isCurrent(read)) sliceRefusal = CompanionException.unreachable.message
+            } finally {
+                if (estimateReads.isCurrent(read)) estimating = false
+            }
+            return@LaunchedEffect
+        }
+        val read = estimateReads.start(dest, plateId, project.mediaVersion)
+        checkingCache = true
+        try {
+            var result: CompanionClient.CachedEstimateResult = CompanionClient.CachedEstimateResult.Miss
+            for (attempt in 0..1) {
+                try {
+                    result = app.companion.cachedEstimate(id, dest, choice)
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    if (attempt == 0 && estimateReads.isCurrent(read)) {
+                        delay(1_500)
+                        continue
+                    }
+                    result = CompanionClient.CachedEstimateResult.Miss
+                }
+            }
+            if (!estimateReads.isCurrent(read)) return@LaunchedEffect
+            when (result) {
+                is CompanionClient.CachedEstimateResult.Hit -> {
+                    val answer = result.estimate
+                    if (dest != null && answer.destinationId.isNotBlank() && answer.destinationId != dest) return@LaunchedEffect
+                    val design = designs.known
+                    if (design != null && answer.designId != null && answer.designId != design) {
+                        state.reload(id)
+                        return@LaunchedEffect
+                    }
+                    if (answer.shownSlice == null) return@LaunchedEffect
+                    received = answer
+                    settledEstimateKey = key
+                    lastPreview = answer
+                }
+                CompanionClient.CachedEstimateResult.Running -> {
+                    checkingCache = false
+                    sliceNow()
+                    return@LaunchedEffect
+                }
+                CompanionClient.CachedEstimateResult.Miss -> Unit
+            }
+        } finally {
+            if (estimateReads.isCurrent(read)) checkingCache = false
         }
     }
 
@@ -549,6 +732,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                     listOf(PrintPreview.singleTint(tray, override))
                 }
             }
+            estimate?.insertPlan?.let { PrintAssemblyGuide(it) }
             SectionTitle("What will print")
             WhatWillPrint(
                 estimate = estimate,
@@ -563,12 +747,14 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                 mcp = destination?.backend,
             )
             GlassCard(Modifier.fillMaxWidth()) {
-                if (estimating) Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(18.dp), color = Palette.filament, strokeWidth = 2.dp); Text("  Slicing to show you…", color = Palette.secondary) }
+                if (estimating) Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(18.dp), color = Palette.filament, strokeWidth = 2.dp); Text(if (project.slicedOriginal) "  Checking sliced file…" else "  Slicing to show you…", color = Palette.secondary) }
+                else if (checkingCache) Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(18.dp), color = Palette.filament, strokeWidth = 2.dp); Text("  Checking for an existing slice…", color = Palette.secondary) }
                 else estimate?.let { e ->
                     Column {
                         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             Format.duration(e.seconds)?.let { Text("⏱ $it") }; Format.grams(e.grams)?.let { Text("⚖ $it") }; e.layers?.let { Text("$it layers") }
                         }
+                        e.processNote?.let { Text(it, color = Palette.secondary, fontSize = 13.sp) }
                         e.slicerWarning?.let { Text(it, color = Palette.needsYou, fontSize = 13.sp) }
                     }
                 } ?: Text("Tap Slice to Print for time, weight and sliced preview.", color = Palette.secondary)
@@ -612,7 +798,10 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                                     androidx.compose.material3.DropdownMenuItem(text = { Text(option.title) },
                                         leadingIcon = { FilamentSwatch(option.colour, 20, option.resolvedOpacity) },
                                         onClick = {
-                                            if (option.slot != chosen?.slot) profiles = profiles - part.index
+                                            if (option.slot != chosen?.slot) {
+                                                profilesPicked = profilesPicked + part.index
+                                                profiles = profiles - part.index
+                                            }
                                             partChoices = partChoices + (part.index to option)
                                             open = false
                                         })
@@ -620,7 +809,8 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                             }
                         }
                         if (offersProfiles && chosen != null) ProfilePicker(library, profiles[part.index],
-                            chosen.material.takeIf { liveAms }, !working) { next ->
+                            chosen.material.takeIf { liveAms }, !working, approved = chosen.compatibleLibraryIds.takeIf { liveAms }) { next ->
+                            profilesPicked = profilesPicked + part.index
                             profiles = if (next == null) profiles - part.index else profiles + (part.index to next)
                         }
                         parts.note(part, mappingSlots)?.let { Text(it, color = Palette.secondary, fontSize = 12.sp, modifier = Modifier.padding(start = 32.dp)) }
@@ -677,11 +867,18 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                     }
                 }
                 SpoolChipGrid(list.orEmpty(), unavailable, selectedSlot = tray?.slot, enabled = !working) {
+                    if (chosenSpool?.isSameSpool(it) != true) {
+                        profilePicked = true
+                        profile = null
+                    }
                     userPickedSpool = true
                     chosenSpool = it
                 }
                 if (offersProfiles && (!liveAms || tray != null)) {
-                    ProfilePicker(library, singleProfile, tray?.material.takeIf { liveAms }, !working) { profile = it }
+                    ProfilePicker(library, singleProfile, tray?.material.takeIf { liveAms }, !working, approved = tray?.compatibleLibraryIds.takeIf { liveAms }) {
+                        profilePicked = true
+                        profile = it
+                    }
                 }
                 if (!list.isNullOrEmpty()) {
                     if (spoolRefusal != null) Text(spoolRefusal, Modifier.testTag("spool-problem"), color = Palette.needsYou)
@@ -724,23 +921,28 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
             if (offersQuality || offersStrength) estimate?.let { e ->
                 // The slice's own settings, as the printer MCP reported them.
                 val parts = listOfNotNull(e.layerHeightMm?.let { String.format(java.util.Locale.US, "%.2f mm layers", it) },
-                    e.wallLoops?.let { "$it walls" }, e.infillPercent?.let { String.format(java.util.Locale.US, "%.0f%% infill", it) })
+                    e.wallLoops?.let { "$it walls" }, e.infillPercent?.let { String.format(java.util.Locale.US, "%.0f%% default infill", it) })
                 if (parts.isNotEmpty()) Text(parts.joinToString(" · "), color = Palette.secondary, fontSize = 12.sp)
             }
             if (offersCopies) {
                 SectionTitle("Copies")
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { copies-- }, enabled = copies > 1 && !working) { Text("−", fontSize = 22.sp) }
+                    TextButton(onClick = { copiesPicked = true; copies-- }, enabled = copies > 1 && !working) { Text("−", fontSize = 22.sp) }
                     Text("$copies", modifier = Modifier.weight(1f).testTag("copies-value"))
-                    TextButton(onClick = { copies++ }, enabled = copies < 64 && !working) { Text("+", fontSize = 22.sp) }
+                    TextButton(onClick = { copiesPicked = true; copies++ }, enabled = copies < 64 && !working) { Text("+", fontSize = 22.sp) }
                 }
             }
             if (offersPauses) {
-                SectionTitle("Pause")
-                OutlinedTextField(value = pauseText, onValueChange = { if (it.length <= 160) pauseText = it },
+                TextButton(onClick = { manualStopsOpen = !manualStopsOpen }) {
+                    Text(if (pauseText.isBlank()) "Advanced" else "Advanced · manual stops")
+                }
+            }
+            if (offersPauses && (manualStopsOpen || pauseLayers == null)) {
+                SectionTitle("Manual layer stops")
+                OutlinedTextField(value = pauseText, onValueChange = { if (it.length <= 160) { pausesPicked = true; pauseText = it } },
                     modifier = Modifier.fillMaxWidth(), label = { Text("Before layers") }, placeholder = { Text("2, 15, 30") },
                     singleLine = true, enabled = !working, isError = pauseLayers == null)
-                Text("The printer pauses before each layer so you can insert magnets or nuts, then Resume. Leave empty for no added pauses.", color = Palette.secondary, fontSize = 12.sp)
+                Text("Use this for extra stops before a layer. Automatic pauses are already included.", color = Palette.secondary, fontSize = 12.sp)
                 if (pauseLayers == null) Text(estimate?.layers?.let { "Enter up to 16 layers, from 2 to $it, separated by commas." }
                     ?: "Enter up to 16 whole layer numbers from 2 to 100000, separated by commas.", color = Palette.failed, fontSize = 12.sp)
             }
@@ -793,7 +995,13 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
             }
         } else {
             PrimaryButton(
-                if (estimating) "Slicing…" else "Slice to Print",
+                if (estimating) {
+                    if (project.slicedOriginal) "Checking sliced file…" else "Slicing…"
+                } else if (checkingCache) {
+                    "Checking…"
+                } else {
+                    if (project.slicedOriginal) "Check Sliced File" else "Slice to Print"
+                },
                 Modifier.fillMaxWidth().padding(16.dp).testTag("slice-to-print"),
                 enabled = readyToSlice && !estimating && !working && !printAway && !choosingPlate && canPrepare && !plateChanged &&
                     pauseLayers != null && !wrongDesign,
@@ -1171,6 +1379,7 @@ fun PrintingScreen(id: String, back: () -> Unit, project: () -> Unit) {
                     .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.55f)).padding(8.dp, 4.dp), fontSize = 12.sp) }
             }
             StatusCapsule(words.phase, if (!printEnded && live?.state == "paused") "Paused" else null)
+            p.print?.insertPlan?.let { PrintAssemblyGuide(it, live?.state == "paused", live?.job?.layer) }
             Text(words.line, fontSize = 17.sp)
             job?.progress?.let { LinearProgressIndicator({ (it / 100).toFloat() }, Modifier.fillMaxWidth().height(8.dp), color = Palette.okGreen) }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1225,9 +1434,9 @@ fun PrintingScreen(id: String, back: () -> Unit, project: () -> Unit) {
 
 @Composable
 internal fun ProfilePicker(library: List<SpareFilament>, selected: String?, material: String?, enabled: Boolean,
-                           defaultLabel: String = "Printer default", choose: (String?) -> Unit) {
+                           defaultLabel: String = "Printer default", approved: List<String>? = null, choose: (String?) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    val options = library.filter { it.compatibleWith(material) }
+    val options = library.filter { it.compatibleWith(material, approved) }
     val current = options.find { it.id == selected }
     Box {
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.card)
@@ -1250,6 +1459,38 @@ internal fun ProfilePicker(library: List<SpareFilament>, selected: String?, mate
                         item.settings?.summary?.ifEmpty { null }).joinToString(" · ")) },
                     onClick = { choose(item.id); open = false })
             }
+        }
+    }
+}
+
+
+@Composable
+internal fun PrintAssemblyGuide(plan: PrintInsertPlan, paused: Boolean = false, layer: Int? = null) {
+    var expanded by remember(plan) { mutableStateOf(paused) }
+    LaunchedEffect(paused) { if (paused) expanded = true }
+    Column(modifier = Modifier.fillMaxWidth().testTag("insert-plan")) {
+        Column(modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { expanded = !expanded }
+            .padding(vertical = 12.dp)) {
+            Text(plan.title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            val upcoming = plan.steps.firstOrNull { (it.layer ?: -1) >= (layer ?: 0) }
+            Text(if (expanded) "Hide instructions" else (upcoming?.title ?: "Assembly instructions"),
+                color = Palette.secondary, fontSize = 13.sp)
+        }
+        if (expanded) plan.steps.forEach { step ->
+            Text(step.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
+            step.mapPng?.let { png ->
+                val bitmap = remember(png) {
+                    runCatching {
+                        val b = android.util.Base64.decode(png, android.util.Base64.DEFAULT)
+                        android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap()
+                    }.getOrNull()
+                }
+                if (bitmap != null) {
+                    Image(bitmap, null, Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height), contentScale = ContentScale.Fit)
+                    Text("From above · +Y at top · N or S faces up", color = Palette.secondary, fontSize = 13.sp)
+                }
+            }
+            Text(step.detail, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
         }
     }
 }

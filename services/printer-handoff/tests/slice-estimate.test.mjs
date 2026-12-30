@@ -16,3 +16,20 @@ test('an MCP without them, or with values that are not amounts, gives no estimat
   assert.deepEqual(slicedFacts({artifact: {sha256: 'x'}}), {settings: {}}, 'an MCP from before `sliced`');
   assert.deepEqual(slicedFacts({sliced: {plate_count: 1.5, estimate: {seconds: -1, grams: 'lots'}, settings: {wall_loops: 2.5, layer_height_mm: Infinity}}}), {settings: {}});
 });
+
+test('construction notes must match the selected file, use plain bounded text and stay out of approval',async()=>{
+  const {constructionNote}=await import('../dist/slice-estimate.js');
+  const sha='a'.repeat(64);
+  const input=text=>({manufacturing_report:{artifact_sha256:sha,resolved_process:{construction_note:text}}});
+  const note='Plate defaults · two perimeters.';
+  assert.equal(constructionNote(input(note),sha),note);
+  const selected=input(note);
+  assert.equal(constructionNote(selected,sha,1),undefined);
+  selected.manufacturing_report.plate_index=1;
+  assert.equal(constructionNote(selected,sha,1),note);
+  assert.equal(constructionNote(selected,sha,0),undefined);
+  assert.equal(constructionNote({inspection:input(note)},sha),note);
+  assert.equal(constructionNote(input(note),'f'.repeat(64)),undefined);
+  for(const text of ['x'.repeat(501),[note],{note},'',note+'\nmore',false,null])
+    assert.equal(constructionNote(input(text),sha),undefined);
+});

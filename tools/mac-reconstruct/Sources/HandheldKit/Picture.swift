@@ -194,7 +194,17 @@ private func loadNode(_ url: URL, zUp: Bool, tint: NSColor?, own: Bool, buffers:
     holder.enumerateHierarchy { node, _ in
         for material in node.geometry?.materials ?? [] {
             material.isDoubleSided = true
-            if own {
+            if own, node.parent?.name == "Together", node.name?.hasPrefix("Part") == true,
+               let c = (material.diffuse.contents as? NSColor)?.usingColorSpace(.sRGB) {
+                // The packed scene contains both a photographed surface and
+                // plastic. Model I/O hands us the linear USD components here.
+                func encode(_ x: CGFloat) -> CGFloat {
+                    let v = min(max(x, 0), 1)
+                    return v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1.0 / 2.4) - 0.055
+                }
+                shadePlastic(material, colour: NSColor(srgbRed: encode(c.redComponent), green: encode(c.greenComponent),
+                                                      blue: encode(c.blueComponent), alpha: 1))
+            } else if own {
                 // A scan's texture already carries the light it was photographed in: shown as photographed.
                 material.lightingModel = .constant
             } else {

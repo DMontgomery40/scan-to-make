@@ -94,16 +94,24 @@ export function pictureSpecs(object: StmObject): Partial<Record<PictureRole, Pic
     const parts = drawableParts(current.parts).filter(part => plate === undefined || part.plate === undefined || part.plate === plate)
       .map(part => ({mesh: part.mesh, ...(hex(part.colour) ? {colour: hex(part.colour)} : {})}));
     if (parts.length) specs.part = {model, zUp: true, parts};
-    if (!published && scan && /\.usdz$/i.test(scan) && current.seats?.length) {
-      if (plates.length > 1) {
-        // A fit's seats are measured against its own merged mesh. The printable parts may be far apart on different plates.
-        const mesh = current.mergedMesh;
-        if (object.kind !== 'copy' && current.plateFile && threeMF && mesh && mesh === model.replace(/\.3mf$/i, '.stl')
-            && /^(current|versions\/[a-f0-9-]+)\/model\.stl$/i.test(mesh))
-          specs.together = {model: mesh, zUp: true, object: scan, seats: current.seats.map(seat => seatMatrix(seat))};
-      } else if (!threeMF || parts.length) {
-        // A copy takes the scan's place. A fit shows the scanned object in each seat.
-        specs.together = object.kind === 'copy' ? {...specs.part} : {...specs.part, object: scan, seats: current.seats.map(seat => seatMatrix(seat))};
+    const pose = current.assembly;
+    const seats = pose ? pose.seats : current.seats;
+    if (!published && scan && /\.usdz$/i.test(scan) && seats?.length) {
+      const parent = model.slice(0, model.lastIndexOf('/') + 1);
+      // A copy replaces its scan. A fit needs one common frame, never
+      // the meshes shifted onto the build plate, even for a single plate.
+      if (object.kind === 'copy' || (seats.length===1 && seats[0]?.replacesScan && !pose)) {
+        if (plates.length <= 1 && (!threeMF || parts.length)) specs.together = {...specs.part};
+      } else if (pose?.scene && pose.scene === parent + 'together.usdz') {
+        specs.together = {model:pose.scene};
+      } else {
+        const mesh = pose?.mesh ?? (threeMF ? current.mergedMesh : model);
+        const sameFrame = mesh && (pose ? mesh === parent + 'use.stl' :
+          !threeMF || (!current.design && mesh === model.replace(/\.3mf$/i, '.stl') && (plates.length <= 1 || !!current.plateFile)));
+        if (sameFrame && /^(current|versions\/[a-f0-9-]+)\/(model|touched|use)\.stl$/i.test(mesh)) {
+          specs.together = {model:mesh, zUp:true, ...(!threeMF && specs.part?.tint ? {tint:specs.part.tint} : {}),
+            ...(seats.length===1 && seats[0]?.replacesScan ? {} : {object:scan, seats:seats.map(seat => seatMatrix(seat))})};
+        }
       }
     }
   }

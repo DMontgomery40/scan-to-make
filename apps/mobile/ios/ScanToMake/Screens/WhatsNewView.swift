@@ -5,7 +5,7 @@ import CounterpartKit
 enum WhatsNew {
     /// The newest notes. Change it together with `WhatsNewView`'s words: builds ship far more often than news, so
     /// neither the build number nor the marketing version says that there is any.
-    static let version = "2026.12"
+    static let version = "2026.12.2"
     static let seenKey = "lastSeenWhatsNewVersion"
 
     enum Launch: Equatable {
@@ -46,29 +46,23 @@ struct WhatsNewView: View {
     /// Shown as a sheet of its own, with Continue; a Settings page has Back.
     var close: (() -> Void)?
 
-    private var offersTogether: Bool { MobilePlatePlan.isOffered(capabilities: store.macCapabilities, projects: store.projects, catalog: store.catalog) }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
                 Text("What’s New").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader).accessibilityIdentifier("whats-new")
-                item("cpu.fill", "Engineered for your printer",
-                     "Designs target your printer’s exact bed, nozzles, and Filament Library — factoring in compliant flexural strain, clip and release forces in Newtons, dimensional tolerances, thermal ceilings, and Shore-grade TPU mechanics. Pick your target printer right when starting a project.",
-                     place: "New Project, or any project’s header", button: nil)
-                item("swatchpalette.fill", "Filament Library",
-                     "Start from a Bambu Studio or OrcaSlicer preset, then change its temperatures, flow, cooling and retraction. Translucent and clear filaments look the way they print, and a printer’s slot can be set to one of yours.",
-                     place: "Settings → Printers, or Printers",
+                item("cpu.fill", "Built-in design & scan-cleanup engine",
+                     "Designs, scan cleanup, and engineering checks run on Counterpart’s built-in engine on your Mac — no Blender setup needed. Autodesk Fusion remains optional.",
+                     place: "New Project, or Settings → Design engine", button: nil)
+                item("ruler", "Material Lab & Engineering Q&A",
+                     "Ask engineering questions about your printer, loaded spools, and recorded nozzles or toolheads without starting a project, or enable optional bench measurements for tighter fits and stiffness.",
+                     place: "Settings → Printers → Filament Library → Material Lab",
                      button: store.macCapabilities.contains("filamentLibrary") ? ("Open Filament Library", .filamentLibrary) : nil)
-                item("square.stack.3d.up.fill", "Print Together",
-                     "Put several finished models on one plate, each with its own spool or all sharing one.",
-                     place: offersTogether ? "Projects, or any project’s Print sheet" : "Projects, once you have two finished models and a printer that can do it",
-                     button: offersTogether ? ("Print Together", .printTogether) : nil)
-                item("circle.grid.3x3.fill", "Every spool, in its place",
-                     "All nine AMS-3H docks show in their own order with the nozzle at each one, and an external spool has its own row. Mixed nozzle sizes and flows are supported.",
-                     place: "Printers, on a printer’s page", button: ("Open Printers", .printers))
-                item("printer.fill", "Default printer",
-                     "Choose the printer that new projects use. It applies on your Mac, iPhone and iPad.",
-                     place: "Settings → Printers", button: nil)
+                item("pause.circle.fill", "Automatic assembly guides & layer stops",
+                     "Designs with enclosed magnets can include verified mid-print layer stops and an automatic assembly guide when your printer pauses. Other magnets may be fitted after printing. Optional manual stops live under Advanced in Print.",
+                     place: "Any project’s Print sheet, and while printing", button: nil)
+                item("bolt.fill", "Faster previews & cached slices",
+                     "Returning to the same printer, material, and settings reuses your verified preview and slice instead of slicing from scratch.",
+                     place: "Any project’s Print sheet", button: ("Open Printers", .printers))
             }
             .padding(.horizontal, 24).padding(.top, close == nil ? 8 : 40).padding(.bottom, 24)
             .frame(maxWidth: 620, alignment: .leading)

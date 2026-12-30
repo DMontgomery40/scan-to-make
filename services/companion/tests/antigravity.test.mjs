@@ -93,6 +93,7 @@ function fakeAgent() {
           ]});
         }
         update(answer('foreign session'),'other');
+        update(answer('I will inspect the measurements first.'));
         update({sessionUpdate:'tool_call',toolCallId:'1',title:'call',kind:'execute',rawInput:{ToolName:'get_dimension'}});
         if(fixture.mode==='tooMany') update({sessionUpdate:'tool_call',toolCallId:'2',title:'another',kind:'execute',rawInput:{ToolName:'get_dimension'}});
         update(answer('{"status":"done",'));

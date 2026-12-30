@@ -1,3 +1,4 @@
+import feedExamples from "../../../packages/contracts/fixtures/filament-profile-ids.json";
 import { expect, test, vi } from "vitest";
 import { act } from "react";
 import {
@@ -11,6 +12,7 @@ import {
 } from "./desktop";
 import { App } from "../src/App";
 import { Library } from "../src/FilamentLibrary";
+import { MaterialLab } from "../src/MaterialLab";
 import { topLevelPlan } from "../src/PlatePlanner";
 import { PrintSheet, compatibleProfiles } from "../src/PrintSheet";
 import { ProjectView } from "../src/ProjectView";
@@ -279,6 +281,10 @@ test("live AMS filters by polymer family, fixed and unknown feeds accept all pro
   const hyphenPetg = { ...profile, id: "petg-hyphen", material: "PET-G Translucent" };
   const profiles = [profile, hyphenPetg, other, { ...profile, material: "PETG-CF" }, { ...profile, material: "PET-G CF" }, { ...profile, material: "PET-GF" }];
   expect(compatibleProfiles(profiles, "ams", rack[0])).toEqual([profile, hyphenPetg]);
+  const nylon = { ...profile, material: "PA612-CF", id: "6e205402-96f2-4492-89b8-aa05603b5913" };
+  expect(compatibleProfiles([nylon], "ams", feedExamples[0])).toEqual([nylon]);
+  expect(compatibleProfiles([{ ...nylon, material: "PP-CF" }], "ams", feedExamples[1])).toEqual([]);
+  expect(compatibleProfiles([{ ...nylon, material: "PLA" }], "ams", feedExamples[2])).toHaveLength(1);
   for (const feed of ["single", "none", undefined])
     expect(compatibleProfiles(profiles, feed)).toEqual(profiles);
 });
@@ -1492,6 +1498,875 @@ test("FilamentLibrary keeps basePreset and filamentId read-only and hides opacit
       expect(meta?.textContent).toContain("Filament ID: PETG_1");
       expect(page.querySelector('[aria-label="Base preset"]')).toBeNull();
       expect(page.querySelector('[aria-label="Filament ID"]')).toBeNull();
+    },
+  );
+});
+
+test("MaterialLab renders setup fields, exact specimen picker, record metadata, feed linking and renew without stale leakage", async () => {
+  const printerA = "a".repeat(64);
+  const printerB = "d".repeat(64);
+  const spool1 = "1".repeat(64);
+  const spool2 = "2".repeat(64);
+  const feed1 = "f".repeat(64);
+  const projMatch = "11111111-1111-4111-8111-111111111111";
+  const projOtherSpool = "22222222-2222-4222-8222-222222222222";
+  const projOtherTest = "33333333-3333-4333-8333-333333333333";
+  const calls: Record<string, unknown>[] = [];
+  let feedsReply: { feedToken: string; label: string }[] = [];
+  let linkedFeed: string | undefined;
+
+  const makeReply = (destId = "p1") => ({
+    enabled: true,
+    destinationId: destId,
+    printerToken: destId === "p1" ? printerA : printerB,
+    destinations: [
+      { id: "p1", name: "Workshop" },
+      { id: "p2", name: "Studio" },
+    ],
+    spools: [
+      { token: spool1, label: "Matte PLA", linkedFeed: destId === "p1" ? linkedFeed : undefined },
+      { token: spool2, label: "Clear PETG" },
+    ],
+    tests: [
+      {
+        id: "clearance",
+        title: "Fit clearance",
+        instrument: "Calipers",
+        instructions: "Measure each gap.",
+        columns: ["nominal", "measured"],
+        minRows: 1,
+        paired: false,
+        precision: false,
+        setupFields: [
+          { id: "nozzle", label: "Nozzle size", numeric: true, preset: "0.4", example: "0.4" },
+          { id: "orientation", label: "Orientation", options: ["flat", "upright"], preset: "flat" },
+          { id: "chamber", label: "Chamber temp", numeric: true, example: "45" },
+        ],
+      },
+      {
+        id: "seam",
+        title: "Multi material bond",
+        instrument: "Pull gauge",
+        instructions: "Pull to separation.",
+        columns: ["force"],
+        minRows: 1,
+        paired: true,
+        precision: true,
+      },
+    ],
+    specimens: [
+      {
+        projectId: projMatch,
+        title: "Clearance coupon",
+        token: spool1,
+        test: "clearance",
+        createdAt: "2026-12-20T10:00:00Z",
+        setup: { nozzle: "0.6", orientation: "upright" },
+      },
+      {
+        projectId: projOtherSpool,
+        title: "Wrong spool coupon",
+        token: spool2,
+        test: "clearance",
+        createdAt: "2026-12-20T10:00:00Z",
+      },
+      {
+        projectId: projOtherTest,
+        title: "Wrong test coupon",
+        token: spool1,
+        test: "seam",
+        partnerToken: spool2,
+        createdAt: "2026-12-20T10:00:00Z",
+      },
+    ],
+    records: [
+      {
+        id: "rec-1",
+        test: "clearance",
+        title: "Fit clearance",
+        printer: "Workshop",
+        spool: "Matte PLA",
+        source: "Calipers",
+        conditions: "Dry",
+        readings: "0.2, 0.21",
+        summary: "0.01 mm offset",
+        recordedAt: "2026-12-21T10:00:00Z",
+        count: 1,
+        active: true,
+        reusable: true,
+        setup: { nozzle: "0.4", orientation: "flat" },
+      },
+      {
+        id: "rec-2",
+        test: "clearance",
+        title: "Fit clearance",
+        printer: "Workshop",
+        spool: "Matte PLA",
+        source: "Calipers",
+        conditions: "Old",
+        readings: "0.2, 0.25",
+        summary: "0.05 mm offset",
+        recordedAt: "2026-12-19T10:00:00Z",
+        count: 1,
+        active: false,
+        reusable: false,
+      },
+    ],
+  });
+
+  await withDesktop(
+    (method, params) => {
+      expect(method).toBe("filaments.lab");
+      calls.push(params);
+      if (params.action === "feeds") {
+        return { ...makeReply(params.destinationId as string), feeds: feedsReply };
+      }
+      if (params.action === "link") {
+        linkedFeed = "AMS 1 Slot 2";
+        return makeReply(params.destinationId as string);
+      }
+      if (params.action === "unlink" || params.action === "renew") {
+        linkedFeed = undefined;
+        return makeReply(params.destinationId as string);
+      }
+      return makeReply((params.destinationId as string) || "p1");
+    },
+    async (page, show) => {
+      await show(<MaterialLab back={() => {}} />);
+
+      // Specimen picker shows ONLY exact match and defaults to "Other matching specimen" (never silently selected)
+      const specimenSelect = [...page.querySelectorAll<HTMLSelectElement>("select")].find((s) =>
+        s.closest("label")?.textContent?.includes("Test specimen project"),
+      )!;
+      expect(specimenSelect.value).toBe("");
+      expect([...specimenSelect.options].map((o) => o.textContent)).toEqual([
+        "Other matching specimen",
+        "Clearance coupon · 2026-12-20",
+      ]);
+      expect(page.textContent).not.toContain(projMatch);
+
+      // Setup fields start with server presets
+      const nozzleInput = [...page.querySelectorAll<HTMLInputElement>("input")].find((i) =>
+        i.closest("label")?.textContent?.includes("Nozzle size"),
+      )!;
+      const orientationSelect = [...page.querySelectorAll<HTMLSelectElement>("select")].find((s) =>
+        s.closest("label")?.textContent?.includes("Orientation"),
+      )!;
+      expect(nozzleInput.value).toBe("0.4");
+      expect(orientationSelect.value).toBe("flat");
+      expect([...orientationSelect.options].map((o) => o.value)).toEqual(["", "flat", "upright"]);
+
+      const selectValue = async (el: HTMLSelectElement, value: string) => {
+        await act(async () => {
+          el.querySelectorAll("option[selected]").forEach((o) => o.removeAttribute("selected"));
+          el.querySelector<HTMLOptionElement>(`option[value="${value}"]`)!.selected = true;
+          el.dispatchEvent(new window.Event("change", { bubbles: true }));
+        });
+      };
+
+      // Choosing the matching specimen overrides setup presets from specimen.setup
+      await selectValue(specimenSelect, projMatch);
+      expect(nozzleInput.value).toBe("0.6");
+      expect(orientationSelect.value).toBe("upright");
+
+      const setField = async (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+        await act(async () => {
+          if (el.tagName === "TEXTAREA") {
+            const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")?.set;
+            if (setter) setter.call(el, value);
+            else el.value = value;
+          } else {
+            el.value = value;
+          }
+          el.dispatchEvent(new window.Event("input", { bubbles: true }));
+          el.dispatchEvent(new window.Event("change", { bubbles: true }));
+        });
+      };
+
+      // Record sends trimmed non-blank setup and optional projectId (omitting blank chamber)
+      const sourceInput = [...page.querySelectorAll<HTMLInputElement>("input")].find((i) =>
+        i.closest("label")?.textContent?.includes("Instrument and resolution"),
+      )!;
+      const conditionsInput = [...page.querySelectorAll<HTMLInputElement>("input")].find((i) =>
+        i.closest("label")?.textContent?.includes("Conditions"),
+      )!;
+      const readingsArea = page.querySelectorAll<HTMLTextAreaElement>("textarea")[1]!;
+      await setField(sourceInput, "Calipers 0.01 mm");
+      await setField(conditionsInput, "Dry room");
+      await setField(readingsArea, "0.2, 0.21");
+      await press(page, "Save Measurements");
+      const recordCall = calls.find((c) => c.action === "record")!;
+      expect(recordCall).toEqual({
+        action: "record",
+        destinationId: "p1",
+        test: "clearance",
+        token: spool1,
+        source: "Calipers 0.01 mm",
+        conditions: "Dry room",
+        readings: "0.2, 0.21",
+        setup: { nozzle: "0.6", orientation: "upright" },
+        projectId: projMatch,
+      });
+
+      // Expandable record details show reusable vs history only and setup key values
+      expect(page.textContent).toContain("Reusable in matching designs");
+      expect(page.textContent).toContain("History only");
+      expect(page.textContent).toContain("Nozzle size · 0.4");
+      expect(page.textContent).toContain("Orientation · flat");
+
+      // Link loaded spool: empty feeds message
+      await press(page, "Link loaded spool");
+      expect(calls.at(-1)).toEqual({
+        action: "feeds",
+        destinationId: "p1",
+        printerToken: printerA,
+      });
+      expect(page.textContent).toContain(
+        "No identified spools on this printer. Measurements stay with the library spool.",
+      );
+
+      // Link loaded spool: non-empty feeds, explicit link, no feedToken visible, then unlink
+      feedsReply = [{ feedToken: feed1, label: "AMS 1 Slot 2" }];
+      await press(page, "Link loaded spool");
+      expect(page.textContent).toContain("AMS 1 Slot 2");
+      expect(page.textContent).not.toContain(feed1);
+      await press(page, "AMS 1 Slot 2");
+      expect(calls.at(-1)).toEqual({
+        action: "link",
+        destinationId: "p1",
+        printerToken: printerA,
+        token: spool1,
+        feedToken: feed1,
+      });
+      expect(page.textContent).toContain("Linked to recorded feed · AMS 1 Slot 2");
+      expect(page.textContent).toContain("Tagged rolls follow this feed.");
+      expect(page.textContent).toContain("relink after swapping rolls or restarting the companion");
+      expect(page.textContent).toContain("An identical replacement can’t be detected.");
+      await press(page, "Unlink");
+      expect(calls.at(-1)).toEqual({
+        action: "unlink",
+        destinationId: "p1",
+        printerToken: printerA,
+        token: spool1,
+      });
+
+      // Start new spool shows confirmation and sends renew
+      await press(page, "Start new spool");
+      expect(page.textContent).toContain("retires earlier measurements from automatic reuse");
+      await press(page, "Confirm new spool");
+      expect(calls.at(-1)).toEqual({
+        action: "renew",
+        destinationId: "p1",
+        printerToken: printerA,
+        token: spool1,
+      });
+
+      // Switching filament clears feeds, renew prompt, and specimen/setup selections
+      await press(page, "Link loaded spool");
+      expect(page.textContent).toContain("Choose a loaded spool to link");
+      const filamentSelect = [...page.querySelectorAll<HTMLSelectElement>("select")].find((s) =>
+        s.closest("label")?.textContent?.includes("Filament"),
+      )!;
+      await selectValue(filamentSelect, spool2);
+      expect(page.textContent).not.toContain("Choose a loaded spool to link");
+      expect(nozzleInput.value).toBe("0.4");
+    },
+  );
+});
+
+test("MaterialLab ask clears stale answers on spool switch plus clear and preserves clarification history only for follow-ups", async () => {
+  const printerA = "a".repeat(64);
+  const spool1 = "1".repeat(64);
+  const spool2 = "2".repeat(64);
+  const asks: Record<string, unknown>[] = [];
+  let askCount = 0;
+
+  const base = {
+    enabled: false,
+    destinationId: "p1",
+    printerToken: printerA,
+    destinations: [{ id: "p1", name: "Workshop" }],
+    spools: [
+      { token: spool1, label: "Matte PLA" },
+      { token: spool2, label: "Clear PETG" },
+    ],
+    tests: [],
+    records: [],
+  };
+
+  await withDesktop(
+    (_method, params) => {
+      if (params.action === "ask") {
+        asks.push(params);
+        askCount += 1;
+        if (askCount === 1) {
+          return {
+            ...base,
+            answer: {
+              answer: "First reply",
+              assumptions: "",
+              followUp: "Indoor or outdoor?",
+              choices: ["Indoor", "Outdoor"],
+              calculations: [],
+            },
+          };
+        }
+        if (askCount === 2) {
+          return {
+            ...base,
+            answer: {
+              answer: "Second reply",
+              assumptions: "",
+              followUp: "Sustained load?",
+              choices: ["Light", "Heavy"],
+              calculations: [],
+              history: [{ followUp: "Indoor or outdoor?", reply: "Outdoor" }],
+            },
+          };
+        }
+        return {
+          ...base,
+          answer: {
+            answer: "Final reply",
+            assumptions: "",
+            followUp: "",
+            choices: [],
+            calculations: [],
+            history: [
+              { followUp: "Indoor or outdoor?", reply: "Outdoor" },
+              { followUp: "Sustained load?", reply: "Heavy" },
+            ],
+          },
+        };
+      }
+      return base;
+    },
+    async (page, show) => {
+      await show(<MaterialLab back={() => {}} />);
+
+      const setTextarea = async (el: HTMLTextAreaElement, value: string) => {
+        await act(async () => {
+          const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")?.set;
+          if (setter) setter.call(el, value);
+          else el.value = value;
+          el.dispatchEvent(new window.Event("input", { bubbles: true }));
+        });
+      };
+      const selectValue = async (el: HTMLSelectElement, value: string) => {
+        await act(async () => {
+          el.querySelectorAll("option[selected]").forEach((o) => o.removeAttribute("selected"));
+          el.querySelector<HTMLOptionElement>(`option[value="${value}"]`)!.selected = true;
+          el.dispatchEvent(new window.Event("change", { bubbles: true }));
+        });
+      };
+
+      const questionArea = page.querySelector<HTMLTextAreaElement>("textarea")!;
+      await setTextarea(questionArea, "Will this bracket hold 5 kg?");
+      await press(page, "Ask about this setup");
+      expect(page.textContent).toContain("First reply");
+      expect(asks[0]).toEqual({
+        action: "ask",
+        destinationId: "p1",
+        printerToken: printerA,
+        token: spool1,
+        question: "Will this bracket hold 5 kg?",
+      });
+
+      // First follow-up has no prior history -> omits history
+      await press(page, "Outdoor");
+      expect(page.textContent).toContain("Second reply");
+      expect(asks[1]).toEqual({
+        action: "ask",
+        destinationId: "p1",
+        printerToken: printerA,
+        token: spool1,
+        question: "Will this bracket hold 5 kg?",
+        followUp: "Indoor or outdoor?",
+        reply: "Outdoor",
+      });
+
+      // Second follow-up sends prior history from answer.history
+      await press(page, "Heavy");
+      expect(page.textContent).toContain("Final reply");
+      expect(asks[2]).toEqual({
+        action: "ask",
+        destinationId: "p1",
+        printerToken: printerA,
+        token: spool1,
+        question: "Will this bracket hold 5 kg?",
+        followUp: "Sustained load?",
+        reply: "Heavy",
+        history: [{ followUp: "Indoor or outdoor?", reply: "Outdoor" }],
+      });
+
+      // Fresh ask on the same question never replays prior history
+      await press(page, "Ask about this setup");
+      expect(asks[3]).toEqual({
+        action: "ask",
+        destinationId: "p1",
+        printerToken: printerA,
+        token: spool1,
+        question: "Will this bracket hold 5 kg?",
+      });
+
+      // Switching spool then clearing the question must NOT resurrect the old answer
+      const filamentSelect = [...page.querySelectorAll<HTMLSelectElement>("select")].find((s) =>
+        s.closest("label")?.textContent?.includes("Filament"),
+      )!;
+      await selectValue(filamentSelect, spool2);
+      expect(page.textContent).not.toContain("Final reply");
+      await setTextarea(questionArea, "");
+      expect(page.textContent).not.toContain("Final reply");
+    },
+  );
+});
+
+test("Library shows loaded printer slots even when never saved, preserves duplicate physical slots, labels unique library matches, and filters search", async () => {
+  const calls: string[] = [];
+  const savedMatte = {
+    id: "saved-matte-black",
+    material: "PLA Matte",
+    colour: "#111111",
+    name: "Matte Charcoal",
+    filamentId: "GFA01",
+  };
+  const savedOther = {
+    id: "saved-petg-clear",
+    material: "PETG",
+    colour: "#00AA88",
+    name: "Workshop Green",
+  };
+  await withDesktop(
+    (method, params) => {
+      calls.push(`${method}:${JSON.stringify(params ?? {})}`);
+      if (method === "filaments.list") return { spools: [savedMatte, savedOther] };
+      if (method === "printers.filaments") {
+        return {
+          filaments: [
+            {
+              destinationId: "h3c",
+              slot: 2,
+              label: "AMS-3H 2",
+              name: "PLA Matte Black",
+              material: "PLA Matte",
+              colour: "#111111",
+              filamentId: "GFA01",
+              feed: "ams",
+              libraryFilamentId: "saved-matte-black",
+            },
+            {
+              destinationId: "h3c",
+              slot: 4,
+              label: "AMS-3H 4",
+              name: "PLA Matte Ivory",
+              material: "PLA Matte",
+              colour: "#EEEEEE",
+              filamentId: "GFA01",
+              feed: "ams",
+            },
+          ],
+          unavailable: [
+            {
+              destinationId: "h3c",
+              slot: 8,
+              label: "AMS-3H 8",
+              feed: "ams",
+              material: "TPU 75A",
+              colour: "#FF5500",
+              name: "TPU 75A Orange",
+              reason: "Needs 2.85 mm toolhead",
+            },
+          ],
+        };
+      }
+      if (method === "filaments.import") return { spools: [savedMatte, savedOther], imported: 0 };
+      throw new Error(`unexpected ${method}`);
+    },
+    async (page, show) => {
+      await show(
+        <Library
+          settingsVersion={0}
+          printers={[
+            { id: "h3c", name: "H3C", backend: "test", state: "ready" },
+            { id: "p1s", name: "P1S", backend: "test", state: "ready" },
+          ]}
+          defaultDestinationId="h3c"
+          onClose={() => {}}
+        />,
+      );
+      // Only queries the scoped printer, never the whole farm, and never writes to printer
+      expect(calls.filter((c) => c.startsWith("printers.filaments:"))).toEqual([
+        'printers.filaments:{"destinationId":"h3c"}',
+      ]);
+      expect(calls.some((c) => c.startsWith("printers.setSlot:"))).toBe(false);
+
+      // Both duplicate physical slots (same GFA01, different colors) render independently
+      const loadedSection = page.querySelector('[aria-label="Loaded on H3C"]')!;
+      expect(loadedSection.textContent).toContain("AMS-3H 2");
+      expect(loadedSection.textContent).toContain("#111111");
+      expect(loadedSection.textContent).toContain("AMS-3H 4");
+      expect(loadedSection.textContent).toContain("#EEEEEE");
+      expect(loadedSection.textContent).toContain("Needs 2.85 mm toolhead");
+      expect(loadedSection.textContent).toContain("Blocked");
+
+      // Saved profiles are labeled unambiguously (loaded match badged, not called "spares")
+      const savedSection = page.querySelector('[aria-label="Saved Profiles"]')!;
+      expect(savedSection.textContent).toContain("Loaded in AMS-3H 2");
+      expect(savedSection.textContent).toContain("Workshop Green");
+      expect(page.textContent).not.toMatch(/spare spool/i);
+
+      // Search filters both loaded slots and saved profiles
+      await fillInput(page, 'input[type="search"]', "ivory");
+      expect(loadedSection.textContent).toContain("AMS-3H 4");
+      expect(loadedSection.textContent).not.toContain("AMS-3H 2");
+      expect(savedSection.textContent).toContain("No matching saved profiles.");
+
+      // Import refreshes live printer inventory too
+      await fillInput(page, 'input[type="search"]', "");
+      await press(page, "Import from Slicer");
+      expect(calls.filter((c) => c.startsWith("printers.filaments:")).length).toBe(2);
+    },
+  );
+});
+
+test("Library handles offline, empty, stale refresh, older companions without libraryFilamentId, and out-of-order printer switches", async () => {
+  type Deferred = { resolve: (v: unknown) => void; reject: (e: unknown) => void };
+  const pending: Record<string, Deferred[]> = { p1: [], p2: [] };
+  let p2Reads = 0;
+  await withDesktop(
+    (method, params) => {
+      if (method === "filaments.list") {
+        return {
+          spools: [{ id: "s1", material: "PLA", colour: "#222222", name: "Studio Black" }],
+        };
+      }
+      if (method === "printers.filaments") {
+        const dest = (params as { destinationId: string }).destinationId;
+        if (dest === "p1") {
+          return new Promise((resolve, reject) => {
+            pending.p1.push({ resolve, reject });
+          });
+        }
+        if (dest === "p2") {
+          p2Reads++;
+          if (p2Reads === 1) {
+            return {
+              filaments: [
+                {
+                  destinationId: "p2",
+                  slot: 1,
+                  label: "AMS 1",
+                  name: "PLA Red",
+                  material: "PLA",
+                  colour: "#CC0000",
+                  filamentId: "GFA00",
+                  feed: "ams",
+                  // intentionally omits libraryFilamentId (older companion)
+                },
+              ],
+            };
+          }
+          throw { refused: false, message: "printer busy" };
+        }
+        if (dest === "empty") return { filaments: [], unavailable: [] };
+      }
+      return {};
+    },
+    async (page, show) => {
+      await show(
+        <Library
+          settingsVersion={0}
+          printers={[
+            { id: "p1", name: "Printer One", backend: "test", state: "ready" },
+            { id: "p2", name: "Printer Two", backend: "test", state: "ready" },
+            { id: "empty", name: "Empty Printer", backend: "test", state: "ready" },
+            { id: "off", name: "Offline Printer", backend: "test", state: "offline" },
+          ]}
+          defaultDestinationId="p1"
+          onClose={() => {}}
+        />,
+      );
+      // Saved profile is immediately accessible while p1 is still loading
+      expect(page.textContent).toContain("Studio Black");
+
+      // Switch to p2 BEFORE p1's slow response resolves
+      await chooseOption(page, '[aria-label="Printer"]', "p2");
+      expect(page.textContent).toContain("PLA Red");
+      expect(page.textContent).not.toContain("Loaded in");
+
+      // Now resolve stale p1 response out-of-order: must NOT overwrite p2's slots!
+      await act(async () => {
+        pending.p1[0].resolve({
+          filaments: [
+            {
+              destinationId: "p1",
+              slot: 3,
+              label: "AMS 3",
+              name: "Stale Blue",
+              material: "PETG",
+              colour: "#0000FF",
+              filamentId: "GFG01",
+              feed: "ams",
+            },
+          ],
+        });
+      });
+      expect(page.textContent).toContain("PLA Red");
+      expect(page.textContent).not.toContain("Stale Blue");
+
+      // Failed refresh on p2 keeps last read and marks it stale
+      await press(page, "Read Again");
+      expect(page.textContent).toContain("showing last read");
+      expect(page.textContent).toContain("PLA Red");
+
+      // Empty printer state
+      await chooseOption(page, '[aria-label="Printer"]', "empty");
+      expect(page.textContent).toContain("No spools reported on Empty Printer.");
+
+      // Offline printer state never blocks saved profiles
+      await chooseOption(page, '[aria-label="Printer"]', "off");
+      expect(page.textContent).toContain("Offline Printer is offline.");
+      expect(page.textContent).toContain("Studio Black");
+    },
+  );
+});
+
+test("PrintSheet consumes optional resume on objects.filaments, survives late library load, never clobbers user edits or Read Again, and never dispatches directly", async () => {
+  const fullPrinter = {
+    ...printer,
+    capabilities: {
+      ...printer.capabilities,
+      quality: true,
+      strength: true,
+      copies: true,
+      layerPauses: true,
+      cachedEstimate: true,
+    },
+  };
+  const projectWithStaleDefaults = {
+    ...stl,
+    settings: {
+      status: "ready",
+      archived: false,
+      printDefaults: { quality: "draft", strength: "standard", copies: 1 },
+    },
+  } as unknown as Project;
+  let resolveLibrary!: (v: unknown) => void;
+  const cachedCalls: unknown[] = [];
+  const printCalls: unknown[] = [];
+  const matteA = {
+    destinationId: "p",
+    slot: 2,
+    label: "AMS 2",
+    name: "PLA Matte Black",
+    material: "PLA Matte",
+    colour: "#111111",
+    filamentId: "GFA01",
+    feed: "ams",
+    suggested: false,
+  };
+  const matteB = {
+    destinationId: "p",
+    slot: 4,
+    label: "AMS 4",
+    name: "PLA Matte Ivory",
+    material: "PLA Matte",
+    colour: "#EEEEEE",
+    filamentId: "GFA01",
+    feed: "ams",
+    suggested: true,
+  };
+  const savedIvory = {
+    id: "prof-ivory",
+    material: "PLA Matte",
+    colour: "#EEEEEE",
+    name: "Ivory Tuned",
+  };
+  await withDesktop(
+    (method, params) => {
+      if (method === "objects.colourMapping") return { filaments: [], trays: [] };
+      if (method === "objects.filaments") {
+        return {
+          filaments: [matteA, matteB],
+          unavailable: [
+            {
+              destinationId: "p",
+              slot: 8,
+              label: "AMS 8",
+              feed: "ams",
+              reason: "Needs 2.85 mm",
+            },
+          ],
+          resume: {
+            quality: "fine",
+            strength: "strong",
+            copies: 3,
+            pauseBeforeLayers: [12, 4],
+            libraryFilamentId: "prof-ivory",
+          },
+        };
+      }
+      if (method === "filaments.list") {
+        return new Promise((resolve) => {
+          resolveLibrary = resolve;
+        });
+      }
+      if (method === "objects.cachedEstimate") {
+        cachedCalls.push(params);
+        return { hit: false };
+      }
+      if (method === "objects.print") {
+        printCalls.push(params);
+        return {};
+      }
+      return {};
+    },
+    async (page, show) => {
+      await show(
+        <PrintSheet
+          project={projectWithStaleDefaults}
+          printers={[fullPrinter]}
+          capabilities={{ cachedEstimate: true }}
+          apply={() => {}}
+          onClose={() => {}}
+        />,
+      );
+      // Resume wins over stale printDefaults (draft/standard/1 -> fine/strong/3)
+      const selects = [...page.querySelectorAll<HTMLSelectElement>("select")];
+      expect(selects.some((s) => s.value === "fine")).toBe(true);
+      expect(selects.some((s) => s.value === "strong")).toBe(true);
+      const copiesInput = page.querySelector<HTMLInputElement>('input[type="number"]')!;
+      expect(copiesInput.value).toBe("3");
+      // Blocked row preserved
+      expect(page.textContent).toContain("Needs 2.85 mm");
+      // Late-loading Filament Library resolves resumed libraryFilamentId automatically
+      await act(async () => {
+        resolveLibrary({ spools: [savedIvory] });
+      });
+      const profileSelect = page.querySelector<HTMLSelectElement>(
+        '[aria-label="Filament Library profile"]',
+      )!;
+      expect(profileSelect.value).toBe("prof-ivory");
+      // User manual edit + Read Again must NOT be clobbered by resume
+      const qualitySelect = [...page.querySelectorAll<HTMLSelectElement>("select")].find(
+        (s) => s.closest("label")?.textContent?.includes("Quality"),
+      )!;
+      qualitySelect.setAttribute("data-test-q", "1");
+      await chooseOption(page, '[data-test-q="1"]', "draft");
+      await press(page, "Read Again");
+      expect(qualitySelect.value).toBe("draft");
+      // Never directly dispatches Print
+      expect(printCalls).toHaveLength(0);
+      expect(cachedCalls.length).toBeGreaterThan(0);
+    },
+  );
+});
+
+test("PrintSheet consumes positional libraryFilamentIds from objects.colourMapping.resume and honors capability restrictions", async () => {
+  const limitedPrinter = {
+    ...printer,
+    capabilities: {
+      ...printer.capabilities,
+      quality: true,
+      strength: false,
+      copies: false,
+      customFilaments: true,
+      filaments: "ams",
+    },
+  };
+  const multiProject = {
+    ...stl,
+    current: { model: "multi.3mf", renders: [] },
+  } as unknown as Project;
+  const profA = { id: "prof-a", material: "PLA", colour: "#111111", name: "Black Tuned" };
+  const profB = { id: "prof-b", material: "PETG", colour: "#00AA88", name: "Green Tuned" };
+  await withDesktop(
+    (method) => {
+      if (method === "filaments.list") return { spools: [profA, profB] };
+      if (method === "objects.colourMapping") {
+        return {
+          modelVersion: "v2",
+          filaments: [
+            { index: 1, name: "Body", colour: "#111111", material: "PLA", slot: 1 },
+            { index: 2, name: "Seal", colour: "#00AA88", material: "PETG", slot: 2 },
+          ],
+          trays: [
+            { destinationId: "p", slot: 1, label: "AMS 1", name: "PLA Black", material: "PLA", colour: "#111111", filamentId: "GFA00", feed: "ams" },
+            { destinationId: "p", slot: 2, label: "AMS 2", name: "PETG Green", material: "PETG", colour: "#00AA88", filamentId: "GFG02", feed: "ams" },
+          ],
+          resume: {
+            quality: "fine",
+            strength: "max", // disallowed by capability strength: false
+            copies: 4, // disallowed by capability copies: false
+            libraryFilamentIds: [null, "prof-b"],
+          },
+        };
+      }
+      if (method === "objects.cachedEstimate") return { hit: false };
+      return {};
+    },
+    async (page, show) => {
+      await show(
+        <PrintSheet
+          project={multiProject}
+          printers={[limitedPrinter]}
+          capabilities={{ cachedEstimate: true }}
+          apply={() => {}}
+          onClose={() => {}}
+        />,
+      );
+      const bodyProfile = page.querySelector<HTMLSelectElement>('[aria-label="Profile for Body"]')!;
+      const sealProfile = page.querySelector<HTMLSelectElement>('[aria-label="Profile for Seal"]')!;
+      expect(bodyProfile.value).toBe("");
+      expect(sealProfile.value).toBe("prof-b");
+      // Quality applied (offered), copies remained 1 (not offered)
+      expect(page.querySelector<HTMLInputElement>('input[type="number"]')!.value).toBe("1");
+    },
+  );
+});
+
+test("FilamentLibrary opens Material Lab for the selected printer without breaking hook order and keeps it on back", async () => {
+  const printerA = { ...printer, id: "p-a", name: "Workshop X1C" };
+  const printerB = { ...printer, id: "p-b", name: "Bench H2D" };
+  const labCalls: Record<string, unknown>[] = [];
+  await withDesktop(
+    (method, params) => {
+      if (method === "status.get") return { capabilities: {} };
+      if (method === "filaments.list") return { spools: [profile] };
+      if (method === "printers.filaments") return { filaments: [] };
+      if (method === "filaments.lab") {
+        labCalls.push(params as Record<string, unknown>);
+        return {
+          enabled: false,
+          destinationId: (params as { destinationId?: string }).destinationId ?? "p-a",
+          printerToken: "b".repeat(64),
+          destinations: [
+            { id: "p-a", name: "Workshop X1C" },
+            { id: "p-b", name: "Bench H2D" },
+          ],
+          spools: [],
+          tests: [],
+          records: [],
+        };
+      }
+      return {};
+    },
+    async (page, show) => {
+      await show(
+        <Library
+          settingsVersion={0}
+          printers={[printerA, printerB]}
+          defaultDestinationId="p-a"
+          onClose={() => {}}
+        />,
+      );
+      await chooseOption(page, '[aria-label="Printer"]', "p-b");
+      expect(page.querySelector<HTMLSelectElement>('[aria-label="Printer"]')!.value).toBe("p-b");
+      await press(page, "Material Lab…");
+      expect(page.textContent).toContain("Material Lab");
+      expect(labCalls).toEqual([{ action: "list", destinationId: "p-b" }]);
+      await press(page, "Back to Library");
+      expect(page.querySelector<HTMLSelectElement>('[aria-label="Printer"]')!.value).toBe("p-b");
     },
   );
 });

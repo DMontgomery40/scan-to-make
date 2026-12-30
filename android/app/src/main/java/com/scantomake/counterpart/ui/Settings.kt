@@ -372,9 +372,11 @@ fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> 
             milestonesProblem?.let { Text(it, Modifier.testTag("milestones-problem"), color = Palette.failed, fontSize = 13.sp) }
             Text("Notifications come from your computer over your Wi-Fi (or Tailscale). Away from both, they arrive when the phone can reach your computer again.",
                 color = Palette.secondary, fontSize = 12.sp)
-            // Help, as on iPhone, Mac and Linux: the guide and the scan rig.
+            // Help, as on iPhone, Mac and Linux: the guide, privacy, reporting, and the scan rig.
             SectionTitle("Help")
             SecondaryButton("Open the Guide", Modifier.fillMaxWidth()) { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(HELP_PAGE))) }
+            SecondaryButton("Privacy", Modifier.fillMaxWidth()) { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$HELP_PAGE#privacy"))) }
+            SecondaryButton("Report a Problem", Modifier.fillMaxWidth()) { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$HELP_PAGE#report"))) }
             SecondaryButton("Print the Scan Rig by Kass 3D", Modifier.fillMaxWidth()) { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SCAN_RIG_PAGE))) }
             // #799: the beta exists so testers send logs. The phone's half; the computer exports its own.
             SecondaryButton("Share Diagnostics…", Modifier.fillMaxWidth().testTag("share-diagnostics")) {

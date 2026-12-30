@@ -1,6 +1,10 @@
 #!/bin/bash
 # Run only after Developer ID membership/certificates are available.
 set -euo pipefail
+if [ -n "${STM_TRUNK_OVERRIDE:-}" ]; then
+  echo 'Local development overrides cannot be used for distribution. Unset STM_TRUNK_OVERRIDE before releasing.' >&2
+  exit 1
+fi
 "$(dirname "$0")/../../../scripts/trunk_guard.sh" 'the Mac Developer ID release' >/dev/null
 : "${DEVELOPER_ID_APPLICATION:?Set Developer ID Application identity}"
 : "${NOTARY_PROFILE:?Set the notarytool Keychain profile name}"

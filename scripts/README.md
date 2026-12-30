@@ -80,7 +80,7 @@ python3 scripts/lane.py --status                                              # 
 
 ## One trunk: `trunk_guard.sh`
 
-Nothing installs from a non-main SHA. Every build or install script calls `scripts/trunk_guard.sh` first and
+By default, each build or install script calls `scripts/trunk_guard.sh` first and
 refuses when the tree is dirty (untracked files included) or HEAD is not on `origin/main`:
 
 - Mac: `apps/mac/scripts/prepare-payload.sh`, `release.sh`, and the app's `embed.sh` build phase for every
@@ -94,7 +94,9 @@ refuses when the tree is dirty (untracked files included) or HEAD is not on `ori
 
 Debug builds, tests and the CI workflows are not guarded. For local debugging only,
 `STM_TRUNK_OVERRIDE="<why>"` lets a build through, warns, and logs the head, branch and reason to
-`~/.local/state/counterpart/trunk-overrides.log`. Never install an override build for David or publish one.
+`~/.local/state/counterpart/trunk-overrides.log`. You can install these builds on your own development Mac and iPhone.
+Use a command-scoped override so subsequent releases use the normal checks. Both the TestFlight and Developer ID
+release scripts reject overrides. Keep all development builds local.
 
 ## JS test runner: `test-with-temp-guard.mjs`
 

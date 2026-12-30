@@ -955,7 +955,20 @@ final class ObjectsClientTests: XCTestCase {
         for action in [PrintControl.pause, .resume, .cancel] {
             XCTAssertEqual(ControlClient.timeout(for: action.method), 740, "\(action.method) waits up to 730 s on the companion (the printer's question)")
         }
-        XCTAssertEqual(ControlClient.timeout(for: "objects.print"), 30)
+        XCTAssertEqual(ControlClient.timeout(for: "objects.cachedEstimate"), 140, "receipt verification + MCP cold start: 135 s on the companion")
+        XCTAssertEqual(ControlClient.timeout(for: "objects.print"), 140, "receipt verification + print submission: 135 s on the companion")
+        for method in ["printers.filaments", "printers.setSlot", "filaments.presets", "filaments.import"] {
+            XCTAssertEqual(ControlClient.timeout(for: method), 130, "\(method) waits up to 120 s on the companion")
+        }
+        XCTAssertEqual(ControlClient.timeout(for: "objects.filaments"), 100)
+        XCTAssertEqual(ControlClient.timeout(for: "objects.colourMapping"), 100)
+        XCTAssertEqual(ControlClient.timeout(for: "objects.selectPlate"), 85)
+        XCTAssertEqual(ControlClient.timeout(for: "objects.makeFromScan"), 70)
+        XCTAssertEqual(ControlClient.timeout(for: "objects.camera"), 30)
+        XCTAssertEqual(ControlClient.timeout(for: "printers.camera"), 30)
+        XCTAssertEqual(ControlClient.timeout(for: "printers.updateMcp"), 25)
+        XCTAssertEqual(ControlClient.timeout(for: "printers.setDefault"), 35)
+        XCTAssertEqual(ControlClient.timeout(for: "objects.correct"), 35)
     }
 
     /// Both MCPs word each connection since Nov 3 (lan, cloud, developer); an older MCP sends only choices.
@@ -1042,5 +1055,36 @@ final class ObjectsClientTests: XCTestCase {
         XCTAssertTrue(try decode(#"{"capture":true,"cleanup":true,"printerHandoff":true,"makeFromScanPhotos":true}"#).makeFromScanPhotos)
         XCTAssertFalse(try decode(#"{"capture":true,"cleanup":true,"printerHandoff":true}"#).targetPrinterOnCreate)
         XCTAssertFalse(try decode(#"{"capture":true,"cleanup":true,"printerHandoff":true}"#).makeFromScanPhotos)
+    }
+
+    func testFilamentMenuAndColourMappingDecodeOptionalResumeAndPreserveAcrossConversion() async throws {
+        let tray: [String: Any] = ["slot": 3, "colour": "#EE5500", "material": "PLA Matte", "name": "PLA Matte Orange", "filamentId": "GFA01", "destinationId": "h3c", "suggested": true]
+        let resume: [String: Any] = ["quality": "fine", "strength": "strong", "copies": 2, "pauseBeforeLayers": [155], "libraryFilamentId": "lib-1"]
+        let menuSocket = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "objects.filaments")
+            return [try reply(request, result: ["filaments": [tray], "resume": resume])]
+        }
+        let mappingSocket = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "objects.colourMapping")
+            return [try reply(request, result: [
+                "filaments": [["index": 1, "name": "shell", "slot": 3]],
+                "trays": [tray],
+                "resume": ["quality": "draft", "strength": "standard", "copies": 1, "libraryFilamentIds": ["lib-1"]],
+            ])]
+        }
+        let menu = try await ControlClient(socketPath: menuSocket.path).filaments(id)
+        XCTAssertEqual(menu.resume?.quality, .fine)
+        XCTAssertEqual(menu.resume?.strength, .strong)
+        XCTAssertEqual(menu.resume?.copies, 2)
+        XCTAssertEqual(menu.resume?.pauseBeforeLayers, [155])
+        XCTAssertEqual(menu.resume?.libraryFilamentId, "lib-1")
+        XCTAssertEqual(try menu.checked(for: "h3c").resume, menu.resume)
+        XCTAssertEqual(menu.counterpartReport.resume, menu.resume)
+
+        let mapping = try await ControlClient(socketPath: mappingSocket.path).colourMapping(id)
+        XCTAssertEqual(mapping.resume?.quality, .draft)
+        XCTAssertEqual(mapping.resume?.libraryFilamentIds, ["lib-1"])
+        XCTAssertEqual(mapping.report.resume, mapping.resume)
+        withExtendedLifetime([menuSocket, mappingSocket]) {}
     }
 }

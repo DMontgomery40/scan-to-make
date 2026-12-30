@@ -8,10 +8,12 @@ A Cloudflare Worker serves `public/` (`wrangler.jsonc`); the Sparkle feed `appca
 ```text
 site/
 ├── public/
-│   ├── index.html     landing page: three ways to start, what will print, platforms, printers, pairing, privacy,
-│   │                  requirements, downloads
-│   ├── help.html      the guide for every platform: search (press /), contents that follow your place
+│   ├── index.html     landing page: personalization, three ways to start, what will print, platforms, printers,
+│   │                  pairing, privacy, downloads
+│   ├── help.html      the guide for every platform: search (press /), grouped contents that follow your place
+│   ├── engineering.html deeper guide for enthusiasts, mechanical engineers, and multi-printer shops
 │   ├── beta.html      downloads and per-platform beta setup
+│   ├── changelog.html release history across platforms
 │   ├── 404.html
 │   ├── styles.css     light and dark palettes, glass surfaces; the orange is the app icon's
 │   ├── site.js        tabs, zoom, checklist, help search; every page works without it
@@ -52,15 +54,19 @@ buttons, meets WCAG AA in both palettes.
   Window captures are taken with `screencapture -x -o -l <windowID>` from the Mac's own session, without bringing
   Counterpart forward. Don't pair a Print sheet with a bed photo unless the sheet's colours match what printed. Replace a
   screen with a newer real one when the app changes.
-- **`og-card.png`**: the link-preview card for X, iMessage, Slack and Discord, composed only from the app icon,
-  `mac-what-will-print.webp` and `bed-screws-done.webp` (cropped only by the card frames, unedited; the same blue-grey
-  pairing as the landing page's hero) with the landing page's headline. Rendered at exactly 1200x630 from a throwaway
-  HTML page with headless Chrome (system font), kept under 400 KB. Remake it when the headline, icon or those screens
-  change; `check.mjs` checks each page's Open Graph and X tags and the card's size.
-- **`made/*.jpg`**: the app's own renders (`current/renders/1_overview*.png`) of printed projects marked "It
-  works". Otherwise no generated or stock pictures: every image is the
-  app, the printer's camera, or a real part. The one exception is `made/glovebox-latch.jpg`, an approved illustration of the
-  glovebox-latch example cropped to remove a printer brand.
+- **`og-card.png`**: the link-preview card for X, iMessage, Slack and Discord, composed from the app icon and real
+  captures (`mac-printer-spools.webp`, `mac-what-will-print.webp` and `bed-screws-done.webp`, cropped only by the card
+  frames, unedited) alongside the landing page's headline and personalized-engineering positioning. Reproducibly
+  rendered at exactly 1200x630 via `python3 site/assets-src/generate_assets.py` (Pillow + `rsvg-convert`, no browser
+  needed), kept under 400 KB. Remake it when the headline, icon or those screens change; `check.mjs` checks each page's
+  Open Graph and X tags and the card's size.
+- **`made/`**: `mic-mount.jpg` and `vivi-pick.jpg` are the app's own renders (`current/renders/1_overview*.png`) of
+  printed projects marked "It works". The remaining `made/*.webp` files (`same-request-3-printers.webp`,
+  `snap-rail-section.webp`, `latch-scan-repair.webp`, and the `tuning-peg-guard.webp` / `tuning-peg-guard-anim.webp`
+  pair) are original CAD/engineering design illustrations generated reproducibly by
+  `site/assets-src/generate_assets.py` and explicitly labeled as design illustrations on the page. The tuning peg guard
+  uses `<picture>` with `(prefers-reduced-motion: no-preference)` so motion-reduced readers see the static closed frame.
+  No stock photos or fake prints are passed off as real.
 - **Written for people who print things.** Plain, confident product copy: no test-status notes, no "real screen" or
   "mockup" captions, no tool names, code, versions, paths or internals tables. Beta status is one line in Downloads.
   Claims still have to be true of what's on main.

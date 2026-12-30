@@ -667,7 +667,7 @@ def uv_coordinates_lightusd(prim, name, counts, indices, point_count):
     return result
 
 
-def convert_lightusd(lightusd, src, out_obj, *, geometry_only, helpers):
+def convert_lightusd(lightusd, src, out_obj, *, geometry_only, helpers, diffuse_only=False):
     """Run capture-mesh-convert using LightUSD with full OpenUSD parity."""
     TOOL_VERSION = helpers["TOOL_VERSION"]
     SUBDIVISION_POLICY = helpers["SUBDIVISION_POLICY"]
@@ -836,7 +836,7 @@ def convert_lightusd(lightusd, src, out_obj, *, geometry_only, helpers):
                         artifacts[png_name] = material.pop("png")
                         mtl.append("map_Kd -clamp %s %s" % ("on" if material["clamp"] else "off", png_name))
                         material["textureOutput"] = png_name
-                        maps, map_warnings = surface_maps_lightusd(stage, prim, src, resolved_maps, uv_name)
+                        maps, map_warnings = ([], []) if diffuse_only else surface_maps_lightusd(stage, prim, src, resolved_maps, uv_name)
                         warnings.extend(f"{path}: {warning}" for warning in map_warnings)
                         material["surfaceMaps"] = []
                         for surface_map in maps:

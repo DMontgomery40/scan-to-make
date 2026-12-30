@@ -71,20 +71,18 @@ internal fun ReleaseActions(state: AppState, plan: PlatePlan?, printers: () -> U
         title = { Text("What's New") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionTitle("Engineered for your printer")
-                Text("Designs target your printer's exact bed, nozzles, and Filament Library — factoring in flexural strain, clip forces in Newtons, tolerances, thermal ceilings, and Shore-grade TPU mechanics. Choose your target printer right when starting a project.")
-                SectionTitle("Real Filament Library")
-                Text("Start with a slicer preset, tune temperatures and flow, and save clear or translucent spools.")
+                SectionTitle("Built-in design & scan-cleanup engine")
+                Text("Designs, scan cleanup, and engineering checks run on Counterpart’s built-in engine on your computer — no Blender setup needed. Autodesk Fusion remains optional.")
+                SectionTitle("Material Lab & Engineering Q&A")
+                Text("Ask engineering questions about your printer, loaded spools, and recorded nozzles or toolheads without starting a project, or enable optional bench measurements for tighter fits and stiffness.")
                 if ("filamentLibrary" in caps) SecondaryButton("Open Filament Library", Modifier.fillMaxWidth()) {
                     close(); library = true
                 }
-                SectionTitle("Print Together")
-                Text("Choose finished STL or 3MF models on Home and arrange them on one plate, including multiple copies.")
+                SectionTitle("Automatic assembly guides & layer stops")
+                Text("Designs with enclosed magnets can include verified mid-print layer stops and an automatic assembly guide when your printer pauses. Other magnets may be fitted after printing. Optional manual stops live under Advanced in Print.")
+                SectionTitle("Faster previews & cached slices")
+                Text("Returning to the same printer, material, and settings reuses your verified preview and slice instead of slicing from scratch.")
                 if (plan != null) SecondaryButton("Print Together", Modifier.fillMaxWidth()) { close(); setTogether(plan) }
-                SectionTitle("H3C and mixed nozzles")
-                Text("See all nine docks with their nozzle sizes and flow, plus a separate external spool.")
-                SectionTitle("Default Printer")
-                Text("Tap the default printer row to choose where new projects print.")
                 SecondaryButton("Open Printers", Modifier.fillMaxWidth()) { close(); printers() }
             }
         },

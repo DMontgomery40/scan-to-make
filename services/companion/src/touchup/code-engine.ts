@@ -1,6 +1,8 @@
-import {copyFile, mkdir, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises';
-import {basename, dirname, extname, join, resolve} from 'node:path';
-import {toolResultJson, type ModelFileInfo, type PrinterMcpClient} from '@scan-to-make/printer-handoff';
+import {copyFile, mkdir, readdir, readFile, realpath, rm, stat, writeFile} from 'node:fs/promises';
+import {basename, dirname, extname, isAbsolute, join, relative, resolve, sep} from 'node:path';
+import {createReadStream} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {readModelFile, toolResultJson, type ModelFileInfo, type PrinterMcpClient} from '@scan-to-make/printer-handoff';
 import type {TouchupPass} from './inputs.js';
 
 /**
@@ -145,7 +147,9 @@ type StlCheck = (path: string) => Promise<boolean>;
  */
 interface CadReceipt {
   status?: unknown; final?: unknown; completed_at?: unknown; valid?: unknown;
-  stl?: unknown; step?: unknown; script?: unknown; parameters?: unknown; input_manifest?: unknown; renders?: unknown;
+  checks?: unknown; stl_sha256?: unknown; step_sha256?: unknown; three_mf_sha256?: unknown; parameters_sha256?: unknown; lineage_id?: unknown;
+  use_stl?: unknown; use_stl_sha256?: unknown;
+  stl?: unknown; step?: unknown; script?: unknown; parameters?: unknown; input_manifest?: unknown; input_hashes?: unknown; renders?: unknown;
   /** Engine round 4 (#608), optional: why `final: true` was not recorded, each as the step that fixes it. */
   final_refused?: unknown;
   /** Engine round 4, optional: what the part is for, compiled into requirements (`pass`, `fail`, `not_modelled`). */
@@ -157,18 +161,89 @@ interface CadReceipt {
   /** #790, optional: why a run that isn't final is a draft, as the MCP says it; first among the reasons. */
   draft_reasons?: unknown;
   /** Optional: the 3MF project the run wrote when its build() returned project_3mf(), one part per colour (#858). */
-  three_mf?: unknown;
+  three_mf?: unknown; three_mf_withheld?: unknown; stl_preview_only?: unknown;
   /** Optional: what that project holds (`plate_count`, and `plates` as list_3mf_plates numbers them), written with it. */
   three_mf_project?: unknown;
 }
-interface CadRun {dir: string; receipt: CadReceipt; manifest: string; stl: string; script: string; parameters: string; completedAt: string}
+interface CadRun {dir: string; receipt: CadReceipt; manifest: string; stl: string; step?: string; script: string; parameters: string; completedAt: string}
 
 const text = (value: unknown) => typeof value === 'string' && value ? value : undefined;
-/** A receipt's own artifact path, only when it is inside its run folder. */
-const inside = (dir: string, value: unknown) => {
+/** The MCP returns canonical paths, while the companion may have created the
+ * pass under an alias such as /tmp on macOS. Compare the real locations on
+ * both sides, then keep the app's path spelling. Never follow an artifact
+ * link outside this run. */
+const inside = async (dir: string, value: unknown) => {
   const path = text(value);
-  return path && (resolve(path) === resolve(dir) || resolve(path).startsWith(resolve(dir) + '/')) ? path : undefined;
+  if (!path || !isAbsolute(path)) return;
+  const [root, file] = await Promise.all([dir, path].map(p => realpath(p).catch(() => undefined)));
+  if (!root || !file) return;
+  const child = relative(root, file);
+  if (!child || child === '..' || child.startsWith('..' + sep) || isAbsolute(child)) return;
+  return join(dir, child);
 };
+
+// Older cad/1 receipts omit readiness or digests. Honour every check they do supply.
+function failedGeometry(receipt: CadReceipt) {
+  return receipt.valid === false || !!receipt.checks && typeof receipt.checks === 'object'
+    && Object.values(receipt.checks).includes(false);
+}
+
+// A display mesh can still provide editable source for Retry. It cannot
+// stand in for a missing printable project or its installation instructions.
+function displayOnly(receipt: CadReceipt) {
+  return receipt.three_mf_withheld === true || (receipt.stl_preview_only === true && !text(receipt.three_mf));
+}
+
+function refusedRun(receipt: CadReceipt) {
+  const purpose = receipt.purpose as {ready?: unknown; blocked?: unknown; requirements?: unknown} | undefined;
+  return failedGeometry(receipt) || displayOnly(receipt) || receipt.ready === false || purpose?.ready === false
+    || (Array.isArray(receipt.final_refused) && receipt.final_refused.length > 0)
+    || (Array.isArray(purpose?.blocked) && purpose.blocked.length > 0)
+    || rows(purpose?.requirements).some(row => row.status === 'fail' || row.status === 'not_modelled');
+}
+
+async function matchesFile(file: string, expected: unknown): Promise<boolean> {
+  if (expected == null) return true;
+  if (typeof expected !== 'string' || !/^[0-9a-f]{64}$/.test(expected)) return false;
+  const hash = createHash('sha256');
+  try {
+    for await (const bytes of createReadStream(file)) hash.update(bytes);
+    return hash.digest('hex') === expected;
+  } catch { return false; }
+}
+
+/** Snapshot bundles can be shared across runs. Verify the aliases as well
+ * as the bytes so the checked script sees the same scan on a later edit. */
+async function matchesInputs(dir:string, receipt:CadReceipt, verified:Map<string,string>) {
+  const hashes=receipt.input_hashes;
+  if (hashes===undefined) return true;
+  if (!hashes || typeof hashes!=='object' || Array.isArray(hashes)) return false;
+  if (receipt.input_manifest==null) return Object.keys(hashes).length===0;
+  const file=await inside(dir,receipt.input_manifest);
+  if (!file || !await isFile(file)) return false;
+  try {
+    const listed=JSON.parse(await readFile(file,'utf8'));
+    if (!listed || typeof listed!=='object' || Array.isArray(listed)
+        || Object.keys(listed).length!==Object.keys(hashes).length) return false;
+    for (const [alias,digest] of Object.entries(hashes)) {
+      const path=listed[alias];
+      if (!Object.hasOwn(listed,alias) || typeof path!=='string' || !isAbsolute(path)
+          || typeof digest!=='string' || !await isFile(path)) return false;
+      if (verified.get(path)===digest) continue;
+      if (!await matchesFile(path,digest)) return false;
+      verified.set(path,digest);
+    }
+    return true;
+  } catch { return false; }
+}
+
+async function copyChecked(source: string, target: string, digest: unknown) {
+  await copyFile(source, target);
+  if (!await matchesFile(target, digest)) {
+    await rm(target, {force: true});
+    throw new Error('The exported file does not match the engine’s checked design. Rebuild it before use.');
+  }
+}
 
 /**
  * The runs that completed with valid geometry, a complete STL and their own script and parameters, oldest first:
@@ -180,22 +255,57 @@ async function validRuns(cadDir: string, validStl: StlCheck): Promise<CadRun[]> 
   try { folders = (await readdir(cadDir, {withFileTypes: true})).filter(entry => entry.isDirectory() && entry.name.startsWith('cad-')).map(entry => entry.name); }
   catch { return []; }
   const runs: CadRun[] = [];
+  const verifiedInputs = new Map<string,string>();
   for (const folder of folders) {
-    const dir = join(cadDir, folder), manifest = join(dir, 'cad-result.json');
+    const dir = join(cadDir, folder), manifest = await inside(dir, join(dir, 'cad-result.json'));
+    if (!manifest) continue;
     let receipt: CadReceipt;
     try { receipt = JSON.parse(await readFile(manifest, 'utf8')) as CadReceipt; } catch { continue; }
     // Final is the worker's selection, not proof: the run must also have completed, passed its checks and kept its STL.
-    if (receipt.status !== 'completed' || receipt.valid !== true) continue;
+    if (!receipt || receipt.status !== 'completed' || receipt.valid !== true || failedGeometry(receipt)) continue;
     // #790: a run the receipt says is not the design (a check part) is never a checkpoint, the model or a draft.
     if (receipt.role !== undefined && receipt.role !== 'design') continue;
-    const stl = inside(dir, receipt.stl);
-    if (!stl || !await validStl(stl)) continue;
+    const [stl, stepPath] = await Promise.all([inside(dir, receipt.stl), inside(dir, receipt.step)]);
+    if (!stl || !await validStl(stl) || !await matchesFile(stl, receipt.stl_sha256)) continue;
+    const step = stepPath && await isFile(stepPath) ? stepPath : undefined;
+    if (receipt.step_sha256 !== undefined
+        && (!step || typeof receipt.step_sha256 !== 'string' || !await matchesFile(step, receipt.step_sha256))) continue;
     // The model and its design source come together: a run without its own script and parameters can't be selected.
-    const script = inside(dir, receipt.script), parameters = inside(dir, receipt.parameters);
+    const [script, parameters] = await Promise.all([inside(dir, receipt.script), inside(dir, receipt.parameters)]);
     if (!script || !parameters || !await isFile(script) || !await isFile(parameters)) continue;
-    runs.push({dir, receipt, manifest, stl, script, parameters, completedAt: text(receipt.completed_at) ?? ''});
+    // Pre-digest versions used opaque lineage identifiers.
+    if (!await matchesFile(parameters, receipt.parameters_sha256)
+        || (typeof receipt.lineage_id === 'string' && /^[0-9a-f]{64}$/.test(receipt.lineage_id)
+          && !await matchesFile(script, receipt.lineage_id))
+        || !await matchesInputs(dir, receipt, verifiedInputs)) continue;
+    runs.push({dir, receipt, manifest, stl, ...(step ? {step} : {}), script, parameters, completedAt: text(receipt.completed_at) ?? ''});
   }
   return runs.sort((a, b) => a.completedAt.localeCompare(b.completedAt) || a.dir.localeCompare(b.dir));
+}
+
+/**
+ * Finds the latest trusted, readable, in-root CAD checkpoint inside a prior pass's folder for explicit Retry when no
+ * CLI conversation session exists. Strictly confined to `<projectDir>/passes/...` via realpath so symlinks or
+ * unrelated project folders can never be read. Only completed, valid `design` runs (never `role: "check"` probes) with
+ * a valid STL and readable `script` + `parameters` qualify. Never promotes a `final: false` draft to a ready design:
+ * callers stage it into the new pass via `copyDesign` while keeping `object.current` immutable.
+ */
+export async function latestCodeCheckpoint(projectDir: string, passDir: string, validStl: StlCheck): Promise<CodeDesign | undefined> {
+  const safePassDir = await inside(join(projectDir, 'passes'), passDir);
+  if (!safePassDir) return undefined;
+  const valid = await validRuns(passCadDir({dir: safePassDir}), validStl);
+  const selected = valid.filter(run => run.receipt.final === true && !refusedRun(run.receipt));
+  const model = selected.at(-1) ?? valid.at(-1);
+  if (!model) return undefined;
+  const inputs = await inside(model.dir, model.receipt.input_manifest);
+  const {step} = model;
+  return {
+    script: model.script,
+    parameters: model.parameters,
+    result: model.manifest,
+    ...(inputs && await isFile(inputs) ? {inputs} : {}),
+    ...(step ? {step} : {}),
+  };
 }
 
 /**
@@ -209,38 +319,51 @@ async function validRuns(cadDir: string, validStl: StlCheck): Promise<CadRun[]> 
  * Nothing the worker made is changed.
  */
 export async function collectCodeRuns(pass: Pick<TouchupPass, 'dir' | 'outDir' | 'checkpointsDir'>, validStl: StlCheck,
-  opts: {draft?: boolean} = {}): Promise<{design?: CodeDesign; draft?: CodeDraft; final?: true; project?: unknown; material?: string}> {
-  const valid = await validRuns(passCadDir(pass), validStl);
-  const selected = valid.filter(run => run.receipt.final === true);
+  opts: {draft?: boolean} = {}): Promise<{assembly?: {mesh: string; sha256: string}; design?: CodeDesign; draft?: CodeDraft; final?: true; project?: unknown; material?: string;
+    artifacts?: {checkpoints: string[]; renders: string[]; hasParts: boolean}}> {
+  const readable = await validRuns(passCadDir(pass), validStl);
+  const valid = readable.filter(run => !displayOnly(run.receipt));
+  if (opts.draft && readable.length && !valid.length)
+    throw new Error('The design engine returned only a preview. Resolve the missing printable 3MF before using this design.');
+  const selected = valid.filter(run => run.receipt.final === true && !refusedRun(run.receipt));
   // #788: with no final run, a pass the worker answered as done keeps its last valid run as a draft, never nothing.
   const draft = !selected.length && opts.draft ? valid.at(-1) : undefined;
   const runs = draft ? [draft] : selected;
   const model = runs.at(-1);
   if (!model) return {};
-  const inputs = text(model.receipt.input_manifest), step = inside(model.dir, model.receipt.step);
+  const inputs = await inside(model.dir, model.receipt.input_manifest);
+  const {step} = model;
   const design: CodeDesign = {script: model.script, parameters: model.parameters, result: model.manifest,
-    ...(inputs && await isFile(inputs) ? {inputs} : {}), ...(step && await isFile(step) ? {step} : {})};
+    ...(inputs && await isFile(inputs) ? {inputs} : {}), ...(step ? {step} : {})};
   // The overall sheet first, then the single views: the rules ask for the clearest overall view to sort first.
   // A view the receipt names but that isn't there is left out; it never costs the model or its design.
   const renders = model.receipt.renders && typeof model.receipt.renders === 'object' ? model.receipt.renders as Record<string, unknown> : {};
   const views: {view: string; file: string}[] = [];
-  for (const [view, path] of Object.entries(renders)) { const file = inside(model.dir, path); if (file && await isFile(file)) views.push({view, file}); }
+  for (const [view, path] of Object.entries(renders)) {
+    if (!/^[a-z0-9_-]+$/i.test(view)) continue;
+    const file = await inside(model.dir, path);
+    if (file && extname(file).toLowerCase() === '.png' && await isFile(file)) views.push({view, file});
+  }
   views.sort((a, b) => Number(b.view === 'contact') - Number(a.view === 'contact') || a.view.localeCompare(b.view));
-  const touched = join(pass.outDir, 'touched.stl'), parts = inside(model.dir, model.receipt.three_mf);
-  const declaredThreeMf = (model.receipt.three_mf !== undefined && model.receipt.three_mf !== null)
+  const touched = join(pass.outDir, 'touched.stl'), parts = await inside(model.dir, model.receipt.three_mf);
+  const declaredThreeMf = model.receipt.three_mf_sha256 != null || (model.receipt.three_mf !== undefined && model.receipt.three_mf !== null)
     || (model.receipt.three_mf_project !== undefined && model.receipt.three_mf_project !== null);
   const material = declaredMaterial(model.receipt);
   let project: {project?: unknown} = {};
+  // Only return artifacts copied from the selected runs in this attempt.
+  // Resuming a pass can leave an older 3MF, views or checkpoints beside them.
+  const checkpoints = runs.map((_, index) => join(pass.checkpointsDir, `${String(index + 1).padStart(3, '0')}.stl`));
+  const rendersOut = views.map(({view}, index) => join(pass.outDir, `${index + 1}-${view}.png`));
   try {
     await mkdir(pass.checkpointsDir, {recursive: true});
-    for (const [index, run] of runs.entries()) await copyFile(run.stl, join(pass.checkpointsDir, `${String(index + 1).padStart(3, '0')}.stl`));
-    for (const [index, {view, file}] of views.entries()) await copyFile(file, join(pass.outDir, `${index + 1}-${view}${extname(file) || '.png'}`));
-    await copyFile(model.stl, touched);
+    for (const [index, run] of runs.entries()) await copyChecked(run.stl, checkpoints[index]!, run.receipt.stl_sha256);
+    for (const [index, {file}] of views.entries()) await copyFile(file, rendersOut[index]!);
+    await copyChecked(model.stl, touched, model.receipt.stl_sha256);
     // #858, #859 fix 5: a run whose build() returned project_3mf() made its colour parts with the model, in one run.
     // Its 3MF is the pass's multi-part file, beside the merged mesh it was written with (the STL in the same run).
     // Never silently drop a declared 3MF to a single STL: if the receipt declared a 3MF, it must exist inside the run folder.
     if (parts && await isFile(parts)) {
-      await copyFile(parts, join(pass.outDir, 'touched.3mf'));
+      await copyChecked(parts, join(pass.outDir, 'touched.3mf'), model.receipt.three_mf_sha256);
       if (model.receipt.three_mf_project !== undefined) project = {project: model.receipt.three_mf_project};
     } else if (declaredThreeMf) {
       throw new Error('The multi-part 3MF declared by this design run is missing or unreadable.');
@@ -251,9 +374,19 @@ export async function collectCodeRuns(pass: Pick<TouchupPass, 'dir' | 'outDir' |
     await rm(join(pass.outDir, 'touched.3mf'), {force: true}).catch(() => undefined);
     throw error;
   }
-  if (!draft) return {design, final: true, ...project, ...(material ? {material} : {})};
+  // A verified assembly is useful for a draft too. Draft reasons and
+  // final status still come exclusively from the selected run.
+  const mesh = await inside(model.dir, model.receipt.use_stl);
+  const digest = text(model.receipt.use_stl_sha256);
+  let assembly: {mesh: string; sha256: string} | undefined;
+  if (mesh && digest && /^[0-9a-f]{64}$/.test(digest) && mesh.endsWith('.use.stl') && await validStl(mesh)) {
+    const bytes = await readModelFile(mesh).catch(() => undefined);
+    if (bytes && createHash('sha256').update(bytes).digest('hex') === digest) assembly = {mesh, sha256: digest};
+  }
+  const saved = {design, artifacts: {checkpoints, renders: rendersOut, hasParts: !!parts}, ...project, ...(assembly ? {assembly} : {}), ...(material ? {material} : {})};
+  if (!draft) return {...saved,final:true};
   const reasons = draftReasons(draft.receipt);
-  return {design, draft: reasons.length ? {reasons} : {}, ...project, ...(material ? {material} : {})};
+  return {...saved, draft: reasons.length ? {reasons} : {}};
 }
 
 /**
@@ -300,7 +433,7 @@ export async function codeStanding(design: DesignSource | undefined): Promise<Co
   for (const {requirement, status} of rows(block?.requirements))
     if (typeof requirement === 'string' && typeof status === 'string') found.set(requirement, [found.get(requirement), status].filter(Boolean).join(' '));
   const ready = receipt.ready ?? block?.ready;
-  const refused = receipt.final === true ? false : (Array.isArray(receipt.final_refused) && receipt.final_refused.length > 0) || ready === false ? true : ready === true ? false : undefined;
+  const refused = refusedRun(receipt) ? true : receipt.final === true || ready === true ? false : undefined;
   return {...(parameters === undefined ? {} : {parameters}), ...(refused === undefined ? {} : {refused}),
     // `ready` is the verdict, not what was declared. A load's words name its case; its numbers are what a mass changes.
     ...(block ? {purpose: {declared: pick(block, (value, key) => plain(value) && key !== 'ready'), user: block.user, found,
@@ -376,7 +509,7 @@ export function draftReasons(receipt: Pick<CadReceipt, 'draft_reasons' | 'final_
   const requirements = receipt.purpose && typeof receipt.purpose === 'object' ? (receipt.purpose as {requirements?: unknown}).requirements : undefined;
   const failing = refused.length || !Array.isArray(requirements) ? [] : strings(requirements.map(item => {
     const requirement = item && typeof item === 'object' ? item as Record<string, unknown> : {};
-    if (typeof requirement.status !== 'string' || requirement.status === 'pass') return undefined;
+    if (typeof requirement.status !== 'string' || requirement.status === 'pass' || requirement.status === 'not_checked') return undefined;
     return typeof requirement.fix === 'string' && requirement.fix.trim() ? requirement.fix : requirement.says;
   }));
   return (refused.length ? refused : failing).slice(0, DRAFT_REASONS_MAX).map(reason => reason.slice(0, DRAFT_REASON_CHARS));

@@ -122,7 +122,8 @@ data class SpareFilament(
     fun matches(query: String) = listOfNotNull(material, colour, name, vendor, finish, basePreset, resolvedOpacity.title)
         .any { it.contains(query.trim(), ignoreCase = true) }
 
-    fun compatibleWith(loadedMaterial: String?) = loadedMaterial == null || polymerFamily(material) == polymerFamily(loadedMaterial)
+    fun compatibleWith(loadedMaterial: String?, approved: List<String>? = null) =
+        approved?.contains(id) ?: (loadedMaterial == null || polymerFamily(material) == polymerFamily(loadedMaterial))
 
     companion object {
         // Mirror the companion's polymerFamily for the picker. The companion rechecks the live spool.

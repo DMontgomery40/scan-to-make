@@ -207,10 +207,11 @@ export const PrintSettingsSchema = z.strictObject({
   quality: PrintQualitySchema.optional(),
   strength: PrintStrengthSchema.optional(),
   colour: PrintColourSchema.optional(),
-  /** How many on the plate (slice_stl `repetitions`); 1 sends nothing. */
+  /** How many on the plate. An explicit 1 overrides slicer profile repetitions. Omission inherits the profile. */
   copies: z.number().int().min(1).max(64).optional(),
-  /** Pause before each of these 1-based layers, as the slicer preview numbers them (slice_stl `pause_at_layers`), e.g. to drop in magnets. */
-  pauseBeforeLayers: z.array(z.number().int().min(2).max(100000)).min(1).max(16).optional(),
+  /** Manual pauses before 1-based layers. The print sheet returns [] after clearing.
+   * Like omission, that adds no manual stops. Embedded assembly stops are separate. */
+  pauseBeforeLayers: z.array(z.number().int().min(2).max(100000)).max(16).optional(),
 });
 export type PrintSettings = z.infer<typeof PrintSettingsSchema>;
 
@@ -231,6 +232,13 @@ export const PrintEstimateSchema = z.strictObject({
   slicerWarning: text(2000).optional(),
   /** The printer MCP's explanation of this slice's spool choice or unverified preset. */
   spoolNote: text(1024).optional(),
+  /** Process guidance, optionally including local engineering details for this exact file. */
+  processNote: text(1600).optional(),
+  /** Display-only assembly steps measured for this exact plate. */
+  insertPlan: z.strictObject({
+    version:z.literal(1),verified:z.literal(true),plate:z.number().int().positive(),title:text(256),
+    steps:z.array(z.strictObject({layer:z.number().int().min(2).optional(),mapPng:z.string().max(65536).optional(),title:text(512),detail:text(131072)})).min(1).max(192)
+  }).optional(),
   /** The installed printer MCP can't say whether this 3MF prints with its own settings: update it, in its own words. */
   ownSettingsUpdate: text(500).optional(),
   slicedAt: iso,

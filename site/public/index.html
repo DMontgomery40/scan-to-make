@@ -3,23 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Counterpart: make the part that fits</title>
-<meta name="description" content="Scan a real object, describe the part you need, or paste a link to a published model. Counterpart designs it for your printer’s bed, nozzle and loaded spools — or cleans up your scan — shows you the exact sliced print, and prints it. iPhone, iPad, Mac, Android and Linux.">
+<title>Counterpart — Make the part that fits</title>
+<meta name="description" content="Scan a real object, describe the part you need, or paste a link to a published model. Counterpart tailors the design to your printer, tooling, and materials, shows you the exact sliced print, and prints it on Mac, Linux, iPhone, iPad, and Android.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Counterpart">
 <meta property="og:url" content="https://counterpart.dtmont.com/">
-<meta property="og:title" content="Counterpart: make the part that fits">
-<meta property="og:description" content="Scan it, describe it, or paste a link. Counterpart makes the part, shows you exactly what will print, and prints it on your printer.">
+<meta property="og:title" content="Counterpart — Make the part that fits">
+<meta property="og:description" content="Scan it, describe it, or paste a link. Counterpart tailors the part to your printer and materials, shows you exactly what will print, and prints it.">
 <meta property="og:image" content="https://counterpart.dtmont.com/og-card.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Counterpart: Make the part that fits. Scan it, describe it, or paste a link. Sliced and printed on your 3D printer. Beside it, Counterpart’s Print sheet showing what will print, and the printer’s camera view of the blue-grey parts printing on the bed. iPhone, iPad, Mac, Android and Linux. counterpart.dtmont.com">
+<meta property="og:image:alt" content="Counterpart. Make the part that fits. Automatically tailored to your printer, tooling, materials, and physics — then sliced and printed. Beside it, Counterpart’s live Bambu Lab P1S spools, What will print sliced preview, and the printer’s camera showing blue-grey parts finishing on the bed. iPhone, iPad, Mac, Android and Linux. counterpart.dtmont.com">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Counterpart: make the part that fits">
-<meta name="twitter:description" content="Scan it, describe it, or paste a link. Counterpart makes the part, shows you exactly what will print, and prints it on your printer.">
+<meta name="twitter:title" content="Counterpart — Make the part that fits">
+<meta name="twitter:description" content="Scan it, describe it, or paste a link. Counterpart tailors the part to your printer and materials, shows you exactly what will print, and prints it.">
 <meta name="twitter:image" content="https://counterpart.dtmont.com/og-card.png">
-<meta name="twitter:image:alt" content="Counterpart: Make the part that fits. Scan it, describe it, or paste a link. Sliced and printed on your 3D printer. Beside it, Counterpart’s Print sheet showing what will print, and the printer’s camera view of the blue-grey parts printing on the bed. iPhone, iPad, Mac, Android and Linux. counterpart.dtmont.com">
+<meta name="twitter:image:alt" content="Counterpart. Make the part that fits. Automatically tailored to your printer, tooling, materials, and physics — then sliced and printed. Beside it, Counterpart’s live Bambu Lab P1S spools, What will print sliced preview, and the printer’s camera showing blue-grey parts finishing on the bed. iPhone, iPad, Mac, Android and Linux. counterpart.dtmont.com">
 <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0c0c0e" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="favicon.png" type="image/png">
@@ -33,11 +33,11 @@
   <div class="wrap">
     <a class="brand" href="./"><img src="icon-256.png" alt="" width="30" height="30"><span>Counterpart</span></a>
     <nav aria-label="Site">
+      <a href="#personalized">Tailored to you</a>
       <a href="#how">How it works</a>
-      <a href="#designed">Designed for your printer</a>
       <a href="#compare">Compare</a>
-      <a href="#platforms">What you need</a>
       <a href="#printers">Printers</a>
+      <a class="keep" href="engineering.html">Engineering</a>
       <a class="keep" href="changelog.html">Changelog</a>
       <a class="keep" href="help.html">Help</a>
       <a class="nav-cta" href="#downloads">Download</a>
@@ -50,33 +50,66 @@
     <div class="wrap">
       <div>
         <h1 id="hero-title">Make the part that fits.</h1>
-        <p class="lede">Something’s missing, broken, or needs a mount, a hook or a cover. <strong>Scan</strong> the object with your phone, <strong>describe</strong> the part you need — “a hook that fits my desk edge” — or <strong>paste a link</strong> to a published model. Counterpart designs it for your printer’s bed, nozzle and loaded spools — or cleans up your scan — shows you the exact sliced print, and prints it.</p>
+        <p class="lede">Something is missing, cracked, or needs a mount, a hook, or a cover. <strong>Scan</strong> the object with your phone, <strong>describe</strong> the part you need in plain words, or <strong>paste a link</strong> to a published model. Counterpart tailors the part to your printer, your tooling, and your materials, shows you the exact sliced print, and sends it to your bed.</p>
         <div class="cta">
           <a class="button" href="#downloads">Download</a>
-          <a class="button quiet" href="#how">How it works</a>
+          <a class="button quiet" href="#personalized">See how it adapts</a>
         </div>
-        <p class="status">Runs on your Mac or Linux PC · Free — no account, no subscription · Open source · iPhone, iPad, Android</p>
+        <p class="status">Runs on your Mac or Linux PC · Free, open source, no account or subscription · iPhone, iPad, Android</p>
       </div>
       <figure class="hero-stack">
-        <a class="shot wide sheet" href="screens/mac-print-sheet.webp"><img src="screens/mac-print-sheet.webp" width="720" height="578" alt="Counterpart’s Print sheet on a Mac for the 3D scan platform’s Photography Platform plate: the Bambu Lab P1S with its four loaded spools, the sliced plate from the top and from the bed side in blue-grey, its colour matched to AMS slot A4 Blue Gray PLA Basic, quality and strength, and the estimate of 3 h 31 m and 157 g"></a>
-        <a class="shot wide bed" href="screens/bed-screws-done.webp"><img src="screens/bed-screws-done-640.webp" width="640" height="360" alt="The P1S’s own camera near the end of the scan platform’s Screws plate: threaded screws, nuts, knobs and a hex housing standing on the textured plate in blue-grey PLA"></a>
-        <figcaption>Kass 3D’s 3D scan platform: the Print sheet for one of its plates, and the printer’s own camera finishing another.</figcaption>
+        <a class="shot wide sheet" href="screens/mac-print-sheet.webp"><img src="screens/mac-print-sheet.webp" width="720" height="578" alt="Counterpart’s Print sheet on a Mac for the 3D scan platform’s Photography Platform plate, showing the Bambu Lab P1S with its four loaded spools, the sliced plate from the top and from the bed side in blue-grey, its colour matched to AMS slot A4 Blue Gray PLA Basic, quality and strength, and the estimate of 3 h 31 m and 157 g"></a>
+        <a class="shot wide bed" href="screens/bed-screws-done.webp"><img src="screens/bed-screws-done-640.webp" width="640" height="360" alt="The P1S camera near the end of the scan platform’s Screws plate showing threaded screws, nuts, knobs and a hex housing standing on the textured plate in blue-grey PLA"></a>
+        <figcaption>Kass 3D’s 3D scan platform, showing the Print sheet for one plate alongside the printer’s camera finishing another.</figcaption>
       </figure>
     </div>
   </section>
 
-
-
   <section class="chain" aria-label="End to end">
     <div class="wrap">
       <ol>
-        <li><span class="node glass">Your phone</span><span class="arrow" aria-hidden="true">→</span></li>
+        <li><span class="node glass">Your phone or computer</span><span class="arrow" aria-hidden="true">→</span></li>
         <li><span class="node glass">Scan, describe, or link</span><span class="arrow" aria-hidden="true">→</span></li>
-        <li><span class="node glass">Designed or cleaned up</span><span class="arrow" aria-hidden="true">→</span></li>
-        <li><span class="node glass">Exactly what will print</span><span class="arrow" aria-hidden="true">→</span></li>
-        <li><span class="node glass">The part on your printer bed</span></li>
+        <li><span class="node glass">Tailored to your printer</span><span class="arrow" aria-hidden="true">→</span></li>
+        <li><span class="node glass">Exact sliced preview</span><span class="arrow" aria-hidden="true">→</span></li>
+        <li><span class="node glass">On your printer bed</span></li>
       </ol>
-      <p><b>Every step, in one app.</b> Scanning apps stop at a model. Design apps stop at a file. Printer apps start at someone else's design. Counterpart is the only one that takes you from your phone to the part on your printer bed, end to end.</p>
+      <p><b>Every step lives in one place.</b> Counterpart takes you from an everyday need on your phone straight to a verified print on your own machine, without making you learn CAD or slicer engineering first.</p>
+    </div>
+  </section>
+
+  <section id="personalized" aria-labelledby="personalized-title">
+    <div class="wrap">
+      <div class="section-head">
+        <span class="eyebrow">Personalization</span>
+        <h2 id="personalized-title">Ask for the same part. Get a design built for your setup.</h2>
+        <p class="intro">Three people can ask for the exact same desk rail clip and receive three genuinely different designs. Counterpart reads your printer’s build volume, nozzles, loaded spools, spare Filament Library, exact material grade evidence, finish goals, and any optional bench measurements you choose to record, then handles the engineering quietly for you.</p>
+      </div>
+      <ul class="persona-grid">
+        <li class="glass">
+          <span class="eyebrow">Compact open-frame printer</span>
+          <h3>Bambu Lab A1 mini with loaded PLA</h3>
+          <p>You type “a cable clip for my 25 mm desk edge” and skip measurements altogether. Counterpart checks the 180 mm bed and open frame, routes bending along flat in-plane wall loops, and keeps the flexure gentle enough for everyday PLA.</p>
+          <p class="persona-out">Single-piece flat print · 0.4 mm nozzle · zero supports · ready in minutes</p>
+        </li>
+        <li class="glass">
+          <span class="eyebrow">Enclosed CoreXY with spare rolls</span>
+          <h3>P1S or X1C with PETG and TPU in your library</h3>
+          <p>Same request, warmer desk lamp nearby. Counterpart sees PETG and Shore 90A TPU in your Filament Library, recommends the higher-temperature polymer, and prints a TPU grip pad as a separate piece that slides into a dovetail in the PETG clip. Soft TPU feeds from the external spool here, so it cannot share a print with AMS filaments.</p>
+          <p class="persona-out">Two separate prints · dovetail joint · thermal check included</p>
+        </li>
+        <li class="glass">
+          <span class="eyebrow">Multi-toolhead or tuned machine</span>
+          <h3>H3C toolchanger or multi-head Prusa XL</h3>
+          <p>Same request on a nine-dock H3C or multi-head Prusa XL. Counterpart plans around your installed nozzles and recorded spare tooling, High Flow or dedicated soft-TPU paths within current slicer rules, and any optional Material Lab readings for that exact printer and spool.</p>
+          <p class="persona-out">Independent melt paths · matched clearances · verified on the real slice</p>
+        </li>
+      </ul>
+      <figure class="diagram-card">
+        <a class="shot wide" href="made/same-request-3-printers.webp"><img src="made/same-request-3-printers.webp" width="1200" height="460" loading="lazy" alt="Design illustration showing the same cable-clip request adapted across three printers: a flat single-piece PLA flexure for an A1 mini, a PETG body with a trapped dovetail Shore 90A TPU grip pad for a P1S or X1C, and independent rigid and TPU melt paths for an H3C or Prusa XL"></a>
+        <figcaption><b>Design illustration:</b> one request adapted automatically to each machine’s envelope, tooling, and Filament Library.</figcaption>
+      </figure>
+      <p class="intro" style="margin-top: 1.8rem; margin-bottom: 0;">Want the full engineering breakdown? <a href="engineering.html">Read the Engineering and Personalization Guide</a>.</p>
     </div>
   </section>
 
@@ -85,26 +118,26 @@
       <div class="section-head">
         <span class="eyebrow">Three ways to start</span>
         <h2 id="start-title">Start with the object, the need, or a link.</h2>
-        <p class="intro">Use one, or mix them in the same project. The more it knows about what the part has to fit, the closer the first try is.</p>
+        <p class="intro">Use one or combine them in the same project. Everyday parts need zero measurements up front, and you can add a caliper reading or ruler photo whenever a tight fit matters.</p>
       </div>
       <ul class="ways">
         <li class="glass">
           <span class="num" aria-hidden="true">1</span>
           <h3>Scan it</h3>
-          <p>Walk around it with an iPhone or iPad Pro, and add close-ups. On Android, walk around it while Counterpart takes the photos.</p>
-          <p>Scan a broken part to copy it, or scan an object to make something that fits around it — a sheath, a holder, a mount. Counterpart cleans up the scan, fills what the scanner missed, and uses your measurements or a ruler photo where the fit has to be exact.</p>
+          <p>Walk around the object with an iPhone Pro or iPad Pro using LiDAR, or walk around with Android while Counterpart captures photos for your computer to reconstruct.</p>
+          <p>Copy a broken part or build a holder, sheath, or mount around an existing object. Counterpart cleans up the scan on its built-in engine, fills missed areas, and uses a ruler photo or caliper dimension when exact clearances matter.</p>
         </li>
         <li class="glass">
           <span class="num" aria-hidden="true">2</span>
           <h3>Describe a fit</h3>
-          <p>“A hanger for my AirPods Max that clips to my desk.” Add photos or a scan, or nothing when the product's sizes are published.</p>
-          <p>Counterpart designs the part, and asks for a close-up when it can't see something.</p>
+          <p>Write what you need in everyday language, like “a hanger for my AirPods Max that clips to my 25 mm desk”. Add a photo or scan if you have one, or let Counterpart look up published dimensions for known products.</p>
+          <p>Counterpart designs the part for your chosen printer and asks a quick question only when a real decision or hidden detail needs your input.</p>
         </li>
         <li class="glass">
           <span class="num" aria-hidden="true">3</span>
           <h3>Paste a link</h3>
-          <p>A model on MakerWorld, Printables or Thingiverse, with any choices in plain words: “the 150 mm one, in black and yellow”.</p>
-          <p>Counterpart prints the designer's own file, credits them, and changes only what you ask.</p>
+          <p>Drop a link from MakerWorld, Printables, or Thingiverse, along with plain-English preferences like “the 150 mm one, in black and yellow”.</p>
+          <p>Counterpart prints the designer’s original file, keeps their credit on the project, and changes only what you ask.</p>
         </li>
       </ul>
     </div>
@@ -114,24 +147,24 @@
     <div class="wrap">
       <div class="section-head">
         <span class="eyebrow">How it works</span>
-        <h2 id="how-title">From the request to the print.</h2>
+        <h2 id="how-title">Simple to start. Deep when you want it.</h2>
       </div>
       <ol class="steps">
-        <li class="glass"><b>Start it from your phone</b><span>Your words, photos, scan or link start the project, at home or away.</span></li>
-        <li class="glass"><b>Your computer engineers it for your printer</b><span>Designs around your nozzle, bed size and loaded spools — orientation for strength, no trapped supports — then checks a test slice. Put your phone down; it tells you when it's ready.</span></li>
-        <li class="glass"><b>It asks when it can't see</b><span>If a part isn't clear, it asks for a close-up, or makes its best guess.</span></li>
-        <li class="glass"><b>Check it, change it</b><span>See it in 3D, in millimetres. Ask for changes in plain words: “make the clamp a bit tighter”.</span></li>
-        <li class="glass"><b>Print it</b><span>Choose the printer, the colours, quality and strength, then check what will print.</span></li>
-        <li class="glass"><b>Follow the print</b><span>Progress, time left and the printer's camera, with Pause and Stop. Then: did it fit?</span></li>
+        <li class="glass"><b>Start from your phone or desk</b><span>Send words, photos, a scan, or a link from wherever the object is.</span></li>
+        <li class="glass"><b>Your computer engineers it for your machine</b><span>Reads your printer’s bed, nozzles, loaded spools, and Filament Library, then plans orientation, walls, and fit before testing a real slice. Put your phone down while it works.</span></li>
+        <li class="glass"><b>One clear question when a choice matters</b><span>Routine designs carry straight on. When a hidden angle needs a close-up, or a real tradeoff needs your call, Counterpart asks one short question with clear options and a write-in box.</span></li>
+        <li class="glass"><b>Inspect it and tweak in plain words</b><span>Spin the model in 3D, check sizes in millimetres, and ask for changes like “make the clamp 1 mm tighter” or “round the top edge”.</span></li>
+        <li class="glass"><b>Preview and print</b><span>Pick your printer, loaded spools, quality, and strength, confirm the exact sliced preview — including automatic assembly steps and verified layer pauses when a supported new design uses them — or add optional manual stops under Advanced.</span></li>
+        <li class="glass"><b>Watch the bed and refine</b><span>Follow live progress, remaining time, and your printer’s camera with live Pause, Resume, and Stop. When it finishes, tap It works or tell Counterpart what to adjust.</span></li>
       </ol>
       <div class="shots-row projects">
-        <figure><a class="shot wide" href="screens/mac-projects.webp"><img src="screens/mac-projects.webp" width="260" height="556" loading="lazy" alt="The project list in Counterpart on a Mac: a Leatherman Wave+ replica, a stacking letter toy, an AirPods Max desk hanger, a crochet potato and a stove gap filler ready to print; a caliper card logo, a guitar pick, a vernier caliper and a mic mount done and marked It works; a triangle guitar pick printed Nov 3"></a><figcaption><b>Your projects</b>, from ready to print to “it works”.</figcaption></figure>
-        <figure><a class="shot wide" href="screens/mac-plates.webp"><img src="screens/mac-plates.webp" width="682" height="262" loading="lazy" alt="The 3D scan platform project’s plates in Counterpart: Screws, Photography Platform, Main Framework and Background Board, with 0 of 6 printed and a Print button on each"></a><figcaption><b>Every plate of a big kit</b> stays in one project, each with its own Print.</figcaption></figure>
+        <figure><a class="shot wide" href="screens/mac-projects.webp"><img src="screens/mac-projects.webp" width="260" height="556" loading="lazy" alt="The project list in Counterpart on a Mac showing a Leatherman Wave+ replica, a stacking letter toy, an AirPods Max desk hanger, a crochet potato and a stove gap filler ready to print, alongside finished projects marked It works"></a><figcaption><b>Your projects</b>, organized from ready to print to “It works”.</figcaption></figure>
+        <figure><a class="shot wide" href="screens/mac-plates.webp"><img src="screens/mac-plates.webp" width="682" height="262" loading="lazy" alt="The 3D scan platform project’s plates in Counterpart showing Screws, Photography Platform, Main Framework and Background Board, with 0 of 6 printed and a Print button on each"></a><figcaption><b>Multi-plate kits</b> stay together in one project, each with its own Print button.</figcaption></figure>
       </div>
       <div class="follow">
-        <figure><a class="shot wide" href="screens/bed-screws-early.webp"><img src="screens/bed-screws-early-640.webp" width="640" height="360" loading="lazy" alt="The P1S camera at layer 25 of 201: the first few millimetres of gears, knobs and rods on the plate"></a><figcaption><b>Layer 25 of 201</b></figcaption></figure>
-        <figure><a class="shot wide" href="screens/bed-screws-mid.webp"><img src="screens/bed-screws-mid-640.webp" width="640" height="360" loading="lazy" alt="The P1S camera at layer 45 of 201: the knurled knob and the hex nut growing taller"></a><figcaption><b>Layer 45 of 201</b></figcaption></figure>
-        <figure><a class="shot wide" href="screens/bed-screws-done.webp"><img src="screens/bed-screws-done-640.webp" width="640" height="360" loading="lazy" alt="The P1S camera at layer 137 of 201: threaded screws, nuts, knobs and the hex housing nearly finished"></a><figcaption><b>Layer 137 of 201</b> — the camera Counterpart shows you while it prints.</figcaption></figure>
+        <figure><a class="shot wide" href="screens/bed-screws-early.webp"><img src="screens/bed-screws-early-640.webp" width="640" height="360" loading="lazy" alt="The P1S camera at layer 25 of 201 showing the first few millimetres of gears, knobs and rods on the plate"></a><figcaption><b>Layer 25 of 201</b></figcaption></figure>
+        <figure><a class="shot wide" href="screens/bed-screws-mid.webp"><img src="screens/bed-screws-mid-640.webp" width="640" height="360" loading="lazy" alt="The P1S camera at layer 45 of 201 showing the knurled knob and the hex nut growing taller"></a><figcaption><b>Layer 45 of 201</b></figcaption></figure>
+        <figure><a class="shot wide" href="screens/bed-screws-done.webp"><img src="screens/bed-screws-done-640.webp" width="640" height="360" loading="lazy" alt="The P1S camera at layer 137 of 201 showing threaded screws, nuts, knobs and the hex housing nearly finished"></a><figcaption><b>Layer 137 of 201</b>, viewed right inside Counterpart while it prints.</figcaption></figure>
       </div>
     </div>
   </section>
@@ -140,14 +173,14 @@
     <div class="wrap">
       <div class="section-head">
         <span class="eyebrow">What will print</span>
-        <h2 id="wwp-title">See the exact print before it starts.</h2>
-        <p class="intro">Before anything prints, the Print sheet shows the print itself, prepared for your printer layer by layer (sliced): the top, as it sits on the bed, and the bed side, turned over toward you. Print sends exactly that.</p>
+        <h2 id="wwp-title">See the exact sliced print before it starts.</h2>
+        <p class="intro">Try colours, quality, strength, and copies right in the 3D preview. When you slice to print, Counterpart renders the actual sliced file from both the top and the bed side, along with the matched spools, print time, and grams.</p>
       </div>
-      <figure class="wwp-shot"><a class="shot wide" href="screens/mac-what-will-print.webp"><img src="screens/mac-what-will-print.webp" width="680" height="375" loading="lazy" alt="What will print in Counterpart’s Print sheet: the sliced Photography Platform plate from the top and from the bed side, its colour going to A4 Blue Gray PLA Basic, quality Standard, strength Standard, and 3 h 31 m, 157 g, 0.20 mm layers, 25% infill"></a><figcaption>Drawn from the sliced file the Print button sends, with the spool, the settings, the time and the grams.</figcaption></figure>
+      <figure class="wwp-shot"><a class="shot wide" href="screens/mac-what-will-print.webp"><img src="screens/mac-what-will-print.webp" width="680" height="375" loading="lazy" alt="What will print in Counterpart’s Print sheet showing the sliced Photography Platform plate from the top and from the bed side, matched to A4 Blue Gray PLA Basic with Standard quality and strength, 3 h 31 m, 157 g, 0.20 mm layers, and 25% infill"></a><figcaption>Generated from the exact sliced file that Print sends, showing your spool, settings, time, and filament weight.</figcaption></figure>
       <ul class="facts">
-        <li class="glass"><b>No surprises</b><span>The pictures come from the sliced file, so what you see is what the printer gets.</span></li>
-        <li class="glass"><b>Your spools</b><span>Each colour goes to a spool that's loaded, and it tells you when the match is only close.</span></li>
-        <li class="glass"><b>Your settings</b><span>Quality, strength, copies, and pauses before a layer for magnets or nuts.</span></li>
+        <li class="glass"><b>Matches the real slice</b><span>Every preview picture comes straight from the sliced file queued for your printer. When a supported new design carries verified insert metadata, the slice estimate also includes automatic assembly steps and verified layer pauses — without altering arbitrary imported files.</span></li>
+        <li class="glass"><b>Matched to loaded spools</b><span>Each part or colour group maps to a loaded spool, and Counterpart flags when a colour match is only close or when a dock is unavailable.</span></li>
+        <li class="glass"><b>Print Together and Advanced stops</b><span>Use Print Together to combine 2 to 64 finished projects on one bed for supported Bambu Lab printers. Optional manual layer stops for custom hardware or filament changes live under Advanced, separate from live Pause and Resume.</span></li>
       </ul>
     </div>
   </section>
@@ -155,20 +188,20 @@
   <section id="designed" aria-labelledby="designed-title">
     <div class="wrap">
       <div class="section-head">
-        <span class="eyebrow">Designed for your printer</span>
-        <h2 id="designed-title">Engineered for your printer, not a generic mesh.</h2>
-        <p class="intro">Most design tools hand you a shape and hope it prints. Counterpart reads your printer’s exact hardware first — along with both your loaded spools and your <strong>Filament Library</strong> of specialty and engineering filaments on hand — then engineers the mechanics, materials, tolerances and toolpaths around what your machine can actually build, and checks the real slice before you commit.</p>
+        <span class="eyebrow">Built-in engineering</span>
+        <h2 id="designed-title">Real mechanics and material awareness, right out of the box.</h2>
+        <p class="intro">Beginners can ask for a part in one sentence and let Counterpart handle the math. Enthusiasts, mechanical engineers, and multi-printer shops get hardware-aware design passes, exact grade evidence, surface finish planning, and optional local bench measurements.</p>
       </div>
 
       <div class="eng-hardware">
-        <figure class="wwp-shot spools"><a class="shot wide" href="screens/mac-printer-spools.webp"><img src="screens/mac-printer-spools.webp" width="440" height="130" loading="lazy" alt="Counterpart’s Print sheet showing the plate being printed and the Bambu Lab P1S, connected through bambu-printer-mcp, with the four spools loaded in its AMS"></a><figcaption>Read straight from the machine: model, nozzles, build plate, loaded spools, and the spares waiting in your Filament Library.</figcaption></figure>
+        <figure class="wwp-shot spools"><a class="shot wide" href="screens/mac-printer-spools.webp"><img src="screens/mac-printer-spools.webp" width="440" height="130" loading="lazy" alt="Counterpart’s Print sheet showing the plate being printed and the Bambu Lab P1S connected through bambu-printer-mcp with four spools loaded in its AMS"></a><figcaption>Read live from your machine, combining model, nozzles, build plate, loaded spools, and your spare Filament Library.</figcaption></figure>
         <div class="eng-printers glass">
-          <h3>Tailored to your exact hardware</h3>
+          <h3>Adapted to your machine</h3>
           <dl>
-            <div><dt>A1 mini</dt><dd>Compact 180 mm open bed: tight footprints, split joints for larger parts, and draft-safe polymers.</dd></div>
-            <div><dt>P1S &amp; X1C</dt><dd>Enclosed CoreXY: chamber-capable engineering filaments, multi-spool AMS layouts, and controlled overhangs.</dd></div>
-            <div><dt>H2D &amp; 9-dock H3C</dt><dd>Dual-nozzle and toolchanger builds: in-rack AMS-3H soft-TPU bypass, dedicated 2.85 mm TPU285 dock, and PLA Palette CMYKW optical colour mixing.</dd></div>
-            <div><dt>Prusa, Klipper &amp; OctoPrint</dt><dd>Prusa Nextruder, Klipper and OctoPrint setups sized to their real bed volume, nozzle, and filament profiles.</dd></div>
+            <div><dt>A1 mini and A1</dt><dd>Compact open-frame envelopes, draft-aware polymers, split joints for larger parts, and single-nozzle multi-colour boundaries.</dd></div>
+            <div><dt>P1S and X1C</dt><dd>Enclosed CoreXY beds supporting engineering filaments, multi-spool AMS layouts, and verified overhang overlap.</dd></div>
+            <div><dt>H2D and 9-dock H3C</dt><dd>Independent melt paths, 0.2 to 0.8 mm Standard and High Flow docks within current slicer rules, dedicated soft-TPU paths, and optical colour mixing.</dd></div>
+            <div><dt>Prusa, Klipper, OctoPrint</dt><dd>Prusa XL and Nextruder toolheads, MMU feeds, Klipper, OctoPrint, Duet, Repetier, and Creality setups sized to reported tooling.</dd></div>
           </dl>
         </div>
       </div>
@@ -176,21 +209,25 @@
       <article class="eng-readout glass" aria-labelledby="readout-title">
         <header class="readout-head">
           <div>
-            <span class="readout-kicker">Engineering readout · Example functional clip</span>
-            <h3 id="readout-title">Snap-fit rail mount — PETG flexure with Shore 90A TPU grip pad</h3>
+            <span class="readout-kicker">Example functional part · Snap-fit rail mount</span>
+            <h3 id="readout-title">PETG flexure with a Shore 90A TPU grip pad</h3>
           </div>
-          <span class="pill live">Verified on slice</span>
+          <span class="pill">Design illustration</span>
         </header>
         <ul class="readout-tags" aria-label="Manufacturing targets">
-          <li>Target: Enclosed CoreXY / H3C</li>
-          <li>Filament Library: PETG + Shore 90A TPU</li>
+          <li>Pad printed separately on one nozzle, or together on H3C</li>
+          <li>Filament Library PETG and Shore 90A TPU</li>
           <li>0.4 mm nozzle · 0.20 mm layers</li>
-          <li>0 internal supports</li>
+          <li>Zero internal supports</li>
         </ul>
+        <figure class="readout-diagram">
+          <a class="shot wide" href="made/snap-rail-section.webp"><img src="made/snap-rail-section.webp" width="960" height="440" loading="lazy" alt="Design illustration showing the X–Y print-plane cross-section of a PETG snap-fit rail mount with continuous in-plane wall loops, a 2.9% solid travel stop, positive catch lip, and a Shore 90A TPU grip pad anchored in a trapped mechanical dovetail"></a>
+          <figcaption>Design illustration of the X–Y print-plane cross-section showing continuous wall loops, hard stop, and trapped TPU dovetail.</figcaption>
+        </figure>
         <dl class="readout-metrics">
           <div>
-            <dt>Calculated latch forces</dt>
-            <dd><strong>~14 N</strong><span>snap-in · ~11 N thumb unclip · positive catch lip</span></dd>
+            <dt>Latch and release forces</dt>
+            <dd><strong>~14 N</strong><span>snap-in · ~11 N thumb release · positive catch lip</span></dd>
           </div>
           <div>
             <dt>Working flexural strain</dt>
@@ -201,24 +238,38 @@
             <dd><strong>0.00 mm³</strong><span>interference · ±0.10 mm rail · 0.25 mm pocket</span></dd>
           </div>
           <div>
-            <dt>Thermal duty (indoor)</dt>
-            <dd><strong>PETG OK</strong><span>unloaded rest · flags PLA &gt; 55 °C (T<sub>g</sub> / HDT)</span></dd>
+            <dt>Thermal duty check</dt>
+            <dd><strong>PETG indoor</strong><span>flags PLA above ~55 °C and hot car dashboards</span></dd>
           </div>
         </dl>
         <ul class="readout-points">
-          <li><b>Calculated snap-in, retention &amp; release forces:</b> Sized for ~14 N snap-in deflection over the ramp and ~11 N one-handed thumb release at the textured tab, while a positive mechanical retention shoulder carries vertical pullout load with a high-friction Shore 90A TPU pad preventing rattle (rather than relying on sustained clamp friction alone).</li>
-          <li><b>Per-interface tolerances &amp; verified volumetric clearance:</b> <code>±0.10 mm</code> slip-fit clearance on the locating rail, <code>0.25 mm</code> per-side clearance on the drop-in pocket, and <code>0.00 mm³</code> volumetric interference verified against the scan envelope before slicing.</li>
-          <li><b>Compliant flexure &amp; fiber routing:</b> <code>1.8%</code> calculated peak working flexural strain in continuous in-plane wall loops — well inside PETG’s ~3.4% daily-cycle planning band — with a solid <code>2.9%</code> hard stop and <code>0%</code> rest strain once latched to minimize long-term creep.</li>
-          <li><b>Thermal duty &amp; multi-material interlocks:</b> Selected from your Filament Library’s PETG and Shore 90A TPU for shaded / room-temperature indoor duty using trapped mechanical dovetail interlocks (since dissimilar polymers don’t thermally fuse — while multi-shore TPU pairings fuse across <code>≥ 1.8 mm</code> stepped laps). Flags PLA softening above ~55 °C and warns when a sun-baked 70 °C car dashboard requires a higher-temperature polymer.</li>
-          <li><b>Printer-tailored manufacturing plan:</b> Oriented flat in the X–Y plane so bending follows continuous extrusion paths instead of Z-axis layer lines, with zero internal supports and overhang layer-step overlap plus bridge anchorage verified on the real <code>0.20 mm</code> slice.</li>
+          <li><b>Calculated latch forces and positive retention.</b> Sized for a smooth ~14 N snap-in and ~11 N one-handed thumb release, with a solid catch shoulder carrying vertical pullout load and a Shore 90A TPU pad stopping rattle.</li>
+          <li><b>Clearances matched to each job.</b> Sets <code>±0.10 mm</code> slip-fit clearance on the locating rail and <code>0.25 mm</code> per-side clearance on the drop-in pocket, verified at <code>0.00 mm³</code> volumetric interference against the reference envelope.</li>
+          <li><b>In-plane wall loops and hard stops.</b> Orienting flat in the X–Y plane keeps bending along continuous extrusion paths with <code>1.8%</code> working strain, a solid <code>2.9%</code> travel stop, and zero sustained strain once latched.</li>
+          <li><b>Material evidence and multi-material joints.</b> Draws PETG and Shore 90A TPU from your Filament Library using trapped mechanical dovetails for dissimilar polymers, while reserving stepped thermal lap fusion for compatible polyurethanes.</li>
         </ul>
       </article>
 
       <ul class="facts eng-pillars">
-        <li class="glass"><b>Compliant-mechanism &amp; beam mechanics</b><span>Cantilever flexural strain bands (working strain vs. hard-stop limits), continuous in-plane wall-loop fiber routing over weak Z-axis interlaminar bonds, creep and stress-relaxation margins, and glass-transition (T<sub>g</sub>) / heat-deflection (HDT) ceilings for sun-baked car dashboards vs. room-temperature clips.</span></li>
-        <li class="glass"><b>Polymer &amp; elastomer material science</b><span>Shore hardness grades from structural Shore 68D TPU down through 95A, 90A, 85A and 75A soft elastomers — accounting for tensile modulus, elongation at break and Charpy impact toughness — with multi-shore polyurethane thermal fusion where polymers bond and mechanical dovetail or T-slot interlocks where dissimilar materials meet.</span></li>
-        <li class="glass"><b>Function-driven tolerances &amp; verified slices</b><span>Per-interface clearances chosen by job (drop-in, slip fit, friction grip, snap-over, crush ribs), volumetric interference and minimum-gap checks against scans and published envelopes, static-friction grip and Newton force targets, layer-step overhang trigonometry and bridge anchorage — then checked in the real slice <a href="#what-will-print">What will print</a> shows you.</span></li>
+        <li class="glass"><b>Compliant mechanics and thermal duty</b><span>Plans cantilever strain bands, hard stops, continuous wall-loop fiber paths, and heat ceilings so parts hold up in real indoor and outdoor conditions.</span></li>
+        <li class="glass"><b>Exact grade evidence and finishes</b><span>Keeps verified datasheets distinct from generic slicer recipes, states uncertainty honestly, and lets you target matte, gloss, clear, or ironed finishes.</span></li>
+        <li class="glass"><b>Optional Material Lab and tooling records</b><span>Off by default for zero friction. Current development source lets you record installed or spare nozzles and toolheads under Filament Library › Material Lab › Nozzles and toolheads (even with Engineering measurements off) or enable local bench specimens bound to your exact printer. <a href="engineering.html#material-lab">Learn how it works</a>.</span></li>
       </ul>
+
+      <div class="callout" style="margin-top: 1.75rem;">
+        <p><strong>Joining printed parts and moving joints</strong> <span class="dev-note">Development source</span></p>
+        <p>When a part splits into removable or self-aligning pieces — like a quick-swap mount or snap-on cover — Counterpart decides how the seam works before drawing geometry. Printed shoulders, rails, or keys line the pieces up and carry sideways load while magnets only pull the seam shut, or a printed latch or mechanical retainer locks it with no magnets at all. It weighs serviceable post-install hardware (pressing in, capping, or bonding magnets after printing with no pause) against magnets captured mid-print, and on new designs with verified insert metadata, slicer capability and toolpath checks stay authoritative for automatic assembly steps and layer stops (arbitrary imported files are left untouched).</p>
+        <p>On printers with independently fed tools, the engine can also consider pairing rigid and soft materials — or multiple stocked hardnesses — for moving joints, hinges, or cushions captured with printed keys and travel stops, with zero assumed chemical bond and full verification on the actual slice and real assembly.</p>
+        <p><a href="engineering.html#joints">Read the joining, magnets, and rigid-flex guide</a></p>
+      </div>
+
+      <div class="callout" style="margin-top: 1.75rem;">
+        <p><strong>Ask an engineering question, in Counterpart or from any MCP client</strong> <span class="dev-note">Development source</span></p>
+        <p><strong>In Counterpart.</strong> Open <span class="path">Filament Library › Material Lab › Engineering question</span> on Mac, iPhone, iPad, Android, or Linux, type into <strong>Describe the part, load or finish</strong>, and choose <strong>Ask about this setup</strong>. It works even with Engineering measurements off, checks your selected printer, spools, and recorded nozzles with no project or test print required, and shows recorded <strong>Engine results</strong> beside separate assumptions.</p>
+        <p><strong>Standalone with any MCP client.</strong> Engineers can also query <code>cad_materials</code> directly on <code>bambu-printer-mcp</code> or <code>mcp-3D-printer-server</code> from any stdio MCP client with no Counterpart app, printer, slicer, design pass, or bench test required.</p>
+        <p><strong>Worked check (<code>cad_materials</code> with <code>beam</code> and <code>section</code>).</strong> On a 64 mm × 12 mm × 4 mm <code>Bambu ASA</code> cantilever hook arm under a 2 N tip load, replacing the middle 50% (2 mm) with a centered <code>Bambu PET-CF</code> core supplies only 12.5% of the bending moment of inertia and cuts bending deflection by 18.1%, from 1.422 mm (sheet spread 1.332 to 1.526 mm) to 1.164 mm (1.096 to 1.243 mm), while nominal skin stress drops from 4.00 MPa to 3.28 MPa. Assumes a straight, dense, clamped beam at catalog sheet conditioning (80 °C annealed and dried for 12 h), short-term linear response, and a bonded core, excluding curved-root stress concentration and creep.</p>
+        <p><a href="engineering.html#standalone-qa">Read the full worked comparison and setup</a> · <a href="https://github.com/DMontgomery40/bambu-printer-mcp">bambu-printer-mcp</a> · <a href="https://github.com/DMontgomery40/mcp-3D-printer-server">mcp-3D-printer-server</a></p>
+      </div>
     </div>
   </section>
 
@@ -226,21 +277,22 @@
     <div class="wrap">
       <div class="section-head">
         <span class="eyebrow">Made with Counterpart</span>
-        <h2 id="made-title">Parts you can't buy.</h2>
-        <p class="intro">Each one started as a sentence, a photo or a link.</p>
+        <h2 id="made-title">Parts you cannot buy off a shelf.</h2>
+        <p class="intro">Each one began as a short sentence, a photo, or a broken piece.</p>
       </div>
       <ul class="made">
-        <li class="glass"><img src="made/mic-mount.jpg" width="960" height="720" loading="lazy" alt="The design Counterpart made: a cap for a monitor arm’s 36 mm round post, with a cradle for a RØDE VideoMic GO II"><div><h3>Monitor-arm mic mount</h3><p>“Attach my RØDE VideoMic GO II to the round post on my monitor arm.” Sized to the 36 mm post and the 21.6 mm mic body from a ruler photo, ports left clear. Three design passes to get the fit.</p></div></li>
-        <li class="glass"><img src="made/vivi-pick.jpg" width="800" height="800" loading="lazy" alt="The design Counterpart made: a black guitar pick with Vivi in yellow"><div><h3>A pick with her name on it</h3><p>“A guitar pick, medium flex. Have it say Vivi, black pick, yellow writing.”</p></div></li>
+        <li class="glass"><img src="made/mic-mount.jpg" width="960" height="720" loading="lazy" alt="The design Counterpart made, showing a cap for a monitor arm’s 36 mm round post with a cradle for a RØDE VideoMic GO II"><div><h3>Monitor-arm mic mount</h3><p>“Attach my RØDE VideoMic GO II to the round post on my monitor arm.” Sized to the 36 mm post and the 21.6 mm mic body from a ruler photo, with every port left clear across three quick passes.</p></div></li>
+        <li class="glass"><picture><source srcset="made/tuning-peg-guard-anim.webp" media="(prefers-reduced-motion: no-preference)" type="image/webp"><img src="made/tuning-peg-guard.webp" width="960" height="720" loading="lazy" alt="Design illustration of a removable two-piece guitar tuning peg guard covering a 3-per-side headstock, tuning keys, and clipped wire ends, where mechanically keyed Shore 90A TPU pads are the only surfaces touching the wood"></picture><div><h3>Two-piece tuning peg guard <span class="kind-tag">Design illustration</span></h3><p>A removable two-piece rigid PETG guard sized for a 3-per-side headstock, covering the tuning keys and clipped wire ends while mechanically keyed Shore 90A TPU pads form the only contact with the wood.</p></div></li>
+        <li class="glass"><img src="made/vivi-pick.jpg" width="800" height="800" loading="lazy" alt="The design Counterpart made, showing a black guitar pick with Vivi in yellow"><div><h3>A pick with her name on it</h3><p>“A guitar pick, medium flex. Have it say Vivi, black pick, yellow writing.”</p></div></li>
       </ul>
-      <h3 class="cant-buy">More things you can't buy</h3>
+      <h3 class="cant-buy">Everyday fixes and custom fits</h3>
       <ul class="facts">
-        <li class="glass pic"><img src="made/glovebox-latch.jpg" width="1200" height="586" loading="lazy" alt="A cracked glovebox latch next to a printed black replacement, the old spring reused"><div><b>“This glovebox latch cracked. The dealer only sells the whole glovebox.”</b><span>Scan the broken one; print the replacement with the weak corner beefed up, and move the spring across.</span></div></li>
-        <li class="glass"><b>“A cradle for my AirPods Max that holds the ear cups, not the mesh, on my 25 mm desk edge.”</b><span>Shop hooks hang them by the knit headband and stretch it.</span></li>
-        <li class="glass"><b>“A strip for the 8 mm gap on this side of my stove — the other side is 4 mm.”</b><span>Shop strips assume an even gap and a flat edge.</span></li>
-        <li class="glass"><b>“A battery door for this 15-year-old remote.”</b><span>The alternative is tape, forever.</span></li>
-        <li class="glass"><b>“A wall plate that steps around the tile lip next to the socket.”</b><span>Standard plates sit crooked and crack.</span></li>
-        <li class="glass"><b>“An adapter from my sander's dust port to my shop-vac hose.”</b><span>Every brand uses a different taper on purpose.</span></li>
+        <li class="glass pic"><img src="made/latch-scan-repair.webp" width="1200" height="586" loading="lazy" alt="Design illustration comparing a scanned broken glovebox latch mesh with a cracked thin corner against a reinforced solid CAD replacement that keeps the mounting holes and original metal spring pocket"><div><b>“This glovebox latch cracked. The dealer only sells the whole glovebox.” <span class="kind-tag">Design illustration</span></b><span>Scan the broken piece, reinforce the thin corner, print the replacement, and move the original spring across.</span></div></li>
+        <li class="glass"><b>“A cradle for my AirPods Max that holds the ear cups on my 25 mm desk edge.”</b><span>Supports the cups cleanly and leaves the knit headband relaxed.</span></li>
+        <li class="glass"><b>“A strip for the 8 mm gap on this side of my stove, tapering to 4 mm on the other.”</b><span>Built to the exact uneven gap you actually have.</span></li>
+        <li class="glass"><b>“A battery door for this 15-year-old remote.”</b><span>Snap-fit tabs sized to the housing so you can retire the tape.</span></li>
+        <li class="glass"><b>“A wall plate that steps around the tile lip next to the socket.”</b><span>Sits flush against both the tile and the painted drywall.</span></li>
+        <li class="glass"><b>“An adapter from my sander’s dust port to my shop-vac hose.”</b><span>Tapered to both diameters for a snug friction fit.</span></li>
       </ul>
     </div>
   </section>
@@ -249,21 +301,21 @@
     <div class="wrap">
       <div class="section-head">
         <span class="eyebrow">Compare</span>
-        <h2 id="compare-title">Every other tool does one step. Counterpart does the whole job.</h2>
-        <p class="intro">Each of these is the best at its own step. Counterpart does every step, in one flow, on your printer.</p>
+        <h2 id="compare-title">One continuous flow from scan to printed part.</h2>
+        <p class="intro">Dedicated tools excel at individual steps. Counterpart connects scanning, printer-aware design, sliced verification, and live printing into one self-hosted workflow.</p>
       </div>
       <div class="cmp-wrap glass">
         <table class="cmp">
-          <thead><tr><th scope="col"><span class="visually-hidden">What it does</span></th><th scope="col" class="us">Counterpart</th><th scope="col">Scanning apps<small>Polycam · KIRI</small></th><th scope="col">AI generators<small>Meshy · Tripo</small></th><th scope="col">CAD<small>Tinkercad · Fusion · Shapr3D</small></th><th scope="col">Slicers &amp; printer apps<small>Bambu Studio · PrusaSlicer · OctoPrint</small></th></tr></thead>
+          <thead><tr><th scope="col"><span class="visually-hidden">What it does</span></th><th scope="col" class="us">Counterpart</th><th scope="col">Scanning apps<small>Polycam · KIRI</small></th><th scope="col">AI generators<small>Meshy · Tripo</small></th><th scope="col">CAD<small>Tinkercad · Fusion · Shapr3D</small></th><th scope="col">Slicers and printer apps<small>Bambu Studio · PrusaSlicer · OctoPrint</small></th></tr></thead>
           <tbody>
             <tr class="grp"><th scope="rowgroup">Every step</th><td class="us"></td><td></td><td></td><td></td><td></td></tr>
             <tr><th scope="row">Scan with your phone</th><td class="us"><span class="mk y"><span class="visually-hidden">Yes</span></span><small>cleaned to print</small></td><td><span class="mk y"><span class="visually-hidden">Yes</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td></tr>
             <tr><th scope="row">Design from a description</th><td class="us"><span class="mk y"><span class="visually-hidden">Yes</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk y"><span class="visually-hidden">Yes</span></span></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>Fusion only</small></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td></tr>
-            <tr><th scope="row">Designed for your printer</th><td class="us"><span class="mk y"><span class="visually-hidden">Yes</span></span><small>hardware, spools, nozzle</small></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>colours, splits</small></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>Fusion only</small></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>print profiles</small></td></tr>
-            <tr><th scope="row">Physics &amp; material engineering</th><td class="us"><span class="mk y"><span class="visually-hidden">Yes</span></span><small>strain, Newtons, tolerances, heat</small></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>manual setup</small></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td></tr>
-            <tr><th scope="row">Filament Library &amp; multi-printer targeting</th><td class="us"><span class="mk y"><span class="visually-hidden">Yes</span></span><small>loaded + spares on hand</small></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>profiles per printer</small></td></tr>
-            <tr><th scope="row">Shows exactly what will print</th><td class="us"><span class="mk y"><span class="visually-hidden">Yes</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>Fusion only</small></td><td><span class="mk y"><span class="visually-hidden">Yes</span></span></td></tr>
-            <tr><th scope="row">Prints it and watches it</th><td class="us"><span class="mk y"><span class="visually-hidden">Yes</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk y"><span class="visually-hidden">Yes</span></span></td></tr>
+            <tr><th scope="row">Tailored to your printer</th><td class="us"><span class="mk y"><span class="visually-hidden">Yes</span></span><small>hardware, spools, nozzles</small></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>colours, splits</small></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>Fusion only</small></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>print profiles</small></td></tr>
+            <tr><th scope="row">Mechanics and material checks</th><td class="us"><span class="mk y"><span class="visually-hidden">Yes</span></span><small>strain, loads, fit, heat</small></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>manual setup</small></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td></tr>
+            <tr><th scope="row">Filament Library and multi-printer targeting</th><td class="us"><span class="mk y"><span class="visually-hidden">Yes</span></span><small>loaded and spare rolls</small></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>profiles per printer</small></td></tr>
+            <tr><th scope="row">Shows exact sliced preview</th><td class="us"><span class="mk y"><span class="visually-hidden">Yes</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>Fusion only</small></td><td><span class="mk y"><span class="visually-hidden">Yes</span></span></td></tr>
+            <tr><th scope="row">Prints and watches live</th><td class="us"><span class="mk y"><span class="visually-hidden">Yes</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk y"><span class="visually-hidden">Yes</span></span></td></tr>
           </tbody>
           <tbody>
             <tr class="grp"><th scope="rowgroup">Yours</th><td class="us"></td><td></td><td></td><td></td><td></td></tr>
@@ -273,7 +325,7 @@
         </table>
       </div>
       <p class="cmp-key" aria-hidden="true"><span><span class="mk y"></span>Yes</span><span><span class="mk p"></span>Partly</span><span><span class="mk n"></span>No</span></p>
-      <p class="cmp-note">Where another tool is better at its own step, use it: Polycam and KIRI for scan quality, Meshy and Tripo for textures, CAD for precise control, MakerWorld and Printables for their libraries of free models. Counterpart slices with Bambu Studio or OrcaSlicer, and prints published models too. Checked against each product’s own pages, November 2026. Counterpart is in beta.</p>
+      <p class="cmp-note">Use specialized tools whenever they fit a job best, including Polycam or KIRI for dedicated scanning, Meshy or Tripo for sculpted textures, desktop CAD for manual parametric drafting, and MakerWorld or Printables for community models. Counterpart slices with Bambu Studio or OrcaSlicer and prints published models too. Checked against each product’s pages in November 2026. Counterpart is in beta.</p>
     </div>
   </section>
 
@@ -281,8 +333,8 @@
     <div class="wrap">
       <div class="section-head">
         <span class="eyebrow">What you need</span>
-        <h2 id="platforms-title">Your computer makes it. Your phone goes where the object is.</h2>
-        <p class="intro">Counterpart runs on a Mac or Linux PC: it keeps your projects, designs your parts, cleans up your scans and runs your printer. Your phone or tablet connects to that computer to scan, send, check and print. The <a href="help.html#setup">setup guide</a> walks through it.</p>
+        <h2 id="platforms-title">Your computer builds it. Your phone goes where the object is.</h2>
+        <p class="intro">Counterpart runs on a Mac or Linux PC to store your projects, engineer your parts, clean up scans, and talk to your printer. Your phone or tablet connects to that computer so you can scan, send ideas, review models, and print from anywhere in the room. Follow the <a href="help.html#setup">setup guide</a> to get started.</p>
       </div>
       <div class="switch" role="tablist" aria-label="Platform">
         <button role="tab" id="d-phone" aria-controls="dp-phone" aria-selected="true">iPhone</button>
@@ -295,9 +347,9 @@
       <div class="platform-panel" role="tabpanel" id="dp-phone" aria-labelledby="d-phone">
         <div class="platform-facts glass">
           <h3>iPhone</h3>
-          <p>Scan with LiDAR, send photos, descriptions and links, answer questions, print and follow the print, with notifications, a Live Activity and widgets.</p>
+          <p>Scan with LiDAR, send photos, descriptions, and links, answer design questions, print, and follow progress with notifications, a Live Activity, and widgets.</p>
           <dl>
-            <dt>Needs</dt><dd>iOS 27. Scanning needs an iPhone Pro with LiDAR.</dd>
+            <dt>Needs</dt><dd>iOS 27. LiDAR scanning needs an iPhone Pro.</dd>
             <dt>Connects to</dt><dd>A Mac.</dd>
           </dl>
         </div>
@@ -306,7 +358,7 @@
       <div class="platform-panel" role="tabpanel" id="dp-ipad" aria-labelledby="d-ipad" hidden>
         <div class="platform-facts glass">
           <h3>iPad</h3>
-          <p>Projects sit beside the one you're looking at, with a larger model. Drag photos in from Files or Safari. An iPad Pro with LiDAR can scan.</p>
+          <p>View your project list beside a larger 3D model, drag photos in from Files or Safari, and scan with LiDAR on an iPad Pro.</p>
           <dl>
             <dt>Needs</dt><dd>iPadOS 27.</dd>
             <dt>Connects to</dt><dd>A Mac.</dd>
@@ -317,10 +369,10 @@
       <div class="platform-panel" role="tabpanel" id="dp-mac" aria-labelledby="d-mac" hidden>
         <div class="platform-facts glass">
           <h3>Mac</h3>
-          <p>Lives in the menu bar, with a window for your projects and printers. Counterpart sets up its own design engine automatically. Autodesk Fusion is optional.</p>
+          <p>Lives in the menu bar with a full window for projects, Filament Library, and printers. Counterpart sets up its built-in design engine automatically, and Autodesk Fusion stays optional.</p>
           <dl>
             <dt>Needs</dt><dd>An Apple silicon Mac with macOS 27.</dd>
-            <dt>Phones</dt><dd>iPhone, iPad and Android connect to it. Away from home, your iPhone follows along through your own iCloud.</dd>
+            <dt>Phones</dt><dd>iPhone, iPad, and Android connect to it. Away from home, iPhone and iPad follow updates through your private iCloud.</dd>
           </dl>
         </div>
       </div>
@@ -328,7 +380,7 @@
       <div class="platform-panel" role="tabpanel" id="dp-android" aria-labelledby="d-android" hidden>
         <div class="platform-facts glass">
           <h3>Android</h3>
-          <p>Sends descriptions, photos, links and walk-around scans, follows the work and the print, with Pause, Stop and notifications.</p>
+          <p>Send descriptions, photos, links, and walk-around photo scans, answer questions, and follow prints with Pause, Stop, and notifications.</p>
           <dl>
             <dt>Needs</dt><dd>Android 8 or newer.</dd>
             <dt>Connects to</dt><dd>A Mac or a Linux computer.</dd>
@@ -339,14 +391,14 @@
       <div class="platform-panel" role="tabpanel" id="dp-linux" aria-labelledby="d-linux" hidden>
         <div class="platform-facts glass">
           <h3>Linux</h3>
-          <p>Keeps your projects, does the design and cleanup, and runs your printer, just like the Mac.</p>
+          <p>Stores your projects, runs the design and scan-cleanup engine, and controls your printers, just like the Mac.</p>
           <dl>
             <dt>Needs</dt><dd>Ubuntu 26.04 on an x86_64 PC.</dd>
-            <dt>Phones</dt><dd>Android connects to it, at home or over Tailscale.</dd>
+            <dt>Phones</dt><dd>Android connects at home or over Tailscale.</dd>
           </dl>
         </div>
       </div>
-      <p class="intro" id="pairing" style="margin-top: 2.5rem">Connecting is once: with the same Apple Account your iPhone or iPad finds your Mac by itself; otherwise scan the code your computer shows, or match a six-digit code on the same Wi-Fi. <a href="help.html#pair">How connecting works</a></p>
+      <p class="intro" id="pairing" style="margin-top: 2.5rem">You connect your phone once. With the same Apple Account, iPhone and iPad find your Mac automatically. Otherwise scan the QR code your computer shows, or match a six-digit code on the same Wi-Fi. <a href="help.html#pair">How connecting works</a>.</p>
     </div>
   </section>
 
@@ -354,8 +406,8 @@
     <div class="wrap">
       <div class="section-head">
         <span class="eyebrow">Printers</span>
-        <h2 id="printers-title">Works with the printer you have.</h2>
-        <p class="intro">Bambu Lab (from A1 mini through P1S, X1C, H2D and 9-dock H3C), Prusa Nextruder, Klipper, OctoPrint, Duet, Repetier or Creality. When you add a printer in <span class="path">Settings › Printers</span>, Counterpart installs the free printer software it needs: <a href="https://dmontgomery40.github.io/bambu-printer-mcp/">bambu-printer-mcp</a> for Bambu Lab, or <a href="https://dmontgomery40.github.io/mcp-3D-printer-server/">mcp-3D-printer-server</a> for the rest — supplying real hardware capabilities, loaded spools, and design guidance to every pass.</p>
+        <h2 id="printers-title">Works with the printer on your desk or in your shop.</h2>
+        <p class="intro">Bambu Lab (A1 mini through P1S, X1C, H2D, and 9-dock H3C), Prusa, Klipper, OctoPrint, Duet, Repetier, and Creality. When you add a printer in <span class="path">Settings › Printers</span>, Counterpart installs the free open-source printer software it needs, either <a href="https://dmontgomery40.github.io/bambu-printer-mcp/">bambu-printer-mcp</a> for Bambu Lab or <a href="https://dmontgomery40.github.io/mcp-3D-printer-server/">mcp-3D-printer-server</a> for the rest.</p>
       </div>
       <ul class="brands-line" aria-label="Printers">
         <li>Bambu Lab</li><li>Prusa</li><li>Klipper</li><li>OctoPrint</li><li>Duet</li><li>Repetier</li><li>Creality</li>
@@ -363,37 +415,36 @@
     </div>
   </section>
 
-
   <section id="privacy" aria-labelledby="privacy-title">
     <div class="wrap split">
       <div class="section-head">
         <span class="eyebrow">Yours</span>
         <h2 id="privacy-title">Runs at home. No subscription. Open source.</h2>
-        <p class="intro">Counterpart is self-hosted: it runs on your Mac or Linux PC, and nothing goes to a Counterpart cloud. There is no account and no subscription.</p>
-        <p><a class="button quiet" href="help.html#privacy">Privacy in full</a></p>
+        <p class="intro">Counterpart runs on your Mac or Linux PC with no Counterpart cloud, no account, and no subscription.</p>
+        <p><a class="button quiet" href="help.html#privacy">Privacy and AI retention in full</a></p>
       </div>
       <ul class="checks">
-        <li><b>Your scans, photos and projects stay on your computer.</b> Your phone reaches it at home, or over Tailscale. With a Mac, updates also sync through your own private iCloud.</li>
-        <li><b>Bring your own AI — or none.</b> Claude Code, Codex, an API key, or a local model, under your own account. Or turn it off: printing a published model doesn't need it.</li>
-        <li><b>Open printer software.</b> <a href="https://github.com/DMontgomery40/bambu-printer-mcp">bambu-printer-mcp</a> and <a href="https://github.com/DMontgomery40/mcp-3D-printer-server">mcp-3D-printer-server</a> are open source (GPL-2.0) on GitHub — read exactly what talks to your printer.</li>
-        <li><b>Open source.</b> Counterpart is GPL-3.0, on <a href="https://github.com/DMontgomery40/scan-to-make">GitHub</a>.</li>
+        <li><b>Your scans, photos, and projects are stored on your computer.</b> Photos and model views that a design or cleanup needs go to the AI provider you choose, unless you use a local model or turn AI off. Your phone connects directly at home or over Tailscale, and Mac users can sync summaries through private iCloud.</li>
+        <li><b>Bring your own AI, or keep it local or off.</b> Use Claude Code, Codex, an API key, or a local model under your own account, or turn AI off when printing published models. Organizations restricting printer serial retention can use Zero Data Retention (ZDR) or a fully local stack.</li>
+        <li><b>Open printer software.</b> Both <a href="https://github.com/DMontgomery40/bambu-printer-mcp">bambu-printer-mcp</a> and <a href="https://github.com/DMontgomery40/mcp-3D-printer-server">mcp-3D-printer-server</a> are GPL-2.0 on GitHub so you can inspect everything that talks to your printer.</li>
+        <li><b>Open source app.</b> Counterpart is licensed under GPL-3.0 on <a href="https://github.com/DMontgomery40/scan-to-make">GitHub</a>.</li>
       </ul>
     </div>
   </section>
-
 
   <section id="faq" aria-labelledby="faq-title">
     <div class="wrap">
       <div class="section-head">
         <h2 id="faq-title">Quick answers</h2>
-        <p class="intro">The full guide, with search, is on the <a href="help.html">Help page</a>.</p>
+        <p class="intro">Search the full guide on the <a href="help.html">Help page</a>, or explore deeper workflows in the <a href="engineering.html">Engineering Guide</a>.</p>
       </div>
       <div class="faq glass">
-        <details><summary>Do I need a Mac?</summary><p>You need one computer: an Apple silicon Mac, or a PC with Ubuntu 26.04. iPhone and iPad connect to a Mac; Android connects to either.</p></details>
-        <details><summary>My phone can't find my computer</summary><p>Make sure Counterpart is open on the computer and both are on the same Wi-Fi. Otherwise connect with the QR code: Add a Phone on the Mac, or Settings on Linux.</p></details>
-        <details><summary>I don't see What will print</summary><p>Update Counterpart on your computer, and update your printer software in Settings › Printers.</p></details>
-        <details><summary>The print didn't start</summary><p>Open the project: it shows what the printer said. If the printer shows an error on its own screen, clear it there, then print again.</p></details>
-        <details><summary>Where do my scans and photos go?</summary><p>To your own computer. <a href="help.html#privacy">Privacy</a> has the details.</p></details>
+        <details><summary>Do I need to measure things or calibrate filaments before my first print?</summary><p>No. Everyday parts start with a plain sentence, a photo, or a link. Add a caliper reading only when a fit has to be exact, and keep Material Lab measurements turned off until you want machine-specific bench data.</p></details>
+        <details><summary>Do I need a Mac?</summary><p>You need one computer, either an Apple silicon Mac or a PC running Ubuntu 26.04. iPhone and iPad connect to a Mac, and Android connects to either.</p></details>
+        <details><summary>My phone cannot find my computer</summary><p>Check that Counterpart is open on your computer and both devices share the same Wi-Fi. You can also connect with the QR code from Add a Phone on Mac or Settings on Linux.</p></details>
+        <details><summary>I do not see What will print</summary><p>Update Counterpart on your computer, then update your printer software in Settings › Printers.</p></details>
+        <details><summary>The print did not start</summary><p>Open the project to read what the printer reported. If your printer shows an alert on its own screen, clear it there and try again.</p></details>
+        <details><summary>Where do my scans and photos go?</summary><p>They are stored on your computer. When you use a photo in a design, or clean up a scan, the pictures needed go to the AI provider you chose. With a local model or AI off, they stay on your network. Read <a href="help.html#privacy">Privacy</a> for full details on local storage, iCloud, hosted AI, and Zero Data Retention.</p></details>
       </div>
     </div>
   </section>
@@ -402,22 +453,22 @@
     <div class="wrap">
       <div class="section-head">
         <span class="eyebrow">Start with these</span>
-        <h2 id="starters-title">Two great first prints.</h2>
-        <p class="intro">Counterpart includes these starters from MakerWorld designers.</p>
+        <h2 id="starters-title">Two useful first prints.</h2>
+        <p class="intro">Counterpart includes these starter projects from MakerWorld designers so you can test your printer right away.</p>
       </div>
       <ul class="starters">
         <li class="glass">
           <div>
             <h3>3D scan platform</h3>
             <p class="by">by Kass 3D · <a href="https://makerworld.com/en/models/1531561">MakerWorld</a></p>
-            <p>A steady orbit around your object. Clamp your phone to the arm and move it around for a clean scan. Six plates, then a quick assembly.</p>
+            <p>A steady orbit around small objects. Clamp your phone to the arm and sweep around for clean scans. Six plates and a quick assembly.</p>
           </div>
         </li>
         <li class="glass">
           <div>
             <h3>Vernier caliper</h3>
             <p class="by">by 3D Print Masters Hub · <a href="https://makerworld.com/en/models/198362-vernier-caliper-ruler-two-lengths">MakerWorld</a></p>
-            <p>Measure parts in 150 mm or 220 mm. The two-colour caliper in both lengths, kept together as two plates.</p>
+            <p>Measure parts up to 150 mm or 220 mm. Both lengths come together as two ready-to-print plates.</p>
           </div>
         </li>
       </ul>
@@ -429,32 +480,32 @@
       <div class="section-head">
         <span class="eyebrow">Download</span>
         <h2 id="downloads-title">Get Counterpart.</h2>
-        <p class="intro">Install it on your Mac or Linux computer first, then connect your phone. Free — no account, no subscription. Counterpart is in beta (no Windows yet).</p>
+        <p class="intro">Install it on your Mac or Linux computer first, then connect your phone. Free with no account or subscription. Counterpart is in beta (no Windows yet).</p>
       </div>
       <div class="downloads">
         <article class="glass">
           <h3>Mac</h3>
           <p class="spec">Apple silicon · macOS 27 or newer</p>
-          <p>Signed and notarized. It updates itself.</p>
+          <p>Signed and notarized. Updates itself automatically.</p>
           <p class="get"><a class="button" href="https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.12/Counterpart-202612281700.zip">Download for Mac</a></p>
         </article>
         <article class="glass">
           <h3>Android</h3>
           <p class="spec">Android 8 or newer</p>
-          <p>Allow your browser to install the app when Android asks.</p>
+          <p>Allow your browser to install the app when Android prompts you.</p>
           <p class="get"><a class="button" href="https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.12/Counterpart-android.apk">Download for Android</a></p>
         </article>
         <article class="glass">
           <h3>Linux</h3>
           <p class="spec">Ubuntu 26.04 · x86_64</p>
-          <p>Open the .deb to install it, or use the AppImage.</p>
+          <p>Open the .deb package to install it, or launch the AppImage.</p>
           <p class="get"><a class="button" href="https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.12/Counterpart-linux-amd64.deb">Download .deb</a></p>
           <p class="alt"><a href="https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.12/Counterpart-linux-x86_64.AppImage">Download AppImage</a></p>
         </article>
         <article class="glass">
           <h3>iPhone and iPad</h3>
           <p class="spec">iOS 27 or iPadOS 27 or newer</p>
-          <p>Through Apple TestFlight.</p>
+          <p>Available through Apple TestFlight.</p>
           <p class="get"><a class="button" href="https://testflight.apple.com/join/S4tExVzp">Join the TestFlight beta</a></p>
         </article>
       </div>
@@ -465,14 +516,12 @@
       </div>
     </div>
   </section>
-
-
 </main>
 
 <footer class="foot">
   <div class="wrap">
     <p>Scan it. Describe it. Paste a link. Print the part that fits.</p>
-    <p class="foot-links"><a href="help.html">Help</a> <a href="beta.html">Setup</a> <a href="changelog.html">Changelog</a> <a href="help.html#report">Feedback</a> <a href="help.html#privacy">Privacy</a> <a href="help.html#credits">Credits</a> <a href="https://github.com/DMontgomery40/scan-to-make">GitHub</a></p>
+    <p class="foot-links"><a href="help.html">Help</a> <a href="engineering.html">Engineering</a> <a href="beta.html">Setup</a> <a href="changelog.html">Changelog</a> <a href="help.html#report">Feedback</a> <a href="help.html#privacy">Privacy</a> <a href="help.html#credits">Credits</a> <a href="https://github.com/DMontgomery40/scan-to-make">GitHub</a></p>
   </div>
 </footer>
 

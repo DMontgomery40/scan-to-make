@@ -609,3 +609,46 @@ main.page { width: min(100% - 2.5rem, 60rem); }
   .eng-readout { padding: 1.25rem 1.25rem 1.4rem; }
   .readout-metrics { grid-template-columns: 1fr; }
 }
+
+/* Personalization showcase & progressive guide helpers */
+.persona-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.25rem; margin: 0; padding: 0; list-style: none; }
+.persona-grid > li { padding: 1.45rem 1.55rem 1.55rem; max-width: none; display: flex; flex-direction: column; gap: .55rem; }
+.persona-grid .eyebrow { margin: 0; font-size: .84rem; }
+.persona-grid h3 { font-size: 1.28rem; margin: 0; }
+.persona-grid p { margin: 0; color: var(--ink-soft); font-size: .97rem; line-height: 1.5; }
+.persona-grid .persona-out { margin-top: auto; padding-top: .7rem; border-top: 1px solid var(--rule); color: var(--ink); font-size: .93rem; font-weight: 500; }
+
+.toc-group { margin: .95rem 0 .25rem; padding: 0 .8rem; font-size: .76rem; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-soft); }
+.toc-group:first-child { margin-top: .2rem; }
+.callout { padding: 1.15rem 1.35rem; margin: 1.25rem 0; border-radius: 20px; background: var(--glass-strong); border: 1px solid var(--glass-rim); box-shadow: inset 0 1px 0 var(--glass-edge), var(--shadow); }
+.callout p { margin: .4rem 0 0; color: var(--ink-soft); font-size: .97rem; }
+.callout p:first-child { margin-top: 0; }
+.callout strong { color: var(--ink); }
+.dev-note { display: inline-flex; align-items: center; gap: .35rem; padding: .15rem .58rem; border-radius: 999px; font-size: .78rem; font-weight: 600; background: var(--orange-wash); color: var(--orange-ink); vertical-align: .1em; }
+.guide-links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.5rem 0 0; padding: 0; list-style: none; }
+.guide-links li { padding: 1.2rem 1.35rem; max-width: none; }
+.guide-links h3 { margin: 0 0 .35rem; font-size: 1.12rem; }
+.guide-links p { margin: 0 0 .65rem; color: var(--ink-soft); font-size: .95rem; }
+.guide-links a { font-weight: 600; }
+
+@media (max-width: 980px) {
+  .persona-grid, .guide-links { grid-template-columns: 1fr; }
+}
+
+/* Original CAD diagrams, illustration cards, and 3-up Made gallery */
+.diagram-card { margin-top: 1.5rem; }
+.diagram-card img, .readout-diagram img { width: 100%; height: auto; border-radius: 18px; }
+.readout-diagram { margin-top: 1.25rem; }
+.made { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.made picture { display: block; }
+.kind-tag {
+  display: inline-block; margin-left: .4rem; padding: .08rem .5rem; border-radius: 999px;
+  font: 600 .74rem/1.4 var(--body); letter-spacing: .01em; vertical-align: .08em; white-space: nowrap;
+  background: var(--orange-wash); color: var(--orange-ink);
+}
+@media (max-width: 980px) {
+  .made { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .made { grid-template-columns: 1fr; }
+}

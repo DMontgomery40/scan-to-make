@@ -39,11 +39,43 @@ test('order', async () => {
   assert.ok(result.passDir.length > 0);
 });
 
-test('one at a time', async () => {
-  const log = [];
-  const deps = recorder(log, 100);
-  await Promise.all([runTouchup(await input(), deps), runTouchup(await input(), deps)]);
-  assert.deepEqual(log, ['engine', 'prepare', 'run:start', 'run:end', 'engine', 'prepare', 'run:start', 'run:end']);
+test('code passes run concurrently across projects while exclusive engine lock (cad_setup) still waits and drains them', async () => {
+  const lockPath = join(tempDirSync('touchup-orch-concurrent-'), 'code.lock');
+  let active = 0, maxActive = 0;
+  let releasePasses;
+  const gate = new Promise(r => { releasePasses = r; });
+  let markBothRunning;
+  const twoRunning = new Promise(r => { markBothRunning = r; });
+  const deps = {
+    codeLockPath: lockPath,
+    client: () => withEngine(),
+    guidance: async () => ({design: 'Plan the print.', slicing: 'Its slicer orients it.', cad: 'Write one script.'}),
+    prepare: async args => prepareTouchupPass(args),
+    run: async (_inv, pass) => {
+      active++;
+      if (active > maxActive) maxActive = active;
+      if (active === 2) markBothRunning();
+      await gate;
+      active--;
+      return done(pass);
+    },
+  };
+  const [in1, in2] = await Promise.all([input(), input()]);
+  const both = Promise.all([runTouchup(in1, deps), runTouchup(in2, deps)]);
+  await twoRunning;
+  assert.equal(maxActive, 2, 'code passes across projects overlap without whole-pass blocking');
+  // While both code passes are active, exclusive acquireEngineLock (cad_setup) must wait until they finish.
+  let exclusiveAcquired = false;
+  const exclusive = acquireEngineLock(lockPath, {pollMs: 10}).then(rel => { exclusiveAcquired = true; return rel; });
+  await new Promise(r => setTimeout(r, 40));
+  assert.equal(exclusiveAcquired, false, 'cad_setup exclusive lock must not overlap active code passes');
+  releasePasses();
+  const [r1, r2] = await both;
+  assert.equal(r1.status, 'done');
+  assert.equal(r2.status, 'done');
+  const releaseExclusive = await exclusive;
+  assert.equal(exclusiveAcquired, true);
+  await releaseExclusive();
 });
 
 test('a failed touch-up does not block the next one', async () => {
@@ -132,14 +164,18 @@ for (let i = 0; i < 8; i++) { const release = await acquireEngineLock(${JSON.str
 
 
 test('a cancelled worker gives the engine back to the next pass', async () => {
-  const {readFile} = await import('node:fs/promises');
+  const {readdir} = await import('node:fs/promises');
   const controller = new AbortController(), deps = recorder([]);
   const cancelled = {...deps, run: async () => {
-    assert.equal(await readFile(deps.codeLockPath, 'utf8'), String(process.pid), 'a pass holds the engine while it works');
+    const holders = await readdir(`${deps.codeLockPath}.holders`);
+    assert.ok(holders.length >= 1, 'a code pass holds a shared engine holder while it works');
     controller.abort(); throw new Error('cancelled');
   }};
   await assert.rejects(runTouchup(await input({signal: controller.signal}), cancelled), /cancelled/);
-  await assert.rejects(readFile(deps.codeLockPath), {code: 'ENOENT'});
+  const remaining = await readdir(`${deps.codeLockPath}.holders`).catch(() => []);
+  assert.equal(remaining.length, 0, 'cancelled code pass releases its shared holder');
+  const releaseExclusive = await acquireEngineLock(deps.codeLockPath, {pollMs: 10});
+  await releaseExclusive();
   assert.equal((await runTouchup(await input(), deps)).status, 'done');
 });
 

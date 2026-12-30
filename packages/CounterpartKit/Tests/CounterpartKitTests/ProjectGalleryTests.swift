@@ -29,6 +29,7 @@ final class ProjectGalleryTests: XCTestCase {
             if let locate = item["canLocate"] as? Bool { XCTAssertEqual(project.canLocate, locate, name) }
             for (entry, want) in zip(gallery.entries, expected) {
                 XCTAssertEqual(entry.kind.rawValue, want["kind"] as? String, name)
+                if let surface = want["placementSurface"] as? Bool { XCTAssertEqual(entry.isPlacementSurface, surface, name) }
                 XCTAssertEqual(entry.label, want["label"] as? String, name)
                 XCTAssertEqual(entry.measures, want["measures"] as? String, name)
                 XCTAssertEqual(entry.sizeMm, want["sizeMm"] as? [Double], name)
@@ -54,6 +55,7 @@ final class ProjectGalleryTests: XCTestCase {
                 case .model(let path): XCTAssertEqual(drawing["model"] as? String, path, name)
                 case .picture(let path): XCTAssertEqual(drawing["picture"] as? String, path, name)
                 case .assembly(let part, let object, let seats):
+                    XCTAssertEqual(seats.first?.sizeReference?.measuredMm, want["measuredSpanMm"] as? Double, name)
                     let want = drawing["assembly"] as! [String: Any]
                     XCTAssertEqual(want["part"] as? String, part, name)
                     XCTAssertEqual(want["object"] as? String, object, name)
@@ -376,6 +378,17 @@ final class ProjectGalleryTests: XCTestCase {
         XCTAssertTrue(ProjectGallery(project: p).entries.isEmpty)
         XCTAssertEqual(p.photoPicture, "pictures/photo-1.png")
         XCTAssertEqual(p.picturePath, "pictures/photo-1.png")
+    }
+
+    func testScanReferenceTravelsWithTheSeatAndLeavesTranslationInMillimetres() throws {
+        let json = #"{"translationMm":[-6,4,30],"rotationDeg":[0,0,90],"sizeReference":{"label":"spindle","scanMm":50,"measuredMm":48}}"#
+        let seat = try JSONDecoder().decode(Project.Seat.self, from: Data(json.utf8))
+        let m = seat.matrix
+        XCTAssertEqual(m[1], -0.96, accuracy: 1e-10)
+        XCTAssertEqual(m[4], 0.96, accuracy: 1e-10)
+        XCTAssertEqual(m[10], 0.96, accuracy: 1e-10)
+        XCTAssertEqual([m[3], m[7], m[11]], [-6, 4, 30])
+        XCTAssertEqual(try JSONDecoder().decode(Project.Seat.self, from: JSONEncoder().encode(seat)), seat)
     }
 
     func testASeatIsTheTransformTheFitCheckTakes() {

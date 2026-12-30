@@ -1,4 +1,5 @@
 import {spawn} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {mkdtemp,writeFile,rm,mkdir,stat,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,isAbsolute} from 'node:path';
@@ -22,8 +23,19 @@ export class CaptureConversionError extends Error {
  constructor(message:string,readonly reason:string,readonly kind:'too-large'|'failed'|'timed-out'|'aborted'){super(reason?`${message}: ${reason}`:message);this.name='CaptureConversionError';}
 }
 
+export type CaptureSupport={normal:number[];above_mm:number;boundary:number[][]};
+export interface TogetherSpec {
+ replacement?:true;
+ support?:CaptureSupport;
+ seats:{matrix:number[];clip?:number[][]}[];
+ groups?:{triangles:number;colour?:string}[];
+ scale?:number;
+}
+
 /** A converter that can also read this computer's own scan in place, for its mesh alone. */
 export interface LocalScanConverter extends CaptureConverter {
+ /** Pack the approved display mesh and a local capture as one phone-sized scene. */
+ packTogether?(scan:string,mesh:Buffer,spec:TogetherSpec,signal?:AbortSignal):Promise<{scene:Buffer;scanSha256:string}>;
  /** The scan at `path` (this computer's own rebuild, never an upload) as its mesh alone, in its own frame. */
  convertLocalScan(path:string,signal?:AbortSignal):Promise<{derived:Buffer;report:Buffer;assets:Record<string,Buffer>}>;
 }
@@ -68,7 +80,26 @@ export function createCaptureConverter(options:CaptureConverterOptions={}):Local
   } finally {clearTimeout(timer);signal?.removeEventListener('abort',kill);}
  }
 
- return {async convert(source,signal){
+ return {async packTogether(scan,mesh,spec,signal){
+  if(!isAbsolute(scan)||mesh.length>DEFAULT_CAPTURE_LIMITS.maxDerivedBytes||!mesh.length||!spec.seats.length)
+   throw new Error('Invalid assembly inputs');
+  return oneAtATime(async()=>{
+   await mkdir(root,{recursive:true,mode:0o700});
+   const folder=await mkdtemp(join(root,'capture-display-'));
+   try {
+    const out=join(folder,'together.usdz'),report=join(folder,'receipt.json'),settings=join(folder,'display.json');
+    await writeFile(settings,JSON.stringify(spec));
+    await writeFile(join(folder,'display.stl'),mesh);
+    await run(['--source',scan,'--out',out,'--report',report,'--max-source-bytes',String(LOCAL_SCAN_MAX_BYTES),'--together',settings],signal);
+    const scene=await readBoundedCaptureFile(out,DEFAULT_CAPTURE_LIMITS.maxDerivedBytes);
+    const info=JSON.parse((await readBoundedCaptureFile(report,DEFAULT_CAPTURE_LIMITS.maxReportBytes)).toString());
+    if(info.bytes!==scene.length || info.instances!==spec.seats.length || !/^[a-f0-9]{64}$/.test(info.scanSha256) ||
+        scene.readUInt32LE(0)!==0x04034b50 || createHash('sha256').update(scene).digest('hex')!==info.sha256)
+     throw new CaptureConversionError('Could not verify the assembled display','','failed');
+    return {scene,scanSha256:info.scanSha256 as string};
+   } finally {await rm(folder,{recursive:true,force:true});}
+  },signal);
+ },async convert(source,signal){
   if(signal?.aborted)throw new Error('Capture conversion aborted');
   if(!Buffer.isBuffer(source)||!source.length||source.length>DEFAULT_CAPTURE_LIMITS.maxSourceBytes)
    throw new CaptureConversionError('Capture source byte limit exceeded',Buffer.isBuffer(source)&&source.length?`${megabytes(source.length)} MB, limit ${megabytes(DEFAULT_CAPTURE_LIMITS.maxSourceBytes)} MB`:'empty','too-large');

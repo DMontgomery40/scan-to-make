@@ -42,6 +42,28 @@ typealias MacError = CompanionError
         try await client.request("POST", "/v1/objects/\(id)/estimate", json: Self.estimateBody(destinationId: destinationId, choice: choice, overrideDefaults: overrideDefaults),
                                  as: SliceEstimate.self, timeout: 640)
     }
+    enum CachedEstimateResult: Sendable {
+        case hit(SliceEstimate)
+        case running
+        case miss
+    }
+
+    /// Checks whether the companion already has a verified sliced artifact (or an in-flight slice) for these exact
+    /// choices without ever invoking the slicer. Returns `.miss` against an older companion; throws on transient errors
+    /// so callers can retry.
+    func cachedEstimate(_ id: String, destinationId: String?, choice: PrintChoice, overrideDefaults: Bool) async throws -> CachedEstimateResult {
+        struct Reply: Decodable { let status: String?; let estimate: SliceEstimate? }
+        do {
+            let reply: Reply = try await client.request("POST", "/v1/objects/\(id)/estimate/cached",
+                                                        json: Self.estimateBody(destinationId: destinationId, choice: choice, overrideDefaults: overrideDefaults),
+                                                        as: Reply.self, timeout: 140)
+            if reply.status == "running" { return .running }
+            if let estimate = reply.estimate { return .hit(estimate) }
+            return .miss
+        } catch let failure as CompanionError where failure.isUnsupported || failure.code == "not-found" {
+            return .miss
+        }
+    }
     nonisolated static func estimateBody(destinationId: String?, choice: PrintChoice, overrideDefaults: Bool) -> [String: Any] {
         var body = choice.body
         // Print's own words: the earlier print isn't running, and which sliced file to send.

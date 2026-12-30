@@ -207,7 +207,16 @@ data class Project(
                                     /** #691: each part of a multi-part design as its own mesh and colour, read leniently ([parts]). */
                                     @SerialName("parts") val partsRaw: JsonElement? = null,
                                     /** What was checked about this design, read all or nothing ([designChecks]). */
-                                    @SerialName("designChecks") val designChecksRaw: JsonElement? = null) {
+                                    @SerialName("designChecks") val designChecksRaw: JsonElement? = null,
+                                    @SerialName("assembly") val assemblyRaw: JsonElement? = null,
+                                    val togetherNotice: String? = null,
+                                    val versionPlacement: Boolean? = null,
+                                    val placementLayout: Boolean? = null) {
+        val assembly: Assembly? get() = (assemblyRaw as? JsonObject)?.let { json ->
+            val path = json.opt<String>("mesh") ?: return null
+            if (path != model.substringBeforeLast('/') + "/use.stl") return null
+            Assembly(path, json.opt<List<Seat>>("seats").orEmpty())
+        }
         /** This design's own checks: never its [draft] reasons, and never one plate's. */
         val designChecks: DesignChecks? get() = DesignChecks.of(designChecksRaw)
         /**
@@ -251,7 +260,15 @@ data class Project(
         }
     }
     /** The scan turned about the fixed X, then Y, then Z axes (`rotationDeg`), then moved (`translationMm`), into the part's frame. */
-    @Serializable data class Seat(val name: String? = null, val translationMm: List<Double>, val rotationDeg: List<Double>)
+    data class Assembly(val mesh: String, val seats: List<Seat>)
+    @Serializable data class Seat(
+        val name: String? = null,
+        val translationMm: List<Double>,
+        val rotationDeg: List<Double>,
+        val replacesScan: Boolean = false,
+        val sizeReference: SizeReference? = null,
+    )
+    @Serializable data class SizeReference(val label: String, val scanMm: Double, val measuredMm: Double)
     /** A spool a print used, as the printer MCP reported it when the print was sent. */
     @Serializable data class Spool(val index: Int? = null, val colour: String, val material: String? = null, val name: String? = null)
     @Serializable data class Question(val closeup: String? = null)
@@ -284,6 +301,7 @@ data class Project(
         val settings: SavedPrintSettings? = null,
         /** The spools this print uses: the result is drawn in them. */
         val spools: List<Spool>? = null,
+        val insertPlan: PrintInsertPlan? = null,
     )
 
     /** Where the Print Sheet starts: saved print defaults (else last print settings), resetting quality/strength when ownSettings == true. */
@@ -516,12 +534,15 @@ data class PrinterFilament(val slot: Int, val colour: String, val material: Stri
                            /** What to do by hand to load it, in the computer's words. Shown, and sent back exactly with this spool:
                             *  that is how the computer knows the step was on the sheet. */
                            val manualFeedNote: String? = null,
-                           val opacity: FilamentOpacity? = null) {
+                           val opacity: FilamentOpacity? = null,
+                           val compatibleLibraryIds: List<String>? = null,
+                           /** Unique current saved library profile matching this loaded spool; absent on older companions or when none/ambiguous. */
+                           val libraryFilamentId: String? = null) {
     val resolvedOpacity get() = opacity ?: FilamentOpacity.infer(colour, "$name $material")
     val isExternal: Boolean get() = feed == "external"
     /** The very spool [other] was when it was chosen, in its place: not only the same slot. What is said about it (a suggestion, how to load it) can change. */
     fun isSameSpool(other: PrinterFilament): Boolean = identity == other.identity
-    private val identity: PrinterFilament get() = copy(suggested = null, suggestion = null, manualFeedNote = null)
+    private val identity: PrinterFilament get() = copy(suggested = null, suggestion = null, manualFeedNote = null, compatibleLibraryIds = null, libraryFilamentId = null)
     /** Concise slot + material caption for compact spool chips (e.g. "1 · PLA", "7 · PETG", "8-Ext · PETG"),
      *  never truncating long H3C nozzle labels like "AMS-3H 1 · 0.4 mm Standard". */
     val shortChipCaption: String get() = compactSpoolCaption(label, material, name)
@@ -556,7 +577,7 @@ data class PrinterFilament(val slot: Int, val colour: String, val material: Stri
 @Serializable
 data class UnavailableSpool(val slot: Int, val label: String, val feed: String, val destinationId: String, val reason: String,
                             val name: String? = null, val material: String? = null, val colour: String? = null, val filamentId: String? = null,
-                            val opacity: FilamentOpacity? = null) {
+                            val opacity: FilamentOpacity? = null, val libraryFilamentId: String? = null) {
     val isExternal get() = feed == "external"
     val resolvedOpacity get() = opacity ?: FilamentOpacity.infer(colour, "$name $material")
     /** "Dock 5 · Black PLA Basic", as a choosable spool reads; "Dock 5" when that is all the printer knows. */
@@ -575,9 +596,20 @@ internal fun compactSpoolCaption(label: String?, material: String?, name: String
     return listOf(shortSlot, body).filter { it.isNotEmpty() }.joinToString(" · ")
 }
 
+/** Optional verified preview settings returned on `filaments` / `colour-mapping` to initialize the print sheet. */
+@Serializable
+data class PrintResume(
+    val quality: String? = null,
+    val strength: String? = null,
+    val copies: Int? = null,
+    val pauseBeforeLayers: List<Int>? = null,
+    val libraryFilamentId: String? = null,
+    val libraryFilamentIds: List<String?>? = null,
+)
+
 /** `GET /v1/objects/<id>/filaments`: the spools to choose from, the loaded ones that can't be used, and any refusal or notice. */
 @Serializable
-data class LoadedSpools(val filaments: List<PrinterFilament> = emptyList(), val unavailable: List<UnavailableSpool> = emptyList(), val problem: String? = null, val notice: String? = null)
+data class LoadedSpools(val filaments: List<PrinterFilament> = emptyList(), val unavailable: List<UnavailableSpool> = emptyList(), val problem: String? = null, val notice: String? = null, val resume: PrintResume? = null)
 
 /** Result of declaring or clearing a non-RFID filament slot (`POST /v1/objects/printers/<id>/slot`). */
 data class SlotUpdateReply(
@@ -620,7 +652,8 @@ data class ColourMapping(val filaments: List<ModelColourFilament> = emptyList(),
                          /** Loaded spools no part can use now (#912), and the computer's words when none suits the model. */
                          val unavailable: List<UnavailableSpool> = emptyList(), val problem: String? = null,
                          /** One print here can use spools from different feeds. An older computer doesn't say, and it can't. */
-                         val mixedFeeds: Boolean? = null) {
+                         val mixedFeeds: Boolean? = null,
+                         val resume: PrintResume? = null) {
     /** The MCP's proposal per part (part index → slot): where the sheet starts. */
     val proposedSlots: Map<Int, Int> get() = filaments.mapNotNull { f -> f.slot?.let { f.index to it } }.toMap()
     /** The proposal as the spools themselves; none for a part whose proposed spool isn't one to choose. */
@@ -648,10 +681,17 @@ data class ColourMapping(val filaments: List<ModelColourFilament> = emptyList(),
 /** The chosen spools that are loaded by hand, once each: the print sheet says how beside Print. */
 fun List<PrinterFilament?>.loadedByHand(): List<PrinterFilament> = filterNotNull().filter { !it.manualFeedNote.isNullOrBlank() }.distinctBy { it.slot }
 
+@Serializable
+data class PrintInsertPlan(val title: String, val steps: List<Step>) {
+    @Serializable
+    data class Step(val title: String, val detail: String, val layer: Int? = null, val mapPng: String? = null)
+}
+
 /** `POST /v1/objects/<id>/estimate`. */
 @Serializable
 data class SliceEstimate(val destinationId: String = "", val quality: String = "standard", val strength: String = "standard",
-                         val seconds: Double? = null, val grams: Double? = null, val layers: Int? = null, val slicerWarning: String? = null,
+                         val seconds: Double? = null, val grams: Double? = null, val layers: Int? = null, val slicerWarning: String? = null, val processNote: String? = null,
+                         val insertPlan: PrintInsertPlan? = null,
                          // What the printer MCP actually sliced with: the app never guesses slicer numbers.
                          val layerHeightMm: Double? = null, val wallLoops: Int? = null, val infillPercent: Double? = null,
                          // The sliced file this estimate made, and the printer MCP's pictures of that exact file.
@@ -697,7 +737,9 @@ data class PrintChoice(val colour: PrintColour? = null, val quality: PrintQualit
                        val designId: String? = null,
                        /** The send the person [checked] (`Project.printCheckId` as the sheet showed it); null from a computer that doesn't name it. */
                        val printCheckId: String? = null,
-                       val libraryFilamentId: String? = null, val libraryFilamentIds: List<String?>? = null) {
+                       val libraryFilamentId: String? = null, val libraryFilamentIds: List<String?>? = null,
+                       /** A visible Standard selection overrides saved project defaults, just like Fine or Strong. */
+                       val overrideDefaults: Boolean = false) {
     /** The estimate of these exact choices (no `checked`, no slice yet): it slices the file Print then sends. */
     fun estimateBody(destinationId: String?): JsonObject =
         JsonObject(body - "checked" - "printCheckId" - "sliceSha256" - "designId" + listOfNotNull(destinationId?.let { "destinationId" to JsonPrimitive(it) }))
@@ -720,8 +762,8 @@ data class PrintChoice(val colour: PrintColour? = null, val quality: PrintQualit
         libraryFilamentIds?.takeIf { ids -> ids.any { it != null } }?.let { ids ->
             json["libraryFilamentIds"] = kotlinx.serialization.json.JsonArray(ids.map { JsonPrimitive(it) })
         }
-        if (quality != PrintQuality.Standard) json["quality"] = JsonPrimitive(quality.wire)
-        if (strength != PrintStrength.Standard) json["strength"] = JsonPrimitive(strength.wire)
+        if (overrideDefaults || quality != PrintQuality.Standard) json["quality"] = JsonPrimitive(quality.wire)
+        if (overrideDefaults || strength != PrintStrength.Standard) json["strength"] = JsonPrimitive(strength.wire)
         copies?.let { json["copies"] = JsonPrimitive(maxOf(1, it)) }
         if (pauseBeforeLayers.isNotEmpty()) {
             val pauses = pauseBeforeLayers.distinct().sorted()

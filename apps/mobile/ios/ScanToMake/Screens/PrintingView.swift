@@ -51,6 +51,10 @@ struct PrintingView: View {
                     Text(footer(project)).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity).padding(.horizontal, 20)
                     // A finished print's temperatures are history, not news: what's next is "Did it fit?" and the project.
+                    if let plan = project.print?.insertPlan {
+                        PrintAssemblyGuide(plan, paused: live?.state == "paused", layer: live?.job?.layer)
+                            .padding(.horizontal, 16)
+                    }
                     if printEnded { ended(project).padding(.horizontal, 16) } else { tiles(project).padding(.horizontal, 16) }
                     if let problems = live?.problems, !problems.isEmpty { problemsCard(problems).padding(.horizontal, 16) }
                     if let problem { Label(problem, systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundStyle(.red).padding(.horizontal, 20).accessibilityIdentifier("printing-problem") }

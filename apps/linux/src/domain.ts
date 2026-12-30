@@ -575,10 +575,24 @@ export function offeredChoices(
     pauseBeforeLayers: offers("layerPauses") ? c.pauseBeforeLayers : [],
   };
 }
-/**
- * `objects.estimate`: every choice Print makes, so the file it slices is the one Print sends. Spools go back whole, as the
- * companion listed them, loading note included.
- */
+/** The compatibility menu belongs to display. Echo the spool fields the
+ * companion can verify, including the loading note the user saw. */
+function printTray(f: Filament) {
+  const tray = {
+    slot: f.slot, colour: f.colour, material: f.material, name: f.name,
+    filamentId: f.filamentId, destinationId: f.destinationId,
+  };
+  return {
+    ...tray,
+    ...(f.label !== undefined ? { label: f.label } : {}),
+    ...(f.feed !== undefined ? { feed: f.feed } : {}),
+    ...(f.opacity !== undefined ? { opacity: f.opacity } : {}),
+    ...(f.manualFeedNote !== undefined ? { manualFeedNote: f.manualFeedNote } : {}),
+    ...(f.suggested !== undefined ? { suggested: f.suggested } : {}),
+    ...(f.suggestion !== undefined ? { suggestion: f.suggestion } : {}),
+  };
+}
+/** Slice and Print submit the same choices, including any selected profile. */
 export function estimateRequest(id: string, c: PrintChoices) {
   return {
     id,
@@ -589,9 +603,9 @@ export function estimateRequest(id: string, c: PrintChoices) {
     ...(c.libraryFilamentId ? { libraryFilamentId: c.libraryFilamentId } : {}),
     ...(c.libraryFilamentIds?.some(Boolean) ? { libraryFilamentIds: c.libraryFilamentIds } : {}),
     ...(c.spools?.length
-      ? { filaments: c.spools, filamentsModelVersion: c.modelVersion }
+      ? { filaments: c.spools.map(printTray), filamentsModelVersion: c.modelVersion }
       : c.filament
-        ? { filament: c.filament }
+        ? { filament: printTray(c.filament) }
         : c.material
           ? { colour: { material: c.material } }
           : {}),
@@ -630,6 +644,15 @@ export function shownSlice(estimate: Estimate | undefined) {
   return sha && estimate.preview?.sha256 === sha && estimate.preview.views.length
     ? sha
     : undefined;
+}
+
+/** These are the defaults for a plate. An MCP process note may describe regional overrides. */
+export function sliceSettingsText(estimate: Pick<Estimate, "layerHeightMm" | "wallLoops" | "infillPercent">) {
+  const parts: string[] = [];
+  if (estimate.layerHeightMm !== undefined) parts.push(`${estimate.layerHeightMm.toFixed(2)} mm layers`);
+  if (estimate.wallLoops !== undefined) parts.push(`${estimate.wallLoops} ${estimate.wallLoops === 1 ? "wall" : "walls"}`);
+  if (estimate.infillPercent !== undefined) parts.push(`${estimate.infillPercent}% default infill`);
+  return parts.join(" · ");
 }
 
 /** The effective profile copy, never the package catalog's selected/default version. */

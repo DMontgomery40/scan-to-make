@@ -6,6 +6,7 @@ import com.scantomake.counterpart.api.withSerial
 import com.scantomake.counterpart.api.keepFields
 import com.scantomake.counterpart.api.lacks
 import com.scantomake.counterpart.api.ColourMapping
+import com.scantomake.counterpart.api.LoadedSpools
 import com.scantomake.counterpart.api.CompanionClient
 import com.scantomake.counterpart.api.OnDeviceLibrary
 import com.scantomake.counterpart.api.ModelColourFilament
@@ -360,6 +361,7 @@ class CompanionClientTests {
         assertEquals("printer-handoff:use", CompanionClient.scope("GET", "/v1/objects/printers/mcp-1a2b/camera.jpg"))
         assertEquals("printer-handoff:use", CompanionClient.scope("POST", "/v1/objects/$id/print/pause"))
         assertEquals("printer-handoff:use", CompanionClient.scope("POST", "/v1/objects/$id/estimate"))
+        assertEquals("printer-handoff:use", CompanionClient.scope("POST", "/v1/objects/$id/estimate/cached"))
         assertEquals("captures:import", CompanionClient.scope("POST", "/v1/objects/$id/corrections"))
         assertEquals("captures:import", CompanionClient.scope("POST", "/v1/objects/$id/capture"))
         assertEquals("captures:import", CompanionClient.scope("PUT", "/v1/objects/$id/scan"))
@@ -483,6 +485,67 @@ class CompanionClientTests {
         assertNull(estimate.copy(sliceSha256 = null).shownSlice) // an older companion
     }
 
+    @Test fun cachedEstimateUsesPairedRouteAndParsesHitRunningMissAndOlderCompanion() = runBlocking {
+        val filament = PrinterFilament(5, "#FFD200", "PLA", "Bambu PLA Basic", "GFA00", "h3c", label = "Bay 2")
+        val choice = PrintChoice(
+            PrintColour.Tray(filament),
+            PrintQuality.Standard,
+            PrintStrength.Standard,
+            copies = 1,
+            overrideDefaults = true,
+        )
+        val previewJson = parseObject(contractFixture("print-estimate-preview.json").readBytes())!!
+        val hitEstimate = JsonObject(
+            previewJson + mapOf(
+                "destinationId" to JsonPrimitive("h3c"),
+                "designId" to JsonPrimitive("revision-two"),
+                "seconds" to JsonPrimitive(3180),
+                "grams" to JsonPrimitive(28),
+                "layers" to JsonPrimitive(222),
+                "wallLoops" to JsonPrimitive(4),
+                "layerHeightMm" to JsonPrimitive(0.2),
+            ),
+        )
+        val hitTransport = FakeTransport { _, _ ->
+            json(200, mapOf("status" to "hit", "estimate" to hitEstimate))
+        }
+        val hit = client(hitTransport).cachedEstimate(id, "h3c", choice)
+        assertTrue(hit is CompanionClient.CachedEstimateResult.Hit)
+        val saved = (hit as CompanionClient.CachedEstimateResult.Hit).estimate
+        assertEquals("h3c", saved.destinationId)
+        assertEquals("revision-two", saved.designId)
+        assertEquals("a".repeat(64), saved.shownSlice)
+        assertEquals(4, saved.wallLoops)
+        assertEquals(0.2, saved.layerHeightMm!!, 1e-6)
+        val call = hitTransport.calls.single()
+        assertEquals("POST", call.request.method)
+        assertEquals("/v1/objects/$id/estimate/cached", java.net.URI(call.request.url).path)
+        assertEquals("Bearer $TOKEN", call.request.headers["Authorization"])
+        assertEquals(choice.estimateBody("h3c"), parseObject(call.request.body!!))
+        assertTrue(call.trust is TrustPolicy.Record)
+
+        val running = client(FakeTransport { _, _ -> json(200, mapOf("status" to "running")) }).cachedEstimate(id, "h3c", choice)
+        assertEquals(CompanionClient.CachedEstimateResult.Running, running)
+
+        val miss = client(FakeTransport { _, _ -> json(200, mapOf("status" to "miss", "estimate" to null)) }).cachedEstimate(id, "h3c", choice)
+        assertEquals(CompanionClient.CachedEstimateResult.Miss, miss)
+
+        val older = client(FakeTransport { _, _ ->
+            json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "Not found")))
+        }).cachedEstimate(id, "h3c", choice)
+        assertEquals(CompanionClient.CachedEstimateResult.Miss, older)
+
+        // Pairing without printer-handoff:use never leaves the phone.
+        val limited = v2Record().with("scopes", com.scantomake.counterpart.core.toJson(listOf("generation:health", "projects:read")))
+        val blocked = FakeTransport { _, _ -> fail("no request"); json(200, emptyMap<String, Any>()) }
+        try {
+            client(blocked, limited).cachedEstimate(id, "h3c", choice)
+            fail("expected scope-denied")
+        } catch (e: CompanionException) {
+            assertEquals("scope-denied", e.code)
+        }
+    }
+
     @Test fun printerSettingsUseTheCompanionsAuthorizedScopes() {
         assertEquals("printer-handoff:use", CompanionClient.scope("GET", "/v1/objects/printers/current/route"))
         assertEquals("printer-handoff:use", CompanionClient.scope("POST", "/v1/objects/printers/current/route"))
@@ -493,6 +556,45 @@ class CompanionClientTests {
         assertEquals("projects:write", CompanionClient.scope("POST", "/v1/objects/printers/current/default"))
         assertNull(CompanionClient.scope("GET", "/v1/objects/printers/current/default"))
         assertNull(CompanionClient.scope("POST", "/v1/objects/printers/current/default/extra"))
+    }
+
+    @Test fun extendedJsonRequestBudgetMatchesCompanionLocalControl() = runBlocking {
+        val id = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a01"
+        assertEquals(64 * 1024, CompanionClient.jsonRequestLimit("POST", "/v1/objects/$id/estimate"))
+        assertEquals(64 * 1024, CompanionClient.jsonRequestLimit("POST", "/v1/objects/$id/estimate/cached"))
+        assertEquals(64 * 1024, CompanionClient.jsonRequestLimit("POST", "/v1/objects/$id/print"))
+        assertEquals(64 * 1024, CompanionClient.jsonRequestLimit("POST", "/v1/filaments/lab"))
+        assertEquals(128 * 1024, CompanionClient.jsonRequestLimit("POST", "/v1/objects/$id/start"))
+        assertEquals(16 * 1024, CompanionClient.jsonRequestLimit("POST", "/v1/objects/$id/printer"))
+        for (method in listOf("POST", "DELETE")) {
+            assertEquals(256 * 1024, CompanionClient.jsonRequestLimit(method, "/v1/objects/$id/capture-manifest"))
+        }
+
+        val transport = FakeTransport { _, _ -> json(200, mapOf("status" to "miss")) }
+        val bigNote = "Verify spool path tension and dry box humidity. ".repeat(15)
+        val filaments = (0 until 12).map { i ->
+            mapOf(
+                "slot" to (28 + i), "colour" to "#FFFFFF", "opacity" to "translucent",
+                "material" to "PETG-TRANSLUCENT", "name" to "Tool ${i + 1} Optical PETG",
+                "filamentId" to "GFG01", "destinationId" to "h3c",
+                "manualFeedNote" to bigNote, "suggestion" to bigNote,
+            )
+        }
+        val payload = com.scantomake.counterpart.core.toJson(mapOf("destinationId" to "h3c", "filaments" to filaments)).obj!!
+        client(transport).request("POST", "/v1/objects/$id/estimate/cached", payload)
+        assertEquals(1, transport.calls.size)
+        assertTrue((transport.calls[0].request.body?.size ?: 0) > 16 * 1024)
+
+        // >64 KiB on extended routes and >16 KiB on small routes still stop before leaving the phone.
+        val blocked = FakeTransport { _, _ -> fail("oversized request must not leave the phone"); json(200, emptyMap<String, Any>()) }
+        for ((path, size) in listOf("/v1/objects/$id/estimate" to 65 * 1024, "/v1/filaments/lab" to 65 * 1024, "/v1/objects/$id/printer" to 17 * 1024)) {
+            try {
+                client(blocked).request("POST", path, com.scantomake.counterpart.core.toJson(mapOf("pad" to "a".repeat(size))).obj!!)
+                fail("expected invalid-request for $path ($size bytes)")
+            } catch (e: CompanionException) {
+                assertEquals("invalid-request", e.code)
+            }
+        }
     }
 
     /** #912: spools that are loaded but can't print now come beside the choices, from both reads, with the computer's reason. */
@@ -1149,6 +1251,31 @@ class H3cParityClientTests {
         val blocked = c.printerFilaments("h3c").unavailable.single()
         assertTrue(blocked.isExternal)
         assertEquals(FilamentOpacity.CLEAR, blocked.resolvedOpacity)
+        assertNull(blocked.libraryFilamentId)
+        val withLib = WireJson.decodeFromString<PrinterFilament>(
+            """{"slot":2,"colour":"#111111","material":"PLA Matte","name":"PLA Matte Black","filamentId":"GFA01","destinationId":"h3c","label":"AMS-3H 2","feed":"ams","libraryFilamentId":"$spool"}"""
+        )
+        val withoutLib = WireJson.decodeFromString<PrinterFilament>(
+            """{"slot":2,"colour":"#111111","material":"PLA Matte","name":"PLA Matte Black","filamentId":"GFA01","destinationId":"h3c","label":"AMS-3H 2","feed":"ams"}"""
+        )
+        assertEquals(spool, withLib.libraryFilamentId)
+        assertNull(withoutLib.libraryFilamentId)
+        assertTrue(withLib.isSameSpool(withoutLib))
+        assertFalse(withLib.toJson().containsKey("libraryFilamentId"))
+        val resumedSingle = WireJson.decodeFromString<LoadedSpools>(
+            """{"filaments":[],"resume":{"quality":"fine","strength":"strong","copies":3,"pauseBeforeLayers":[12,4],"libraryFilamentId":"$spool"}}"""
+        )
+        assertEquals("fine", resumedSingle.resume?.quality)
+        assertEquals("strong", resumedSingle.resume?.strength)
+        assertEquals(3, resumedSingle.resume?.copies)
+        assertEquals(listOf(12, 4), resumedSingle.resume?.pauseBeforeLayers)
+        assertEquals(spool, resumedSingle.resume?.libraryFilamentId)
+        val resumedMulti = WireJson.decodeFromString<ColourMapping>(
+            """{"filaments":[],"trays":[],"resume":{"quality":"draft","strength":"max","copies":2,"libraryFilamentIds":[null,"$spool"]}}"""
+        )
+        assertEquals(listOf(null, spool), resumedMulti.resume?.libraryFilamentIds)
+        val olderMenu = WireJson.decodeFromString<LoadedSpools>("""{"filaments":[]}""")
+        assertNull(olderMenu.resume)
         assertTrue(c.setPrinterSlot("h3c", 32, 1, libraryFilamentId = spool).spools!!.filaments.isEmpty())
         assertEquals("""{"amsId":32,"trayId":1,"libraryFilamentId":"$spool"}""", String(fake.calls.last().request.body!!))
         c.setPrinterSlot("h3c", external = true, nozzle = "main", clear = true)
@@ -1184,6 +1311,18 @@ class H3cParityClientTests {
         assertTrue(petg.compatibleWith(null))
         assertFalse(petg.compatibleWith("PETG-CF"))
         assertFalse(petg.compatibleWith("PLA"))
+    }
+
+    @Test fun printerServiceCanAddAndExcludeLibraryProfiles() {
+        val feeds = WireJson.decodeFromJsonElement<List<PrinterFilament>>(
+            WireJson.parseToJsonElement(contractFixture("filament-profile-ids.json").readText()))
+        val item = SpareFilament("6e205402-96f2-4492-89b8-aa05603b5913", "PA612-CF", "#202020")
+        assertTrue(item.compatibleWith(feeds[0].material, feeds[0].compatibleLibraryIds))
+        assertTrue(feeds[0].isSameSpool(feeds[0].copy(compatibleLibraryIds = emptyList())))
+        assertTrue(feeds[0].isSameSpool(feeds[0].copy(compatibleLibraryIds = null)))
+        assertFalse(feeds[0].isSameSpool(feeds[0].copy(material = "PA-GF")))
+        assertFalse(item.copy(material = "PP-CF").compatibleWith(feeds[1].material, feeds[1].compatibleLibraryIds))
+        assertTrue(item.copy(material = "PLA").compatibleWith(feeds[2].material, feeds[2].compatibleLibraryIds))
     }
 
     @Test fun profilesUseTheSameIdsForEstimatesAndPrints() {
@@ -1516,6 +1655,18 @@ class H3cParityClientTests {
         assertEquals(com.scantomake.counterpart.api.PrintReadKey("h3c", "plate-1", 11, 5), guard.start("h3c", "plate-1", 11))
     }
 
+    @Test fun choosingStandardOverridesSavedFineAndStrongFromCacheLookupThroughPrint() {
+        val standard = PrintChoice(quality = PrintQuality.Fine, strength = PrintStrength.Strong, overrideDefaults = true)
+            .copy(quality = PrintQuality.Standard, strength = PrintStrength.Standard)
+        val preview = standard.estimateBody("p1s")
+        val printing = standard.copy(sliceSha256 = "a".repeat(64), checked = true).body
+        for (field in listOf("quality", "strength")) {
+            assertEquals(JsonPrimitive("standard"), preview[field])
+            assertEquals(preview[field], printing[field])
+            assertNull(PrintChoice().estimateBody("p1s")[field])
+        }
+    }
+
     @Test fun explicitCopiesOneIsSentOnBothEstimateAndPrint() {
         val filament = PrinterFilament(28, "#1188CC", "PLA", "Blue PLA", "GFA00", "h3c")
         assertEquals(1, com.scantomake.counterpart.api.PrintPreview.effectiveCopies(slicedOriginal = false, offersCopies = true, copies = 1))
@@ -1643,5 +1794,38 @@ class H3cParityClientTests {
         assertNull(ownStart.quality)
         assertNull(ownStart.strength)
         assertEquals(2, ownStart.copies)
+    }
+
+    @Test fun printControlFilamentAndCameraDeadlinesOutliveCompanionBudgets() = runBlocking {
+        val fake = FakeTransport { req, _ ->
+            when {
+                req.url.endsWith("/filaments") -> json(200, mapOf("filaments" to emptyList<Any>()))
+                req.url.endsWith("/colour-mapping") -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                req.url.endsWith("/slot") -> json(200, mapOf("spools" to mapOf("filaments" to emptyList<Any>())))
+                req.url.contains("/presets") -> json(200, mapOf("presets" to emptyList<Any>(), "fallbackDefaults" to emptyMap<String, Any>()))
+                req.url.endsWith("/import") -> json(200, mapOf("spools" to emptyList<Any>(), "imported" to 0))
+                req.url.contains("/camera.jpg") -> HttpReply(200, byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0xd9.toByte()))
+                else -> json(200, mapOf("object" to mapOf("id" to id, "createdAtMs" to 1, "updatedAtMs" to 2, "state" to "ready", "photos" to emptyList<Any>(), "passes" to emptyList<Any>())))
+            }
+        }
+        val c = client(fake)
+        c.control(id, CompanionClient.PrintControl.Pause)
+        assertEquals(CompanionClient.CONTROL_TIMEOUT_MS, fake.calls.last().request.timeoutMs)
+        assertEquals(740_000L, CompanionClient.CONTROL_TIMEOUT_MS)
+        assertEquals(190_000L, CompanionClient.PLATE_TIMEOUT_MS)
+        c.filaments(id)
+        assertEquals(CompanionClient.SHEET_FILAMENTS_TIMEOUT_MS, fake.calls.last().request.timeoutMs)
+        c.colourMapping(id)
+        assertEquals(CompanionClient.SHEET_FILAMENTS_TIMEOUT_MS, fake.calls.last().request.timeoutMs)
+        c.printerFilaments("h3c")
+        assertEquals(CompanionClient.FILAMENT_TIMEOUT_MS, fake.calls.last().request.timeoutMs)
+        c.setPrinterSlot("h3c", amsId = 0, trayId = 0, clear = true)
+        assertEquals(CompanionClient.FILAMENT_TIMEOUT_MS, fake.calls.last().request.timeoutMs)
+        c.filamentPresets("h3c")
+        assertEquals(CompanionClient.FILAMENT_TIMEOUT_MS, fake.calls.last().request.timeoutMs)
+        c.importFilamentPresets("h3c")
+        assertEquals(CompanionClient.FILAMENT_TIMEOUT_MS, fake.calls.last().request.timeoutMs)
+        c.camera(projectId = id)
+        assertEquals(30_000L, fake.calls.last().request.timeoutMs)
     }
 }
