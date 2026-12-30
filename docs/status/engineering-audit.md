@@ -4,15 +4,11 @@
 
 ## A useful counterexample
 
-The phone stand looks identical in all three cases below. The example carries a [249 g phone](https://support.apple.com/en-us/148591). One load case adds a 1.5 N press. The calculation keeps the geometry, payload and each printed piece’s centre of mass fixed and varies only the effective density of the print.
+The phone stand in the cookbook used to pass. At a solid 93.87 g it stayed upright, and the report added that it would tip below 51.01 g. Bambu Studio's stock 0.20 mm profile slices that same model at 44.3 g on an X1C and 44.1 g on an A1. The version most people would print was the version that tipped.
 
-| Assumed density | Printed mass | Result under the modelled cases |
-| --- | ---: | --- |
-| Solid PLA reference, 1.24 g/cm³ | 93.87 g | Stays upright under the press |
-| 0.80 g/cm³ | 60.56 g | Stays upright under the press |
-| 0.60 g/cm³ | 45.42 g | Tips under the press |
+The engine now weighs a light everyday slice as well as the solid model. It assumes 0.8 mm of shell and 15% infill, which came within about 8% of eight real slices. If a part only stands because it is heavy, `ready` stays false and the report gives the mass it needs. The stand has a deeper foot and slices at 48.4 g. In the modelled cases it stays upright on the phone's weight alone.
 
-For this geometry (after flaring the lower neck so both hooks start fully on the back panel rather than in mid-air), the estimated lower boundary is **51.01 g** (51.35 g on the pre-flare neck). The calculation cannot tell where the slicer puts material. A different distribution of walls, infill or ballast moves the centre of mass. Sliding and twisting still need friction evidence. To reproduce the scenarios, run `phone_stand` unchanged, then add a `material_densities` entry for PLA to `PURPOSE` with each hypothetical density and label its source as a sensitivity case. These are hypothetical effective densities. The infill percentage alone cannot determine the printed mass.
+The model cannot tell where the slicer puts material, and sliding still needs friction evidence.
 
 ## What the regression tests challenge
 
@@ -39,7 +35,7 @@ The test names below refer to the `tests` directory of either printer MCP. The t
 | Put magnets in stock and request a child-accessible closure. | Exclude magnetic options from the shortlist. For a flush, tool-free release, check recessed access. High-cycle and shear requirements add explicit life and load-path checks. | `architecture-inventory.test.mjs` |
 | Add a second TPU grade to the inventory of a printer with one shared nozzle. | Keep the feasible single-grade recipe with different wall thicknesses. A rigid and flexible seam still needs its two materials. Count a tool accepting either filament diameter only once. | `printed-joint-recipes.test.mjs`, `architecture-inventory.test.mjs` |
 | Try nesting the divided organizer trays by just 1 mm. | The divider intersects the second tray’s floor by 142.5 mm³. The open version clears at this depth. | `cad-examples.test.mjs` |
-| Round the cable clip tips after setting the opening angle. | Measure the finished solids. The original 3.6 mm request produced 4.08 mm. The corrected default is 4.6 mm for a 5 mm cable, or 0.2 mm nominal travel per lip. | `cad-examples.test.mjs` |
+| Round the cable clip tips after setting the opening angle. | Measure the finished solids. The original 3.6 mm request produced 4.08 mm. The mouth now follows the cable size and is 4.7 mm for a 5 mm cable, or 0.15 mm travel per lip and about 2% strain. | `cad-examples.test.mjs` |
 
 ### Second-pass audit additions
 
@@ -53,6 +49,26 @@ The test names below refer to the `tests` directory of either printer MCP. The t
 | Feed G-code with 0.0005 mm `G2`/`G3` micro-arcs, `M620..M621` purge moves, variable-layer-height interleaved weaves, transverse sparse infill, or a body floating at `Z = 0.20 mm`. | Avoid 360° micro-arc wraparound and false purge bridges, preserve interleaved weave transitions, downgrade transverse infill to `sensitivity_only` with an explicit flag, and detect low-Z floating bodies (`plate_mm = 0.15`). | `pass2-engineering-audit.test.mjs`, `slicer/manufacturing-check.test.mjs`, `beam-evidence.test.mjs`, `section-probe.test.mjs`, `floating-regions.test.mjs` |
 | Mark a CAD run `final: true` while `bodies` reports `below_bed`, unseated `above_bed`, `severed`, or `print_in_place` with `fused` parts. | Refuse final selection and set `ready: false` / `final_refused` in both MCPs' `cad-engine` while accepting seated stacked bodies (`rests_on`); Counterpart enforces `ready` and `final_refused`. | `cad-engine.test.mjs`, `services/companion/tests/pass2-gates.test.mjs` |
 | Inspect cookbook bed geometry, spring kinks, and material metadata. | Replace overhanging circular bed fillets with 45° bed chamfers and flat contact strips (`broom_grip`, `desk_edge_cable_holder`, `threaded_jar`, `desk_clamp_hook`, `hinged_box`, `swept_hook`, `wall_hook`, `spring_grip_mount`), use exact `G1` tangent transitions on `trigger_capo`'s hairpin, keep `plant_pot` rim transitions <= 45°, fix `Generic PC`/`PA-CF`/`PE-CF` densities, and exclude `0.2 mm` nozzles on abrasive PLA Glow/Galaxy/Metal. | `pass2-engineering-audit.test.mjs`, `cad-examples.test.mjs`, `cad-materials.test.mjs` |
+
+### Third-pass audit additions
+
+All of these are in `pass3-engineering-audit.test.mjs` in both printer servers. Seventeen of its 18 tests fail on the code before this pass.
+
+| Challenge | Expected behaviour |
+| --- | --- |
+| Hold a disc magnet against a steel plate. | The ideal formula reads 23–34% above twelve ratings published by supermagnete.de. The estimate now includes a contact allowance and stays at or below all twelve. |
+| Use a named magnet grade in a warm place. | Lower the weak end by Arnold's reversible coefficient. Treat 60 °C as the limit for plain N52 and N55. |
+| Ask whether an indoor nylon arm is stiff enough. | Use damp specimens as well as dried ones. When a grade has only dried data, a pass becomes `check_conditions`. |
+| Load a Z-printed PLA Silk arm to 28.8 MPa while it stays inside its travel limit. | Compare root stress with the published 21 ± 5 MPa and say that it can break first. |
+| Screw a hook to a wall with no screw hole, or put both screws at the bottom. | Ask for the hole. Report the pull on the most loaded screw, 167 N for an 8 kg bag on that hook. |
+| Draw a pot partly inside the wall, or press a 22 mm bearing into a 21.2 mm PLA bore. | Refuse both. |
+| Describe a dish for car keys. | Treat it as furniture. It does not need crash or dashboard-heat checks. |
+| Print a 2° to 10° underside, a round hole, and a small closed room. | Flag the slope over its whole length, pass the hole, and give the room's true width. |
+| Slice a 10 mm hole through 20 mm of plastic, or a wide table top. | Measure the gap to supported material. The old check reported path length, up to 7,664 mm for the table. |
+| Slice an 8-wall flange, a block floating 0.3 mm from its neighbour, and an 80° vase. | Report the flange as a hanging ledge, refuse the block, and flag the vase. |
+| Change the size of the hinged box, jar, cable clip or capo. | The lid clears the box or the size is refused, the jar thread engages by about 207°, and the capo spring keeps its length when bent. |
+
+The toolpath changes were compared on 268 real slices of known shapes. A 20 mm bridge reads 19.8–20.1 mm and a 3 mm lip reads 3.02 mm.
 
 ## Independent checks
 
