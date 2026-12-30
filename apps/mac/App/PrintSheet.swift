@@ -339,17 +339,18 @@ struct PrintPreviewRequest: Equatable {
     let settings: PrintSettings
     let filaments: [PrinterFilament]
     let mappingVersion: String?
+    let profileKey: String
     let retry: Int
 
     /// Slice inputs excluding manual pause layers and retry counter, so editing pauses keeps the known layer count.
     var withoutPauses: PrintPreviewRequest {
         var stripped = settings
-        stripped.pauseBeforeLayers = nil
+        stripped.pauseBeforeLayers = []
         return PrintPreviewRequest(
             inventory: inventory, ready: ready, settingsServed: settingsServed,
             offersQuality: offersQuality, offersStrength: offersStrength, offersCopies: offersCopies,
             offersPauses: offersPauses, printsWithOwnSettings: printsWithOwnSettings, slicedOriginal: slicedOriginal,
-            settings: stripped, filaments: filaments, mappingVersion: mappingVersion, retry: 0
+            settings: stripped, filaments: filaments, mappingVersion: mappingVersion, profileKey: profileKey, retry: 0
         )
     }
 }
@@ -497,6 +498,10 @@ private struct ProjectPrintSheet: View {
         let ids = mapping.filaments.map { chosenProfile(part: $0)?.id }
         return ids.contains { $0 != nil } ? ids : nil
     }
+    /// The chosen library filaments whole, not only their ids: settings edited elsewhere need a new preview and layer count.
+    private var profileKey: String {
+        published ? (mapping?.filaments ?? []).map { String(describing: chosenProfile(part: $0)) }.joined(separator: "|") : String(describing: chosenProfile)
+    }
     /// The current model's file version (a correction rewrites the same file), or the project's when it can't be read.
     private var modelVersion: Double { object.modelURL.map { FileVersion.of($0, else: object.updatedAtMs) } ?? object.updatedAtMs }
 
@@ -523,7 +528,7 @@ private struct ProjectPrintSheet: View {
                      settingsServed: settingsServed, offersQuality: offersQuality, offersStrength: offersStrength,
                      offersCopies: offersCopies, offersPauses: offersPauses, printsWithOwnSettings: object.printsWithOwnSettings,
                      slicedOriginal: slicedOriginal, settings: settings, filaments: published ? chosenSpoolPerColour ?? [] : [],
-                     mappingVersion: mapping?.modelVersion, retry: previewRetry)
+                     mappingVersion: mapping?.modelVersion, profileKey: profileKey, retry: previewRetry)
     }
 
     var body: some View {
@@ -655,9 +660,9 @@ private struct ProjectPrintSheet: View {
             checkingCache = false
             if previewMode == .sliced { previewMode = .color }
         }
-        .onChange(of: estimate?.layers, initial: true) { _, layers in
-            if let layers, layers > 1, let presentedPreview {
-                lastLayerCount = (presentedPreview.withoutPauses, layers)
+        .onChange(of: presentedPreview, initial: true) { _, presented in
+            if let presented, let layers = estimate?.layers, layers > 1 {
+                lastLayerCount = (presented.withoutPauses, layers)
             }
         }
         // Reuse an already-sliced file or a verified cached slice for these exact choices without forcing "Slice to Print".
@@ -877,10 +882,12 @@ private struct ProjectPrintSheet: View {
     }
 
     private static let maxPauses = 16
+    /// Room for another pause after the last one.
+    private var canAddPause: Bool { pauseItems.count < Self.maxPauses && (pauses.max() ?? 1) < (layerCount ?? 100_000) }
 
     @ViewBuilder private var pauseRows: some View {
         Text("Manual layer stops").font(.subheadline.weight(.semibold))
-        ForEach($pauseItems) { $row in
+        ForEach(Array($pauseItems.enumerated()), id: \.element.id) { index, $row in
             HStack(spacing: 6) {
                 Text("Before layer")
                 TextField("Layer", value: $row.layer, format: .number.grouping(.never))
@@ -899,6 +906,7 @@ private struct ProjectPrintSheet: View {
                 }
                 Stepper("Before layer \(row.layer)", value: Binding(get: { row.layer }, set: { row.layer = $0; userEditedPauses = true }), in: 2...(layerCount ?? 100_000))
                     .labelsHidden()
+                    .accessibilityIdentifier("pause-\(index)")
                 Spacer(minLength: 4)
                 Button { pauseItems.removeAll { $0.id == row.id }; userEditedPauses = true } label: { Image(systemName: "minus.circle.fill") }
                     .buttonStyle(.borderless).foregroundStyle(.secondary).accessibilityLabel("Remove this pause")
@@ -906,7 +914,7 @@ private struct ProjectPrintSheet: View {
             .foregroundStyle(layerCount.map { row.layer > $0 } == true ? .red : .primary)
         }
         // Print takes at most 16 pauses (PrintSettingsSchema.pauseBeforeLayers).
-        if pauseItems.count < Self.maxPauses {
+        if canAddPause {
             Button(pauseItems.isEmpty ? "Add a layer stop" : "Add another stop") {
                 let next = (pauses.max() ?? 1) + 1
                 pauseItems.append(PauseRow(layer: min(next, layerCount ?? next)))

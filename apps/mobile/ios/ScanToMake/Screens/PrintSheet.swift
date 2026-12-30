@@ -592,8 +592,8 @@ private struct ProjectPrintSheet: View {
                     .id("top")
                 }
                 .onChange(of: problem) { _, now in if now != nil { withAnimation { scroll.scrollTo("top", anchor: .top) } } }
-                .onChange(of: estimate?.layers, initial: true) { _, layers in
-                    if let layers, layers > 1 { lastLayerCount = (layerEstimateKey, layers) }
+                .onChange(of: estimate.map { "\($0.sliceSha256 ?? ""):\($0.layers ?? 0)" }, initial: true) { _, _ in
+                    if let layers = estimate?.layers, layers > 1 { lastLayerCount = (layerEstimateKey, layers) }
                 }
                 // The bar belongs to this scroll view: its content insets above it and fades under it.
                 .scrollEdgeEffectStyle(.soft, for: .bottom)
@@ -1813,7 +1813,9 @@ private struct ProjectPrintSheet: View {
     /// The model, printer and settings an estimate is for. Only an estimate for exactly these is shown. The design too:
     /// another one can be the very same plate of the same file. The chosen spools are part of it, so changing one drops the
     /// old estimate and slices again.
-    private var layerEstimateKey: String { "\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(design ?? "")#\(destinationId)#\(canPrepare)#\(quality)#\(strength)#\(resolvedCopies.map(String.init) ?? "profile")#\(published ? mappingSignature : "")#\(published ? mapping?.modelVersion ?? "" : "")#\(published ? "" : String(describing: printColour))#\(profileKey)" }
+    private var effectiveQuality: PrintQuality { !slicedOriginal && printer?.offersQuality == true ? quality : .standard }
+    private var effectiveStrength: PrintStrength { !slicedOriginal && printer?.offersStrength == true ? strength : .standard }
+    private var layerEstimateKey: String { "\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(design ?? "")#\(destinationId)#\(canPrepare)#\(slicedOriginal)#\(effectiveQuality)#\(effectiveStrength)#\(resolvedCopies.map(String.init) ?? "profile")#\(published ? mappingSignature : "")#\(published ? mapping?.modelVersion ?? "" : "")#\(published ? "" : String(describing: printColour))#\(profileKey)" }
     private var estimateKey: String { "\(layerEstimateKey)#\(offersPauses ? pauses.map(String.init).joined(separator: ",") : "")" }
     private var estimateLoadKey: String { "\(estimateKey)|\(settled)|\(completedReads)" }
     /// The slice estimate on screen: always for these settings, or pending.
