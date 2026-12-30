@@ -115,7 +115,7 @@ test('a changed check or input seals its own revision even when no triangle move
   assert.deepEqual(kept, ['insert-1', 'insert-1', 'insert-2']);
 });
 
-test('a record with a changed source, payload or verdict never accompanies the kept design', async t => {
+test('a changed design or snapshot cannot become a checked model or overwrite an earlier version', async t => {
   for (const [why, change] of Object.entries({
     'script': d => { d.script += ' changed'; },
     'parameters': d => { d.parameters.width++; },
@@ -124,6 +124,22 @@ test('a record with a changed source, payload or verdict never accompanies the k
     'missing scan': d => { delete d.inputs.insert; },
     'mesh': (_, r) => { r.stl_sha256 = sha256('new stl'); },
     'plates': (_, r) => { r.three_mf_sha256 = sha256('new 3mf'); },
+    'extra scan': d => { d.inputs.extra = 'uninspected'; },
+  })) {
+    const changed=checked(platedDesign(),{change});
+    const f=await setup(t,[changed]);
+    assert.equal((await f.shown()).current,undefined,why);
+    const original=checked(platedDesign());
+    const retry=await setup(t,[original,changed]);
+    await retry.correct('Check the geometry again');
+    const kept=await retry.shown();
+    assert.deepEqual(kept.current.designChecks,original.receipt.design_checks,why);
+    assert.equal(kept.versions.length,1,why);
+  }
+});
+
+test('a changed report never accompanies the intact design', async t => {
+  for (const [why, change] of Object.entries({
     'conditions': (_, r, c) => { c.conditions = ['12 N']; },
     'status': (_, r, c) => { c.findings[1].status = 'checked'; },
     'missing issue': (_, r, c) => { c.findings.pop(); },
@@ -155,13 +171,16 @@ test('a failed redesign with a malformed manifest never overwrites the kept mesh
   assert.deepEqual((await f.shown()).current.designChecks, first.receipt.design_checks, 'untouched mesh keeps its own verified checks');
 });
 
-test('tampering with a kept STL, script, or input invalidates stored checks on get and duplicate', async t => {
+test('tampering with a kept STL, STEP, script or input invalidates stored checks on get and duplicate', async t => {
   for (const [why, tamper] of Object.entries({
     'kept STL': async dir => { await writeFile(join(dir, 'current', 'model.stl'), STL + '\n# tampered\n'); },
+    'kept STEP': async dir => { await writeFile(join(dir, 'current', 'design', 'touched.step'), 'different bore'); },
     'kept script': async dir => { await writeFile(join(dir, 'current', 'design', 'touched.py'), '# tampered script'); },
     'kept input': async dir => { await writeFile(join(dir, 'current', 'design', 'inputs', 'insert.stl'), 'tampered-insert'); },
   })) {
     const first = checked(platedDesign(['stand', 'pads'], NAMES));
+    first.step = 'the inspected solid';
+    first.receipt.step_sha256 = sha256(first.step);
     const f = await setup(t, [first]);
     const dir = f.store.dir(f.object.id);
     // Warm the verification cache on an untampered project and verify duplicate preserves valid checks.

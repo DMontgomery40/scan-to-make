@@ -1,6 +1,7 @@
 #!/bin/bash
 # Build the iPhone app (Release configuration, development signing) from a clean commit on
-# origin/main and install it on a USB-connected iPhone without uninstalling (projects and pairing stay).
+# origin/main by default. A logged STM_TRUNK_OVERRIDE allows a local development install.
+# Install in place over USB or a paired network connection so projects and pairing stay.
 #
 #   apps/mobile/scripts/install-iphone.sh            # David's iPhone, build number = UTC yyyymmddhhmm
 #   STM_IPHONE_DEVICE=<udid> BUILD_NUMBER=<n> RELEASE_DIR=/abs/out apps/mobile/scripts/install-iphone.sh

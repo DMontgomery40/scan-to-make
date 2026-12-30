@@ -5,6 +5,7 @@ import {z} from 'zod';
 import {CompanionSettingsSchema, CompanionSettingsPatchSchema, type CompanionSettings, type CompanionSettingsPatch} from '@scan-to-make/contracts/counterpart';
 import {filamentOpacitySchema, filamentSlicerSettingsSchema} from '@scan-to-make/printer-handoff';
 import {InvalidStateError} from './objects/errors.js';
+import {labState, type LabState} from './objects/material-lab.js';
 import {normalizeLibraryColour} from './objects/filament-library.js';
 
 // Saved filament library entries carry real slicer profile settings, opacity
@@ -106,6 +107,21 @@ export class CompanionSettingsStore {
     }
   }
 
+  async lab(): Promise<LabState> {
+    await this.load();
+    const saved = labState.safeParse(this.#document.materialLab ?? {enabled:false, records:[]});
+    if (!saved.success) throw new InvalidStateError('The saved measurements could not be read. The library is unchanged.');
+    return saved.data;
+  }
+  changeLab(change:(previous:LabState)=>LabState): Promise<LabState> {
+    const write = this.#writing.catch(()=>undefined).then(async ()=>{
+      const next = labState.parse(change(await this.lab()));
+      await this.#replace({...this.#document,materialLab:next});
+      return structuredClone(next);
+    });
+    this.#writing = write;
+    return write;
+  }
   async spares(): Promise<SpareFilament[]> {
     await this.load();
     const parsed = library.safeParse(this.#document.spareFilaments ?? []);

@@ -1,3 +1,4 @@
+import {modelTransport} from '../dist/provider-stream.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
@@ -10,6 +11,15 @@ import {ObjectService} from '../dist/objects/service.js';
 import {createObjectRoutes} from '../dist/objects/http.js';
 import {createControlDispatcher} from '../dist/local-control-services.js';
 import {tempDir} from './support/temp.mjs';
+
+test('slot temperature declarations keep the selected point and reject inverted partial ranges', async () => {
+  const {buildSetAmsSlotArgs} = await import('../dist/objects/filament-library.js');
+  const slot = settings => buildSetAmsSlotArgs({external:true}, {material:'PC', colour:'#FFAABB',basePreset:'PC',settings});
+  const chosen = slot({nozzleTemp:270});
+  assert.deepEqual([chosen.nozzle_temp_min,chosen.nozzle_temp_max],[270,270]);
+  assert.throws(()=>slot({nozzleTempMin:240,nozzleTemp:220}),/below the minimum/);
+  assert.throws(()=>slot({nozzleTempMax:240,nozzleTemp:250}),/below the minimum/);
+});
 
 function cubeStl() {
   return Buffer.from([
@@ -218,7 +228,7 @@ async function setupHarness(t, opts = {}) {
     companionVersion: 'test',
     objects: service,
   });
-  return {root, service, settings, store, baseUrl, dispatch, calls, events};
+  return {root, service, settings, store, baseUrl, dispatch, calls, events, runner};
 }
 
 test('Filament Library stores real slicer settings, opacity (translucent/clear), stays backwards-compatible, and rejects bad ranges', async t => {
@@ -734,7 +744,7 @@ test('Anthropic label requests force finish and refuse another tool without a fo
   const request={cwd,visionImage:'spool.jpeg',mcpConfig:{mcpServers:{}},args:['--tools','','Read the label']};
   const options={access:{kind:'api',provider:'anthropic',model:'fixture',keyEnv:'MODEL_SECRET'},env:{MODEL_SECRET:'fixture-key'}};
   const seen=[];
-  t.mock.method(globalThis,'fetch',async (_url,init)=>{
+  t.mock.method(modelTransport,'request',async (_url,init)=>{
     seen.push(JSON.parse(init.body));
     return Response.json({content:[{type:'tool_use',id:'1',name:seen.length===1?'finish':'read_file',input:label}]});
   });
@@ -745,4 +755,58 @@ test('Anthropic label requests force finish and refuse another tool without a fo
   assert.ok((await runProjectModel(request,options)).resultEvent.is_error);
   assert.ok((await runProjectModel({...request,args:['Read the label']},options)).resultEvent.is_error);
   assert.equal(seen.length,2);
+});
+
+test('show and print the engine-selected profiles, reject stale or malformed choices',async t=>{
+  const {service,store,runner,calls}=await setupHarness(t);
+  const created=await store.create('Project A');
+  await store.addFile(created.id,'current','model.stl',cubeStl());
+  await store.update(created.id,o=>({...o,state:'ready',printerDestinationId:'h3c-1',
+    current:{model:'current/model.stl',renders:[],summary:'Project B',engine:'code'}}));
+  const [chosen]=await service.spareFilaments({save:{material:'PETG',colour:'#07ABC1',name:'Workshop teal',notes:'Do not send this note'}});
+  const [second]= (await service.spareFilaments({save:{material:'PETG',colour:'#060709',name:'Another spool'}})).filter(s=>s.id!==chosen.id);
+  let exclude=false;
+  runner.feedCompatibility=async({loaded,sparesOnHand})=>{
+    assert.equal(sparesOnHand.length,2);
+    assert.equal(loaded[0].material,'PETG');
+    assert.equal(JSON.stringify(sparesOnHand).includes('Do not send this note'),false);
+    return {status:'feed_classes',indices:loaded.map((_,i)=>i||exclude?[]:[sparesOnHand.findIndex(s=>s.name===chosen.name)])};
+  };
+  for(const menu of [await service.printerFilaments('h3c-1'),await service.filamentMenu(created.id)]) {
+    const rows=JSON.parse(JSON.stringify(menu)).filaments;
+    assert.deepEqual(rows.find(s=>s.slot===32).compatibleLibraryIds,[chosen.id]);
+    assert.deepEqual(rows.find(s=>s.slot!==32).compatibleLibraryIds,[]);
+    assert.equal(JSON.stringify(rows).includes('Workshop teal'),false);
+  }
+  await service.estimate(created.id,{libraryFilamentId:chosen.id});
+  assert.equal(calls.estimate.length,1);
+  await assert.rejects(service.estimate(created.id,{libraryFilamentId:second.id}),/can’t be used/);
+  exclude=true;
+  await assert.rejects(service.estimate(created.id,{libraryFilamentId:chosen.id}),/can’t be used/);
+  runner.feedCompatibility=async()=>({status:'feed_classes',indices:[[99]]});
+  const fallback=await service.filamentMenu(created.id);
+  assert.ok(fallback.filaments.length>0 && fallback.filaments.every(t=>t.compatibleLibraryIds.length===0));
+  await assert.rejects(service.estimate(created.id,{libraryFilamentId:chosen.id}),/could not check library profiles/);
+  assert.equal(calls.estimate.length,1);
+});
+
+test('exact material takes precedence over a generic preset for legacy printers',async()=>{
+  const {matchPresetForMaterial}=await import('../dist/objects/filament-library.js');
+  for(const [broad,exact] of [['PP','PP-CF'],['TPU','TPU-AMS'],['PC','PC-ABS'],['PLA','PLA Matte']]) {
+    const presets=[{material:broad,source:'system',displayName:'Generic '+broad},{material:exact,source:'user',displayName:'Mine'}];
+    assert.equal(matchPresetForMaterial(presets,exact),presets[1]);
+  }
+});
+
+test('library compatibility uses strand size and tool flow without confusing them with nozzle diameter',async()=>{
+  const {checkLibraryProfiles}=await import('../dist/objects/filament-library.js');
+  const feeds=[{material:'TPU',nozzle:{diameter:.4,flow:'tpu285'}}];
+  const saved=[{id:'6e205402-96f2-4492-89b8-aa05603b5913',material:'TPU',settings:{diameterMm:2.85}}];
+  const runner={feedCompatibility:async q=>{
+    assert.deepEqual(q.loaded,[{material:'TPU',toolFlow:'tpu285'}]);
+    assert.equal(q.sparesOnHand[0].strandMm,2.85);
+    return {status:'feed_classes',indices:[[0]]};
+  }};
+  const [filtered]=await checkLibraryProfiles(runner,feeds,saved);
+  assert.deepEqual(filtered.compatibleLibraryIds,[saved[0].id]);
 });

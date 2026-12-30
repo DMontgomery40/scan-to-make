@@ -93,10 +93,19 @@ class TrunkGuardTests(unittest.TestCase):
         done = self.guard(STM_TRUNK_OVERRIDE='simulator repro of KAN-1')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('OVERRIDE for local debugging only', done.stderr)
+        self.assertIn('Local installation on your own development devices is allowed', done.stderr)
         line = self.log.read_text()
         self.assertIn('reason=simulator repro of KAN-1', line)
         self.assertIn('head=' + self.git('rev-parse', 'HEAD'), line)
         self.assertIn('branch=feature', line)
+
+    def test_distribution_refuses_developer_overrides_even_on_clean_main(self):
+        for path in ('apps/mobile/scripts/prepare-testflight.sh', 'apps/mac/scripts/release.sh'):
+            with self.subTest(path=path):
+                done = self.run_script(path, STM_TRUNK_OVERRIDE='local phone and Mac')
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn('cannot be used for distribution', done.stderr)
+                self.assert_lane_untouched(path)
 
     def test_every_build_and_install_script_refuses_a_side_trunk_before_doing_work(self):
         self.git('checkout', '-q', '-b', 'feature'); self.commit('side trunk')
@@ -119,6 +128,9 @@ class TrunkGuardTests(unittest.TestCase):
     def test_scripts_that_take_the_lane_refuse_bad_arguments_before_queueing(self):
         # Past the trunk guard (override), each refusal below is the script's own check. It must come before the
         # script takes the lane: a refused run never waits in the queue or holds a slot.
+        # The real Payload is a generated build directory. Model its ignore rule in this fixture.
+        (self.work / '.git/info').mkdir(exist_ok=True)
+        (self.work / '.git/info/exclude').write_text('/apps/mac/Payload/\n')
         node = self.work / 'apps/mac/Payload/node/bin/node'
         release = dict(DEVELOPER_ID_APPLICATION='x', NOTARY_PROFILE='x', SPARKLE_PUBLIC_KEY='x', SPARKLE_FEED_URL='https://x',
                        SPARKLE_BIN='x', RELEASE_DOWNLOAD_URL='https://x', BUILD_NUMBER='1', MAC_PROVISIONING_PROFILE='x')
@@ -147,7 +159,9 @@ class TrunkGuardTests(unittest.TestCase):
                     node.parent.mkdir(parents=True, exist_ok=True); node.write_text('#!/bin/sh\n'); node.chmod(0o755)
                 elif node.exists():
                     node.unlink()
-                done = self.run_script(path, STM_TRUNK_OVERRIDE='lane test', STM_TRUNK_NO_FETCH='1', **env)
+                # Distribution scripts reject overrides. Keep their argument checks meaningful on clean main.
+                extra = {'STM_TRUNK_OVERRIDE': 'lane test'} if path == iphone else {}
+                done = self.run_script(path, STM_TRUNK_NO_FETCH='1', **extra, **env)
                 self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertNotIn('trunk_guard: refusing', done.stderr)  # Past the guard: the script refused on its own.
                 self.assert_lane_untouched(path)

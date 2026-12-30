@@ -384,7 +384,7 @@ test('an unavailable, unverified or slow code engine never opens Fusion, even fo
         answer ? [...CAD_TOOLS, ...LEGACY_TOOLS] : LEGACY_TOOLS);
       const stages = [];
       await assert.rejects(runTouchup({root, objectId: 'o', handoff, kind, photos: [], scan: [], claudePath: '/c',
-        instructions: 'A hook', onStage: (...args) => stages.push(args)}, {...check,
+        instructions: 'A hook', onStage: (...args) => stages.push(args)}, {...check, codeLockPath: join(root, 'code.lock'),
         run: async () => assert.fail('worker started')}),
         answer ? /engine isn't ready.*Settings/ : /Update .* in Settings/);
       assert.deepEqual(stages, [['preparing', 'code']]);
@@ -564,7 +564,7 @@ test('the composed rules for a code pass: the MCP\'s cad_design prompt plus only
     assert.doesNotMatch(rules, /\(01\.stl, 02\.stl/, `${name}: Counterpart keeps every run as a checkpoint itself`);
     assert.match(rules, /mark the run of the whole model you select as the result so far final/, `${name}: the worker marks the selected run final`);
     assert.match(rules, /Never mark final a run that measures or prepares the scan/, `${name}: measuring runs never become the model`);
-    assert.match(rules, /orientation the object is used in/, `${name}: exported as it is used`);
+    assert.match(rules, /orientation it should print on the bed/, `${name}: exported in print orientation`);
   }
   assert.ok(fit.includes(RULE_SECTIONS.newDesign) && fit.includes(RULE_SECTIONS.fitSizes));
   assert.equal(fit.includes(RULE_SECTIONS.captured), false);
@@ -676,8 +676,11 @@ test('a code pass never touches a desktop app: it converts the capture, reads ca
   let copied;
   await runTouchup({root, objectId: 'obj', scan: [model], photos: [], handoff, claudePath: '/c', instructions: 'A holder', note: 'Make it 1 mm taller', currentModel: true, kind: 'fit',
     design: {script: join(saved, 'touched.py'), parameters: join(saved, 'touched.parameters.json'), inputs: join(saved, 'touched.inputs.json')}},
-  {...deps, run: async (inv, pass) => {
+  {...deps, guidance:async()=>({design:'D',cad:'C',slicing:'S',scoped:true,revisionSource:true}), run: async (inv, pass) => {
     const design = join(pass.dir, 'design');
+    assert.equal(inv.mcpConfig.mcpServers.printer.env.COUNTERPART_PASS_SOURCE,join(design,'touched.py'));
+    assert.match(inv.args.at(-1),/cad_read_source/);
+    assert.doesNotMatch(inv.args.at(-1),/cup_h/,'only fetch source on demand');
     copied = {script: await readFile(join(design, 'touched.py'), 'utf8'), parameters: await readFile(join(design, 'touched.parameters.json'), 'utf8'),
       inputs: JSON.parse(await readFile(join(design, 'touched.inputs.json'), 'utf8')), mesh: await readFile(join(design, 'inputs', 'mesh.obj'), 'utf8')};
     assert.deepEqual(copied.inputs, {scan: join(design, 'inputs', 'mesh.obj')});
@@ -794,4 +797,23 @@ test('a queued design refreshes expired tools and the cold retry cannot reuse an
   assert.deepEqual(received[0].printer,fresh);
   assert.equal(received[0].sparesOnHand[0].material,'TPU');
   assert.deepEqual(received[1],{printer:{...base,inventory:'unknown'},sparesOnHand:[]});
+});
+
+test('unbounded design work with or without extended verification keeps the intended process',async()=>{
+  const root=await tempDir('touchup-verification-');
+  const suggestedProcess={goals:['clear-through']};
+  const {client}=bridge({cad_status:cadStatus(true)},CAD_TOOLS);
+  for(const [extendedVerification,processIntent] of [[false,undefined],[true,undefined],[true,{goals:['diffuser']}]]){
+    let budget;
+    const result=await runTouchup({root,objectId:'assembly',scan:[],photos:[],handoff,claudePath:'/c',instructions:'A window',kind:'fit'},{
+      client,codeLockPath:join(root,'code.lock'),
+      guidance:async()=>({design:'D',slicing:'S',cad:'C',extendedVerification,suggestedProcess}),
+      run:async(_inv,pass,options)=>{
+        budget=options.maxToolCalls;
+        return {status:'done',model:join(pass.outDir,'touched.stl'),renders:[],checkpoints:[],stats:{seconds:1,toolCalls:1},processIntent};
+      }
+    });
+    assert.equal(budget,undefined);
+    assert.deepEqual(result.processIntent,processIntent??suggestedProcess);
+  }
 });

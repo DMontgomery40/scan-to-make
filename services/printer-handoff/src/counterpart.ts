@@ -19,7 +19,7 @@ export const counterpartPrinterInfoSchema = z.object({
   live: z.boolean().optional().catch(undefined),
   /** Only pass workers require these names. A missing declaration must leave monitoring available. */
   designPrompts: z.object({
-    design: promptName, slicing: promptName, cad: promptName.optional(),
+    design: promptName, slicing: promptName, cad: promptName.optional(), pass:promptName.optional(),
     onDemandTool: z.literal('design_guidance'),
     onDemand: z.array(z.object({name: promptName, when: z.string().trim().min(1).max(512)})).max(64),
   }).optional().catch(undefined),
@@ -69,10 +69,17 @@ const designFacts = z.object({
   volumeMm:z.tuple([dimension,dimension,dimension]).optional(),
   maxC:z.object({nozzle:numberId, bed:numberId, chamber:numberId}).optional(),
   slicing:z.object({mixedNozzleDiameters:z.boolean(), sameFlowRequired:z.boolean().optional(), mixedAmsAndExternal:z.boolean().optional()}).optional(),
+  profileTools:z.object({model:inventoryText.optional(),nozzleDiametersMm:z.array(dimension.max(10)).min(1).max(64),
+    singleExtruderMultiMaterial:z.boolean().optional()}).optional(),
+  nozzleReport:z.object({toolIndex:numberId,diameterMm:dimension.max(10).optional(),mmu:z.boolean().optional()}).optional(),
   amsSlots:numberId.optional(), externalHolders:numberId.optional(),
   tools:z.array(z.object({id:numberId, diameterMm:dimension.max(10), type:inventoryText.optional(), flow:inventoryText.optional(),
     dock:numberId.optional(), slot:numberId.optional()})).max(64).optional(),
   loaded:z.array(z.object({slot:numberId, feed:inventoryText, label:inventoryText.optional(), name:inventoryText.optional(),
+    filamentId:z.string().regex(/^[A-Za-z0-9_-]{1,32}$/).optional().catch(undefined),
+    nameSource:z.enum(['rfid','manual']).optional().catch(undefined),
+    profileSource:z.literal('rfid').optional().catch(undefined),
+    spoolTag:z.string().regex(/^(?:spool-[a-f0-9]{32}|chip-(?:[a-f0-9]{2}){4,16})$/).optional().catch(undefined),
     material:inventoryText.optional(), colour:z.string().regex(/^#[a-fA-F0-9]{6}([a-fA-F0-9]{2})?$/).optional(),
     opacity:z.enum(['opaque','translucent','clear']).optional()})).max(64).optional(),
 });
@@ -258,10 +265,14 @@ export async function readPrinterInfo(session: PrinterSession, {configuredOnly, 
 /** A worker can queue behind scan conversion or another design. Only the
  * non-observed part of an old snapshot survives the wait. */
 export function currentDesignFacts(facts:DesignFacts, now = Date.now()):DesignFacts {
-  const {model, volumeMm, maxC, slicing, configuredNozzleMm, configuredNozzleType, inventory, observedAt} = facts;
+  const {model, volumeMm, maxC, slicing, configuredNozzleMm, configuredNozzleType, profileTools, inventory, observedAt} = facts;
   const age = observedAt ? now - Date.parse(observedAt) : Infinity;
-  if (inventory !== 'unknown' && age >= 0 && age <= 30_000) return facts;
-  return {model, volumeMm, maxC, slicing, configuredNozzleMm, configuredNozzleType, inventory:'unknown'};
+  if (age>=0 && age<=30_000) {
+    if(inventory!=='unknown') return facts;
+    if(facts.nozzleReport) return {model,volumeMm,maxC,slicing,configuredNozzleMm,configuredNozzleType,inventory,observedAt,
+      profileTools,nozzleReport:facts.nozzleReport};
+  }
+  return {model, volumeMm, maxC, slicing, configuredNozzleMm, configuredNozzleType, ...(profileTools?{profileTools}:{}), inventory:'unknown'};
 }
 
 /** One bounded read on the selected worker's connection, independent of print preflight.
@@ -278,9 +289,9 @@ export async function readDesignFacts(client:Pick<PrinterMcpClient, 'hasTool' | 
   const parse = (reply: unknown): DesignFacts | undefined => {
     const parsed = designFacts.safeParse(toolResultJson(reply as Parameters<typeof toolResultJson>[0]));
     if (!parsed.success) return undefined;
-    const {contract:_, observedAt, inventory, model, volumeMm, maxC, slicing, ...reported} = parsed.data;
+    const {contract:_, observedAt, inventory, model, volumeMm, maxC, slicing, profileTools, ...reported} = parsed.data;
     if (model && info.printer.model && model.toLowerCase() !== info.printer.model.toLowerCase()) return undefined;
-    const configured = {...fallback, ...(model ? {model} : {}), volumeMm, maxC, slicing};
+    const configured = {...fallback, ...(model ? {model} : {}), ...(profileTools ? {profileTools}:{}), volumeMm, maxC, slicing};
     return currentDesignFacts({...configured, inventory, observedAt, ...reported});
   };
   try {

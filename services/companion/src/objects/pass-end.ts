@@ -14,7 +14,7 @@ export type PassStatus = typeof PASS_STATUSES[number];
  */
 export type PassEnd =
   | {status: 'done' | 'unchanged' | 'needs_closeup' | 'needs_file'}
-  | {status: 'capped' | 'failed' | 'interrupted' | 'cancelled'; resumable: boolean; limit?: WorkerLimit};
+  | {status: 'capped' | 'failed' | 'interrupted' | 'cancelled'; resumable: boolean; checkpoint?: boolean; limit?: WorkerLimit};
 
 /** What an ending may add to the pass's record beside its status. Never the fields `endPass` owns. */
 export type PassEndDetails = Partial<Omit<ObjectPass, 'startedAtMs' | 'endedAtMs' | 'status' | 'resumable' | 'limit' | 'estimate' | 'stages'>>;
@@ -27,7 +27,16 @@ export function endPass(pass: ObjectPass, end: PassEnd, atMs: number, details: P
   const {estimate: _estimate, limit: _limit, ...rest} = pass;
   const closed: ObjectPass = {...rest, ...details, endedAtMs: atMs, status: end.status,
     ...(rest.stages ? {stages: rest.stages.map(stage => stage.endedAtMs === undefined ? {...stage, endedAtMs: atMs} : stage)} : {})};
-  return {...closed, resumable: 'resumable' in end && end.resumable && !!closed.sessionId,
+  const sessionCanContinue = 'resumable' in end && end.status !== 'cancelled' && end.resumable && !!closed.sessionId;
+  const checkpointCanContinue = 'resumable' in end && end.status !== 'cancelled' && !sessionCanContinue
+    && end.checkpoint === true && !!closed.dir;
+  // When falling back to a verified CAD checkpoint because the CLI session cannot continue (e.g. launcher throw or
+  // non-resumable failure), drop sessionId/sessionCwd so passResume never tries to --resume a dead session.
+  if (checkpointCanContinue && (closed.sessionId || closed.sessionCwd)) {
+    const {sessionId: _sid, sessionCwd: _scwd, ...withoutSession} = closed;
+    return {...withoutSession, resumable: true, ...('limit' in end && end.limit ? {limit: end.limit} : {})};
+  }
+  return {...closed, resumable: sessionCanContinue || checkpointCanContinue,
     ...('limit' in end && end.limit ? {limit: end.limit} : {})};
 }
 
@@ -54,24 +63,36 @@ export function passResume(pass: ObjectPass | undefined): {sessionId: string; pa
   return {sessionId: pass.sessionId, passDir: pass.dir, ...(pass.sessionCwd ? {sessionCwd: pass.sessionCwd} : {}), ...(pass.engine ? {engine: pass.engine} : {})};
 }
 
+/**
+ * Prior pass folder eligible for CAD checkpoint recovery on an explicit Retry when no CLI session exists
+ * (e.g. Codex, Neon/Antigravity, or API providers). Never returned for cancelled, finished, or Fusion passes.
+ */
+export function passCheckpoint(pass: ObjectPass | undefined): {passDir: string; engine?: SavedEngine; note?: string; trigger?: ObjectPass['trigger']} | undefined {
+  if (!pass || pass.endedAtMs === undefined || pass.resumable !== true || pass.sessionId || !pass.dir) return undefined;
+  if (pass.status !== 'capped' && pass.status !== 'failed' && pass.status !== 'interrupted') return undefined;
+  if (pass.engine && pass.engine !== 'code') return undefined;
+  return {passDir: pass.dir, ...(pass.engine ? {engine: pass.engine} : {}), ...(pass.note ? {note: pass.note} : {}), ...(pass.trigger ? {trigger: pass.trigger} : {})};
+}
+
 /** The button already offers a retry. Only promise to continue when the session can be reused. */
 export const stopHint = (carriesOn: boolean) => carriesOn ? ' Trying again carries on from where it stopped.' : '';
 
 /** Older stops offered a checkpoint review that no client provides. Keep the stored record intact. */
 export function displayedStop(message: string | undefined, pass?: ObjectPass): string | undefined {
   if (pass?.status !== 'capped' || !message?.startsWith('Stopped ')) return message;
-  return message.replace(/\s+(?:💡\s*)?Try again(?: or review the saved checkpoint)?\.$/, stopHint(!!passResume(pass)));
+  return message.replace(/\s+(?:💡\s*)?Try again(?: or review the saved checkpoint)?\.$/, stopHint(!!passResume(pass) || !!passCheckpoint(pass)));
 }
 
 /**
  * Whether Retry belongs on this project: it failed because its last pass stopped, and that pass stopped at a limit or
- * can continue its session. `failedPass` names the pass whose ending is the project's failure; the store drops it
- * when anything else changes the failure (a later printer failure must not inherit Retry from an older worker stop).
+ * can continue its session or verified CAD checkpoint. `failedPass` names the pass whose ending is the project's
+ * failure; the store drops it when anything else changes the failure (a later printer failure must not inherit Retry
+ * from an older worker stop).
  */
 export function canRetryPass(object: Pick<StmObject, 'state' | 'failure' | 'failedPass' | 'passes'>): boolean {
   const last = lastDesignPass(object.passes);
   if (object.state !== 'failed' || !object.failure || !last || failedPass(object) !== last.startedAtMs) return false;
-  return last.status === 'capped' || ((last.status === 'failed' || last.status === 'interrupted') && last.resumable === true && !!last.sessionId);
+  return last.status === 'capped' || ((last.status === 'failed' || last.status === 'interrupted') && last.resumable === true && (!!last.sessionId || !!last.dir));
 }
 
 /**

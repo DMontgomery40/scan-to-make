@@ -94,6 +94,18 @@ or `none`. The server answers with a new settings snapshot. An older computer
 without `logins` accepts the original two logins and Off.
 `POST /v1/settings/ai/test` accepts the saved revision.
 
+### Printer identity, precision and safety
+
+Counterpart uses the printer serial number when available to associate measurements with the machine that produced the specimen. This supports precision, accuracy, material integrity and safety. Two printers of the same model can produce different clearances, stiffness and layer adhesion. A calibration from the wrong machine can make a part seem stronger or tighter than it is.
+
+If no serial is available, Counterpart uses the configured printer identity. Check it after a machine swap, especially when reusing a network address. Match the physical spool, nozzle, process, orientation, conditioning and load history before relying on a reading. Repeat measurements show precision. Checking a known reference helps assess accuracy. Validate critical parts under their actual service conditions.
+
+A hosted AI provider may receive printer identifiers, including serial numbers, in tool results, diagnostic text or project context. **If your organization restricts retention of printer serial numbers, use a provider and project approved for Zero Data Retention (ZDR).** Confirm coverage for the model, endpoint, tools and logging path you use. A subscription alone does not establish ZDR. A provider still processes requests under ZDR. If it must never receive a serial, use a fully local model with local tools and no cloud fallback, or remove identifiers before transmission.
+
+Check [OpenAI API data controls](https://developers.openai.com/api/docs/guides/your-data/) and [Anthropic commercial retention terms](https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data) for eligibility and exceptions. See [NIST on measurement traceability](https://www.nist.gov/metrology/metrological-traceability) for calibration and uncertainty.
+
+### Antigravity
+
 Antigravity runs Google's installed `agy acp --stdio` via the Agent Client Protocol.
 An explicit `SCAN_TO_MAKE_ANTIGRAVITY_PATH` takes priority, followed by the installed
 CLI or T3 Code's active managed binary. The worker creates a private, short-lived

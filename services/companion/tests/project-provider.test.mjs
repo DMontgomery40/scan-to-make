@@ -1,3 +1,4 @@
+import {modelTransport} from '../dist/provider-stream.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {writeFile,readFile,rm,mkdir} from 'node:fs/promises';
@@ -12,12 +13,12 @@ const request=root=>({cwd:root,args:['-p','--mcp-config',join(root,'mcp.json'),'
 async function server(t,handler){const s=createServer(handler);await new Promise(r=>s.listen(0,'127.0.0.1',r));t.after(()=>{s.closeAllConnections();return new Promise(r=>s.close(r));});return `http://127.0.0.1:${s.address().port}/v1`;}
 for(const kind of ['endpoint','openai','anthropic'])test(`${kind} executes real MCP tools, returns images and structured slicer feedback to the model and isolates its credential`,async t=>{
  const root=await fixture(t),seen=[];
- const endpoint=await server(t,async(req,res)=>{let text='';for await(const chunk of req)text+=chunk;const body=JSON.parse(text);seen.push({body,headers:req.headers});res.setHeader('content-type','application/json');
+ const endpoint=await server(t,async(req,res)=>{if(req.method==='GET'){res.writeHead(404);res.end();return;}let text='';for await(const chunk of req)text+=chunk;const body=JSON.parse(text);seen.push({body,headers:req.headers});res.setHeader('content-type','application/json');
   const use=seen.length<3,tool=seen.length===1?'mcp_printer_design_view':'mcp_printer_slice_stl';
   if(kind==='anthropic')res.end(JSON.stringify({content:use?[{type:'tool_use',id:`call${seen.length}`,name:tool,input:{}}]:[{type:'tool_use',id:'finish',name:'finish',input:{status:'done',summary:'Bracket complete'}}]}));
   else res.end(JSON.stringify({choices:[{message:{role:'assistant',content:null,tool_calls:[{id:use?`call${seen.length}`:'finish',type:'function',function:{name:use?tool:'finish',arguments:use?'{}':JSON.stringify({status:'done',summary:'Bracket complete'})}}]}}]}));
  });
- const original=global.fetch;if(kind!=='endpoint'){global.fetch=(url,opts)=>original(String(url).replace(kind==='anthropic'?'https://api.anthropic.com/v1':'https://api.openai.com/v1',endpoint),opts);t.after(()=>global.fetch=original);}
+ const original=modelTransport.request;if(kind!=='endpoint'){modelTransport.request=(url,opts)=>original(String(url).replace(kind==='anthropic'?'https://api.anthropic.com/v1':'https://api.openai.com/v1',endpoint),opts);t.after(()=>modelTransport.request=original);}
  const access=kind==='endpoint'?{kind,url:endpoint,model:'vision-tools',keyEnv:'MODEL_SECRET'}:{kind:'api',provider:kind,model:'vision-tools',keyEnv:'MODEL_SECRET'};
  const result=await runProjectModel(request(root),{access,env:{HOME:root,PATH:process.env.PATH,MODEL_SECRET:'private-key'}});
  assert.equal(result.resultEvent.structured_output.summary,'Bracket complete');assert.equal(seen.length,3);
@@ -113,4 +114,49 @@ test('a silent API worker records its inactivity limit', async t => {
  const root=await fixture(t),url=await server(t,()=>{}),req={...request(root),inactivityMs:30,timeoutMs:1000};req.mcpConfig={mcpServers:{}};
  const result=await runProjectModel(req,{access:{kind:'endpoint',url,model:'slow'}});
  assert.deepEqual(result.limit,{kind:'inactivity',value:30});assert.notEqual(result.stopReason,'cancelled');
+});
+
+test('Codex streams many tool replies over 8 MiB total and accepts a fenced result', async t=>{
+ const root=await fixture(t);await mkdir(join(root,'.codex'));await writeFile(join(root,'.codex','auth.json'),'login-fixture');
+ const cli=join(root,'many-events');
+ const body=function(){
+   const fs=require('node:fs'),args=process.argv.slice(2);
+   for(let i=0;i<260;i++){
+     console.log(JSON.stringify({type:'item.completed',item:{type:'mcp_tool_call',tool:'cad_read_source',arguments:{offset:i},result:{text:'ä'.repeat(18000)}}}));
+   }
+   fs.writeFileSync(args[args.indexOf('-o')+1],String.fromCharCode(96).repeat(3)+'json\n{"status":"done","summary":"A finished part"}\n'+String.fromCharCode(96).repeat(3));
+ };
+ await writeFile(cli,'#!'+process.execPath+'\n('+body.toString()+')();',{mode:0o700});
+ const result=await runProjectModel(request(root),{access:{kind:'codex-cli'},codexPath:cli,env:{HOME:root}});
+ assert.equal(result.stopReason,undefined);
+ assert.equal(result.toolCalls,260);
+ assert.equal(result.resultEvent.structured_output?.summary,'A finished part');
+});
+
+test('tool work can outlive normal idle time, repeated identical failures do not extend it forever',async t=>{
+  const {WorkWatch,PROJECT_IDLE_MS,PROJECT_TOOL_TIMEOUT_MS}=await import('../dist/worker-progress.js');
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  const expired=[];
+  const watch=new WorkWatch(undefined,ms=>expired.push(ms));
+  watch.tool('start','design',['cad_run',{width:20}]);
+  t.mock.timers.tick(PROJECT_IDLE_MS+1);
+  assert.deepEqual(expired,[]);
+  watch.tool('finish','design',['cad_run','self intersecting curve']);
+  for(let i=0;i<11;i++){
+    t.mock.timers.tick(PROJECT_IDLE_MS/10);
+    watch.tool('start','design',['cad_run',{width:20}]);
+    watch.tool('finish','design',['cad_run','self intersecting curve']);
+  }
+  assert.deepEqual(expired,[PROJECT_IDLE_MS]);
+  assert.ok(PROJECT_TOOL_TIMEOUT_MS>PROJECT_IDLE_MS);
+  watch.close();
+});
+test('record buffering preserves split UTF-8 and bounds a single unterminated response',async()=>{
+ const {WorkerLines}=await import('../dist/worker-lines.js');
+ const reader=new WorkerLines(5),out=[];
+ const take=x=>out.push(x.toString());
+ for(const byte of Buffer.from('a⚙\n☀\na\nb\nc\n'))assert.ok(reader.push(Buffer.of(byte),take));
+ assert.deepEqual(out,['a⚙','☀','a','b','c']);
+ assert.ok(reader.push(Buffer.from('12345'),take));
+ assert.equal(reader.push(Buffer.from('6'),take),false);
 });

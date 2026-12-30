@@ -1,6 +1,10 @@
 #!/bin/bash
 # Archive, export and inspect a production IPA locally. Does not upload or install it.
 set -euo pipefail
+if [ -n "${STM_TRUNK_OVERRIDE:-}" ]; then
+  echo 'Local development overrides cannot be used for distribution. Unset STM_TRUNK_OVERRIDE before releasing.' >&2
+  exit 1
+fi
 head=$("$(dirname "$0")/../../../scripts/trunk_guard.sh" 'the TestFlight IPA')
 : "${BUILD_NUMBER:?Set an unused App Store Connect build number}"
 : "${RELEASE_DIR:?Set an absolute output directory outside the source checkout}"

@@ -38,6 +38,10 @@ for (const page of pages) {
     for (const url of RELEASE_LINKS) if (!links.has(url)) fail(page + ': missing release link ' + url);
   }
   for (const href of links) {
+    if (page === 'help.html' && [
+      'https://developers.openai.com/api/docs/guides/your-data/',
+      'https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data',
+    ].includes(href)) continue;
     if (/^(https?:|mailto:)/.test(href)) {
       if (!/^https:\/\/(testflight\.apple\.com\/join\/S4tExVzp$|github\.com\/DMontgomery40\/scan-to-make\/blob\/30e3afdd\/deploy\/companion\/README\.md(#independent-workers-for-the-signed-counterpart-mac-app)?$|fonts\.(googleapis|gstatic)\.com|dmontgomery40\.github\.io\/(bambu-printer-mcp|mcp-3D-printer-server)\/|makerworld\.com\/en\/models\/1531561)/.test(href) && !PUBLIC.test(href) && !RELEASE_LINKS.has(href)) fail(`${page}: outside link not on the public list: ${href}`);
       continue;

@@ -439,6 +439,17 @@ test('long methods get their own socket deadline; everything else keeps 10 s', a
   assert.equal(methodDeadlineMs('objects.addFile', {}), 120000);
   // printers.mcps can exceed 10 s on a busy Mac; keep its deadline inside the Mac's 15 s window.
   assert.equal(methodDeadlineMs('printers.mcps', {}), 13000);
+  // MCP-backed filament, plate, camera and scan-copy calls must not be cut off at the 10 s default.
+  assert.equal(methodDeadlineMs('printers.filaments', {}), 120000);
+  assert.equal(methodDeadlineMs('printers.setSlot', {}), 120000);
+  assert.equal(methodDeadlineMs('filaments.presets', {}), 120000);
+  assert.equal(methodDeadlineMs('filaments.import', {}), 120000);
+  assert.equal(methodDeadlineMs('objects.filaments', {}), 90000);
+  assert.equal(methodDeadlineMs('objects.colourMapping', {}), 90000);
+  assert.equal(methodDeadlineMs('objects.selectPlate', {}), 75000);
+  assert.equal(methodDeadlineMs('objects.makeFromScan', {}), 60000);
+  assert.equal(methodDeadlineMs('objects.camera', {}), 25000);
+  assert.equal(methodDeadlineMs('printers.camera', {}), 25000);
 });
 
 // A request past its deadline must receive a structured error code and sentence rather than closing silently,

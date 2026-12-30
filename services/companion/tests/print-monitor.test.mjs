@@ -5,7 +5,7 @@ import {PrintMonitorRunner, MONITOR, matchJob, milestonesFor} from '../dist/prin
 const T0 = Date.parse('2026-11-01T18:00:00.000Z');
 const JOB = 'checked-1b2c-Mic mount';
 /** A scripted printer and a fake clock: every test is deterministic and instant. */
-function harness({reports = [], milestones = '50', state, taskId, frame = async id => `prints/p/frames/${id}.jpg`, frameCapMs} = {}) {
+function harness({reports = [], milestones = '50', state, live, taskId, frame = async id => `prints/p/frames/${id}.jpg`, frameCapMs} = {}) {
   const clock = {t: T0, sleeps: [], now() { return this.t; }, async sleep(ms) { this.sleeps.push(ms); this.t += ms; }};
   const events = [], saves = [], ends = [];
   let queue = [...reports];
@@ -20,7 +20,7 @@ function harness({reports = [], milestones = '50', state, taskId, frame = async 
   const monitor = new PrintMonitorRunner(target, {clock, read, frame, frameCapMs, milestones: () => milestonesFor(milestones),
     save: async (m, live, options) => { saves.push({m, live, persist: options?.persist !== false}); },
     end: async (end, report, m) => { ends.push({end, state: report?.state, m}); },
-    emit: async draft => { events.push(draft); }}, state);
+    emit: async draft => { events.push(draft); }}, state, live);
   const signal = new AbortController().signal;
   return {clock, events, saves, ends, monitor, signal, push: (...more) => { queue.push(...more); }, types: () => events.map(e => e.type),
     async steps(n, everyMs = 10_000) { for (let i = 0; i < n; i++) { await monitor.step(signal); clock.t += everyMs; } }};
@@ -118,6 +118,28 @@ test('offline for 60 s counts as lost contact; a printer silent for 12 h ends th
   silent.clock.t = T0 + MONITOR.giveUpAfterMs;
   await silent.monitor.step(silent.signal);
   assert.deepEqual(silent.ends.map(e => e.end), ['sent'], 'silence is not evidence that nothing started');
+});
+
+test('only the pause observed at this job’s last checkpoint carries through a restart', async () => {
+  const at = ms => new Date(T0 + ms).toISOString();
+  const state = {phase: 'watching', startedAt: at(0), lastReportAt: at(4000), milestonesSent: [], firstLayerSent: false};
+  const paused = {state: 'paused', source: 'counterpart', observedAt: at(4000), job: {name: JOB, id: '26'}};
+  for (const [live, expected] of [[paused, 0], [{...paused, observedAt: at(3900)}, 1],
+    [{...paused, job: {name: JOB, id: '25'}}, 1], [undefined, 1]]) {
+    const h = harness({state: structuredClone(state), live, taskId: '26',
+      reports: [{...paused, observedAt: at(6500)}]});
+    h.clock.t += 6500;
+    await h.steps(1);
+    assert.equal(h.types().filter(t => t === 'print.paused').length, expected);
+  }
+});
+
+test('a first report already paused gets one alert and state changes persist before the minute checkpoint', async () => {
+  const paused = {state: 'paused', job: {name: JOB, progress: 0, layer: 0}};
+  const h = harness({reports: [paused, paused, printing(1, 1), {...paused, job: {name: JOB, progress: 2, layer: 2}}]});
+  await h.steps(4);
+  assert.deepEqual(h.types().filter(t => t !== 'print.status'), ['print.started','print.paused','print.resumed','print.paused']);
+  assert.deepEqual(h.saves.filter(s => s.persist).map(s => s.live.state), ['paused','printing','paused']);
 });
 
 test('pause, resume, failure and cancellation each raise their own event', async () => {

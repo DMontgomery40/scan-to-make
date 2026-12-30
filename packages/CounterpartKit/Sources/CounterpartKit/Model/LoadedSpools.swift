@@ -117,6 +117,53 @@ public enum SpoolReportError: String, Error {
     case changed = "The printer’s spool list changed. Read the spools again."
 }
 
+/// Optional server-verified last-preview settings returned alongside `objects.filaments` (`SpoolReport`)
+/// and `objects.colourMapping` (`ColourMapping`). Used only to initialize the print sheet for that saved
+/// preview; `cachedEstimate` still validates every setting before displaying or enabling Print.
+public struct PrintResumeSettings: Decodable, Equatable, Sendable {
+    public let quality: PrintQuality?
+    public let strength: PrintStrength?
+    public let copies: Int?
+    public let pauseBeforeLayers: [Int]?
+    public let libraryFilamentId: String?
+    public let libraryFilamentIds: [String?]?
+
+    public init(quality: PrintQuality? = nil, strength: PrintStrength? = nil, copies: Int? = nil,
+                pauseBeforeLayers: [Int]? = nil, libraryFilamentId: String? = nil, libraryFilamentIds: [String?]? = nil) {
+        self.quality = quality
+        self.strength = strength
+        self.copies = copies.flatMap { (1...64).contains($0) ? $0 : nil }
+        if let rawPauses = pauseBeforeLayers {
+            let cleaned = Array(Set(rawPauses.filter { $0 >= 2 })).sorted()
+            self.pauseBeforeLayers = cleaned.count <= 16 ? cleaned : nil
+        } else {
+            self.pauseBeforeLayers = nil
+        }
+        self.libraryFilamentId = libraryFilamentId.said
+        if let rawIds = libraryFilamentIds {
+            self.libraryFilamentIds = rawIds.map { $0.said }
+        } else {
+            self.libraryFilamentIds = nil
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case quality, strength, copies, pauseBeforeLayers, libraryFilamentId, libraryFilamentIds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            quality: try? values.decodeIfPresent(PrintQuality.self, forKey: .quality),
+            strength: try? values.decodeIfPresent(PrintStrength.self, forKey: .strength),
+            copies: try? values.decodeIfPresent(Int.self, forKey: .copies),
+            pauseBeforeLayers: try? values.decodeIfPresent([Int].self, forKey: .pauseBeforeLayers),
+            libraryFilamentId: try? values.decodeIfPresent(String.self, forKey: .libraryFilamentId),
+            libraryFilamentIds: try? values.decodeIfPresent([String?].self, forKey: .libraryFilamentIds)
+        )
+    }
+}
+
 /// What a printer has loaded (`objects.filaments`): the spools to choose from, the ones that can't be used now, and why
 /// there may be nothing suitable. Each kit's `LoadedSpools` is this with its own `PrinterFilament`.
 public struct SpoolReport<Spool: LoadedSpool & Decodable>: Decodable, Equatable, Sendable {
@@ -127,23 +174,27 @@ public struct SpoolReport<Spool: LoadedSpool & Decodable>: Decodable, Equatable,
     public let problem: String?
     /// Advisory notice from the companion (e.g. the design calls for a material that isn't loaded).
     public var notice: String?
+    /// Optional server-verified last-preview settings to initialize the print sheet for this scope.
+    public let resume: PrintResumeSettings?
 
-    public init(filaments: [Spool] = [], unavailable: [UnavailableSpool] = [], problem: String? = nil, notice: String? = nil) {
+    public init(filaments: [Spool] = [], unavailable: [UnavailableSpool] = [], problem: String? = nil, notice: String? = nil, resume: PrintResumeSettings? = nil) {
         var listed = Set<String>()
         self.unavailable = unavailable.filter { listed.insert($0.id).inserted }
         self.filaments = filaments.filter { !listed.contains("\($0.destinationId)#\($0.slot)") }
         self.problem = problem.said
         self.notice = notice.said
+        self.resume = resume
     }
 
-    private enum CodingKeys: String, CodingKey { case filaments, unavailable, problem, notice }
+    private enum CodingKeys: String, CodingKey { case filaments, unavailable, problem, notice, resume }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         // An older companion sends the spools alone.
         try self.init(filaments: values.decode([Spool].self, forKey: .filaments),
                       unavailable: values.decodeIfPresent([UnavailableSpool].self, forKey: .unavailable) ?? [],
                       problem: values.decodeIfPresent(String.self, forKey: .problem),
-                      notice: values.decodeIfPresent(String.self, forKey: .notice))
+                      notice: values.decodeIfPresent(String.self, forKey: .notice),
+                      resume: try? values.decodeIfPresent(PrintResumeSettings.self, forKey: .resume))
     }
 
     /// Nothing was reported at all: no spool, blocked or not, and no reason or notice.
@@ -170,7 +221,7 @@ public struct SpoolReport<Spool: LoadedSpool & Decodable>: Decodable, Equatable,
         let mine = filaments.filter { $0.destinationId == printer }, blocked = unavailable.filter { $0.destinationId == printer }
         if mine.isEmpty && blocked.isEmpty && !(filaments.isEmpty && unavailable.isEmpty) { throw .otherPrinter }
         guard Set(mine.map(\.slot)).count == mine.count else { throw .changed }
-        return Self(filaments: mine, unavailable: blocked, problem: problem, notice: notice)
+        return Self(filaments: mine, unavailable: blocked, problem: problem, notice: notice, resume: resume)
     }
 
     /// The choice after the spools were read again: the same spool, still available, in the same slot. A replacement in
@@ -204,13 +255,15 @@ public protocol SpoolMapping {
     var modelVersion: String? { get }
     /// The companion says one print here can use spools from different feeds. An older one doesn't say, and it can't.
     var mixedFeeds: Bool { get }
+    var resume: PrintResumeSettings? { get }
 }
 
 public extension SpoolMapping {
     var notice: String? { nil }
+    var resume: PrintResumeSettings? { nil }
 
     /// The same spools as a one-colour model's list.
-    var report: SpoolReport<Spool> { .init(filaments: trays, unavailable: unavailable, problem: problem, notice: notice) }
+    var report: SpoolReport<Spool> { .init(filaments: trays, unavailable: unavailable, problem: problem, notice: notice, resume: resume) }
 
     /// The suggested spool for each filament (filament index → slot): the sheet's starting choices. A suggestion that
     /// isn't among the choices is none.
@@ -283,4 +336,67 @@ public extension SpoolMapping {
 private extension String? {
     /// Nil for text that says nothing.
     var said: String? { flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } }
+}
+
+/// The most recent read wins, even if the prior printer was slow to reply.
+public struct PrinterInventoryState<Spool: LoadedSpool & Decodable>: Equatable, Sendable {
+    public enum Response {
+        case success(SpoolReport<Spool>)
+        case failure(String)
+    }
+
+    public init() {}
+
+    public private(set) var printerId: String?
+    public private(set) var report: SpoolReport<Spool>?
+    public private(set) var loading = false
+    public private(set) var error: String?
+    public private(set) var isStale = false
+    public private(set) var generation = 0
+
+    public mutating func beginLoad(for printerId: String) -> Int {
+        generation += 1
+        if self.printerId != printerId {
+            self.printerId = printerId
+            report = nil
+            isStale = false
+        }
+        loading = true
+        error = nil
+        return generation
+    }
+
+    public mutating func finishLoad(generation: Int, printerId: String, result: Response) {
+        guard generation == self.generation, printerId == self.printerId else { return }
+        loading = false
+        switch result {
+        case .success(let loaded):
+            report = loaded
+            error = nil
+            isStale = false
+        case .failure(let message):
+            error = message
+            isStale = report != nil
+        }
+    }
+
+    public mutating func markOffline(for printerId: String) {
+        generation += 1
+        if self.printerId != printerId {
+            self.printerId = printerId
+            report = nil
+        }
+        loading = false
+        error = nil
+        isStale = report != nil
+    }
+
+    public mutating func clear() {
+        generation += 1
+        printerId = nil
+        report = nil
+        loading = false
+        error = nil
+        isStale = false
+    }
 }

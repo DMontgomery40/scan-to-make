@@ -85,6 +85,9 @@ import CounterpartKit
             XCTAssertEqual(FilamentWords.family(material), family, material)
         }
         let library = [SpareFilament(id: "a", material: "PLA Wood", colour: "#111111"), .init(id: "b", material: "PETG", colour: "#111111"), .init(id: "c", material: "PLA-CF", colour: "#111111")]
+        XCTAssertTrue(FilamentWords.compatible(library, with: "PLA", approved: []).isEmpty)
+        let nylon = SpareFilament(id: "n", material: "PA612-CF", colour: "#101010")
+        XCTAssertEqual(FilamentWords.compatible(library + [nylon], with: "PA-CF", approved: ["n"]).map(\.id), ["n"])
         XCTAssertEqual(FilamentWords.compatible(library, with: "PLA").map(\.id), ["a"], "never a carbon blend's or another polymer's temperatures")
         XCTAssertEqual(FilamentWords.compatible(library, with: nil).map(\.id), ["a", "b", "c"], "a printer that doesn't say what is loaded")
     }
@@ -118,6 +121,92 @@ import CounterpartKit
         draft.form.name = "Mine"
         draft.apply(teal)
         XCTAssertEqual(draft.saved.name, "Mine", "a name you typed stays")
+    }
+
+    func testLibraryInventorySeparatesDuplicatePhysicalSlotsLabelsUniqueMatchesAndHandlesOlderCompanions() throws {
+        let json = """
+        {
+          "filaments": [
+            {"slot": 2, "label": "A3", "feed": "ams", "destinationId": "h3c", "name": "Charcoal PLA Matte", "material": "PLA Matte", "colour": "#112233", "filamentId": "GFA01", "libraryFilamentId": "lib-charcoal"},
+            {"slot": 4, "label": "B1", "feed": "ams", "destinationId": "h3c", "name": "Terracotta PLA Matte", "material": "PLA Matte", "colour": "#EE5500", "filamentId": "GFA01"}
+          ],
+          "unavailable": [
+            {"slot": 5, "label": "B2", "feed": "ams", "destinationId": "h3c", "reason": "Nozzle 0.2 mm cannot print CF", "name": "PLA-CF", "material": "PLA-CF", "colour": "#222222"}
+          ]
+        }
+        """
+        let report = try JSONDecoder().decode(LoadedSpools.self, from: Data(json.utf8))
+        XCTAssertEqual(report.filaments.map(\.slot), [2, 4])
+        XCTAssertEqual(report.filaments.map(\.colour), ["#112233", "#EE5500"])
+        XCTAssertEqual(report.unavailable.map(\.slot), [5])
+
+        let saved = [
+            SpareFilament(id: "lib-charcoal", material: "PLA Matte", colour: "#112233", name: "Charcoal"),
+            SpareFilament(id: "lib-unloaded", material: "PETG", colour: "#77EDD780", name: "Teal"),
+        ]
+        let matches = FilamentLibraryInventory.loadedSlotLabelsByLibraryId(in: report, saved: saved)
+        XCTAssertEqual(FilamentLibraryInventory.loadedBadge(for: "lib-charcoal", matches: matches), "Loaded · A3")
+        XCTAssertNil(FilamentLibraryInventory.loadedBadge(for: "lib-unloaded", matches: matches))
+
+        // Older companion without libraryFilamentId produces no false loaded badges.
+        let olderJson = """
+        {"filaments": [{"slot": 2, "label": "A3", "feed": "ams", "destinationId": "h3c", "name": "Charcoal PLA Matte", "material": "PLA Matte", "colour": "#112233", "filamentId": "GFA01"}]}
+        """
+        let older = try JSONDecoder().decode(LoadedSpools.self, from: Data(olderJson.utf8))
+        XCTAssertTrue(FilamentLibraryInventory.loadedSlotLabelsByLibraryId(in: older, saved: saved).isEmpty)
+
+        // Search filters loaded slots (including slot labels and filamentId) and blocked reasons.
+        XCTAssertTrue(FilamentLibraryInventory.matchesLoaded(report.filaments[0], "A3 charcoal"))
+        XCTAssertTrue(FilamentLibraryInventory.matchesLoaded(report.filaments[1], "GFA01 terracotta"))
+        XCTAssertFalse(FilamentLibraryInventory.matchesLoaded(report.filaments[0], "terracotta"))
+        XCTAssertTrue(FilamentLibraryInventory.matchesUnavailable(report.unavailable[0], "0.2 mm"))
+    }
+
+    func testLiveSpoolsStateDropsOutOfOrderRepliesAndTracksStaleOfflineAndPrinterSwitch() {
+        var state = LiveSpoolsState()
+        let first = state.beginLoad(for: "h3c")
+        let second = state.beginLoad(for: "p1s")
+        let h3cReport = LoadedSpools(filaments: [spool(2, "A3")])
+        let p1sReport = LoadedSpools(filaments: [spool(0, "A1")])
+
+        // Out-of-order reply from previous printer is ignored.
+        state.finishLoad(generation: first, printerId: "h3c", result: .success(h3cReport))
+        XCTAssertNil(state.report)
+        XCTAssertTrue(state.loading)
+
+        // Current printer reply applies cleanly.
+        state.finishLoad(generation: second, printerId: "p1s", result: .success(p1sReport))
+        XCTAssertEqual(state.report?.filaments.map(\.slot), [0])
+        XCTAssertFalse(state.loading)
+        XCTAssertFalse(state.isStale)
+
+        // Failed refresh keeps last known slots and marks stale.
+        let refresh = state.beginLoad(for: "p1s")
+        state.finishLoad(generation: refresh, printerId: "p1s", result: .failure("Printer timed out"))
+        XCTAssertEqual(state.report?.filaments.map(\.slot), [0])
+        XCTAssertTrue(state.isStale)
+        XCTAssertEqual(state.error, "Printer timed out")
+
+        // Going offline invalidates in-flight loads and marks prior read stale; switching clears report.
+        state.markOffline(for: "p1s")
+        XCTAssertTrue(state.isStale)
+        XCTAssertFalse(state.loading)
+        _ = state.beginLoad(for: "h3c")
+        XCTAssertNil(state.report)
+        XCTAssertFalse(state.isStale)
+    }
+
+    func testScopedPrinterPrefersSelectedThenDefaultThenOnlineWithoutWakingOffline() throws {
+        let raw = """
+        [
+          {"id": "off", "name": "Offline P1S", "backend": "bambu", "source": "current", "state": "offline"},
+          {"id": "h3c", "name": "H3C", "backend": "bambu", "source": "mcp-profile", "state": "ready"}
+        ]
+        """
+        let printers = try JSONDecoder().decode([PrinterDestination].self, from: Data(raw.utf8))
+        XCTAssertEqual(FilamentLibraryInventory.scopedPrinter(from: printers)?.id, "h3c")
+        XCTAssertEqual(FilamentLibraryInventory.scopedPrinter(from: printers, savedDefault: "off")?.id, "off")
+        XCTAssertEqual(FilamentLibraryInventory.scopedPrinter(from: printers, preferred: "h3c", savedDefault: "off")?.id, "h3c")
     }
 
     func testClearHasNoColorAndTurningItOffBringsTheColorBack() {
@@ -294,6 +383,45 @@ import CounterpartKit
         XCTAssertEqual(PrintPreviewPresentation.plateGroupDisplay(group: 2, loaded: loaded).spool?.slot, 29)
     }
 
+    func testVerifiedCachedEstimateRestoresAnIdleSheetAndCannotReplaceANewerReadOrSlice() throws {
+        var state = EstimateState()
+        let saved = try JSONDecoder().decode(SliceEstimate.self, from: Data(#"{"destinationId":"workshop","quality":"standard","strength":"standard","seconds":3180,"grams":28,"layers":222}"#.utf8))
+        let key = "new-revision|lighter-spool"
+        let previous = key + "|read1", current = key + "|read2"
+        state.restore(saved, for: key, request: previous, currentRequest: current)
+        XCTAssertEqual(state.shown(for: key, fallback: nil), .idle)
+        state.restore(saved, for: key, request: current, currentRequest: current)
+        XCTAssertEqual(state.shown(for: key, fallback: nil), .ready(seconds: 3180, grams: 28, layers: 222))
+        XCTAssertNil(state.estimate(for: "other-revision|lighter-spool"))
+        state.forget()
+        state.start(key, request: current)
+        state.restore(saved, for: key, request: current, currentRequest: current)
+        XCTAssertEqual(state.shown(for: key, fallback: nil), .pending)
+    }
+
+    func testReconnectingReplacesTheFailedReadButNotANewSliceWithTheSameChoices() throws {
+        var state = EstimateState()
+        let saved = try JSONDecoder().decode(SliceEstimate.self, from: Data(#"{"destinationId":"studio","quality":"standard","strength":"standard","seconds":610,"grams":9,"layers":22}"#.utf8))
+        let key = "revised-design|new-spool", request = key + "|read2"
+        state.start(key, request: request)
+        state.fail(key, "unreachable")
+        state.restore(saved, for: key, request: key + "|read1", currentRequest: request)
+        XCTAssertEqual(state.shown(for: key, fallback: nil), .failed("unreachable"))
+        // The Mac completed the job while the phone lost its connection.
+        state.restore(saved, for: key, request: request, currentRequest: request)
+        XCTAssertEqual(state.shown(for: key, fallback: nil), .ready(seconds: 610, grams: 9, layers: 22))
+
+        state.forget()
+        state.start(key, request: request)
+        state.fail(key, "unreachable")
+        state.start(key, request: request)
+        XCTAssertEqual(state.shown(for: key, fallback: nil), .pending)
+        state.restore(saved, for: key, request: request, currentRequest: request)
+        XCTAssertEqual(state.shown(for: key, fallback: nil), .pending)
+        state.cancelPending(for: request)
+        XCTAssertEqual(state.shown(for: key, fallback: nil), .idle)
+    }
+
     func testEstimateStateStartsIdleWithoutAutoSlicingAndResetsWhenSettingsChange() throws {
         var state = EstimateState()
         XCTAssertEqual(state.shown(for: "spool-1", fallback: nil), .idle, "opening print sheet never enters Slicing… automatically")
@@ -338,6 +466,30 @@ import CounterpartKit
         state.finish(key, estimate)
         state.cancelPending(for: secondLoadKey)
         XCTAssertEqual(state.shown(for: key, fallback: nil), .ready(seconds: 1800, grams: 12, layers: 90))
+    }
+
+    func testReopenUsesThePairedCachedRouteAndAdoptsTheReviewedDesignWithoutASlice() async throws {
+        let project = "11111111-1111-4111-8111-111111111111"
+        let transport = RecordingCopiesTransport()
+        let pairing = PairingClient(store: PairingStore(store: Fixtures.store()), transport: transport)
+        let mac = MacConnection(client: CompanionClient(pairing: pairing, transport: transport))
+        let choice = PrintChoice(filament: spool(5, "Bay 2"), copies: 1)
+        var state = EstimateState()
+        for read in ["initial", "refreshed"] {
+            state.forget()
+            let lookup = try await mac.cachedEstimate(project, destinationId: "h3c", choice: choice, overrideDefaults: true)
+            guard case .hit(let saved) = lookup else { return XCTFail("A matching preview should reopen") }
+            state.restore(saved, for: "profile", request: read, currentRequest: read)
+            XCTAssertEqual(state.estimate(for: "profile")?.designId, "revision-two")
+            XCTAssertEqual(state.estimate(for: "profile")?.sliceSha256, String(repeating: "b", count: 64))
+        }
+        let paths = await transport.paths
+        XCTAssertEqual(paths, Array(repeating: "/v1/objects/\(project)/estimate/cached", count: 2))
+        let requests = await transport.bodies
+        for body in requests {
+            XCTAssertEqual((body["filament"] as? [String: Any])?["slot"] as? Int, 5)
+            XCTAssertEqual(body["destinationId"] as? String, "h3c")
+        }
     }
 
     func testExplicitOneCopyIsSentOnBothEstimateAndPrintWhenPrinterOffersCopies() async throws {
@@ -436,11 +588,22 @@ private actor SpoolMac: HTTPTransport {
 
 private actor RecordingCopiesTransport: HTTPTransport {
     private(set) var bodies: [[String: Any]] = []
+    private(set) var paths: [String] = []
 
     func send(_ request: URLRequest, trust: TrustPolicy, limit: Int, resourceTimeout: TimeInterval) async throws -> HTTPReply {
         let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
         bodies.append(body)
         let path = request.url?.path ?? ""
+        paths.append(path)
+        if path.hasSuffix("/estimate/cached") {
+            let saved: [String: Any] = [
+                "destinationId": "h3c", "quality": "standard", "strength": "standard",
+                "seconds": 600, "grams": 10, "layers": 40, "designId": "revision-two",
+                "sliceSha256": String(repeating: "b", count: 64)
+            ]
+            let reply = try JSONSerialization.data(withJSONObject: ["status": "hit", "estimate": saved])
+            return HTTPReply(status: 200, body: reply)
+        }
         if path.hasSuffix("/estimate") {
             let reply = try JSONSerialization.data(withJSONObject: [
                 "destinationId": "h3c", "quality": "standard", "strength": "standard", "seconds": 600, "grams": 10, "layers": 40

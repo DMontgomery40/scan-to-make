@@ -482,7 +482,8 @@ test('the MCP\'s upload progress shows as "Sending to the printer… 62%", logge
   // counterpart/1: print_3mf reports its upload as bytes of total, stage "upload" (bambu-printer-mcp 1.1.77).
   const total = 18_362_734;
   const upload = sent => ({phase:'requesting-print', mcp:{progress:sent, total, message:'any words', stage:'upload'}});
-  const {service, object, emitted} = await setup({progressUpdates:[{phase:'requesting-print'}, upload(0), upload(5_000_000), upload(11_400_000)]});
+  const {service, object, emitted} = await setup({progressUpdates:[{phase:'requesting-print'},
+    {phase:'requesting-print', mcp:{progress:1, message:'Waiting for service'}}, upload(0), upload(5_000_000), upload(11_400_000)]});
   await service.print(object.id);
   await until(async () => (await service.get(object.id)).printConfirmation);
   const sending = await service.get(object.id);
@@ -803,7 +804,7 @@ test('printing a checkpoint kept by a capped correction records it against its o
 test("the designer's supports choice reaches the slicer as it is, and an MCP that can't take it is refused before slicing", async t => {
   const {createPrintHandoffServices} = await import('../dist/print-handoff-http.js');
   const fixtures = new URL('../../printer-handoff/tests/fixtures/', import.meta.url);
-  const estimate = async ({supports, mcpSupports, kind}) => {
+  const estimate = async ({supports, mcpSupports, kind, processIntent}) => {
     const root = await tempDir('objects-supports-');
     t.after(() => rm(root, {recursive: true, force: true}));
     const log = join(root, 'calls.jsonl');
@@ -819,7 +820,7 @@ test("the designer's supports choice reaches the slicer as it is, and an MCP tha
     const object = await store.create('An AirPods Max desk hanger.', kind);
     await mkdir(join(store.dir(object.id), 'current'), {recursive: true});
     await writeFile(join(store.dir(object.id), 'current', 'model.stl'), STL);
-    await store.update(object.id, o => ({...o, state: 'ready', current: {model: 'current/model.stl', renders: [], ...(supports ? {supports} : {})}}));
+    await store.update(object.id, o => ({...o, state: 'ready', current: {model: 'current/model.stl', renders: [], ...(supports ? {supports} : {}), ...(processIntent ? {processIntent} : {})}}));
     const outcome = await service.estimate(object.id, {}).then(value => ({value}), error => ({error}));
     const calls = (await readFile(log, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse).filter(entry => entry.tool);
     return {...outcome, slice: calls.find(entry => entry.tool === 'slice_stl'), tools: calls.map(entry => entry.tool)};
@@ -833,7 +834,18 @@ test("the designer's supports choice reaches the slicer as it is, and an MCP tha
     assert.equal(sent.tools.includes('lay_flat'), false);
   }
   // No choice from the designer: the slicer profile decides, as before.
+  const processIntent = {goals:['smooth-top'],direction_deg:17};
+  const planned = await estimate({mcpSupports:true, processIntent});
+  assert.equal(planned.error, undefined);
+  assert.deepEqual(planned.slice.arguments.process_intent,processIntent);
+  const optical = {goals:['clear-through'],clear_slots:[2]};
+  const scoped = await estimate({mcpSupports:true, processIntent:optical});
+  assert.equal(scoped.error, undefined);
+  assert.deepEqual(scoped.slice.arguments.process_intent, optical);
+  const oldPlan = await estimate({processIntent});
+  assert.match(oldPlan.error.message,/process/);
   const none = await estimate({mcpSupports: true});
+  assert.equal('process_intent' in none.slice.arguments,false);
   assert.equal('enable_support' in none.slice.arguments, false);
   // An installed MCP without the support arguments: refused in plain words, before anything is sliced.
   const old = await estimate({supports: {enabled: true, type: 'tree(auto)'}});

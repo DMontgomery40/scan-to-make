@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {materialLabRequest} from './objects/material-lab.js';
 import {spareEdit} from './settings.js';
 import {ModelPreferenceSchema} from './model-access-protocol.js';
 import {ObtainRequestSchema, PrinterFormSchema} from './printing/setup.js';
@@ -107,7 +108,7 @@ export const parameters = {
   }),
   /** A new project made from this one's scan: the scan, photos, capture and checked sizes are copied into it. */
   'objects.makeFromScan': z.strictObject({id: z.uuid(), kind: z.enum(['fit', 'copy']), instructions: z.string().max(8000).optional(), fit: FitSchema.optional(), destinationId: z.string().min(1).max(256).optional(), photos: z.array(z.string().min(2).max(4096)).max(24).optional(), deferStart: z.boolean().optional()}),
-  'objects.locate': z.strictObject({id: z.uuid()}),
+  'objects.locate': z.strictObject({id: z.uuid(),versionId:z.uuid().optional(),refresh:z.boolean().optional()}),
   'objects.passActivity': z.strictObject({id: z.uuid(), index: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)}),
   'objects.start': z.strictObject({
     id: z.uuid(), allowIncompleteCapture: z.boolean().optional(),
@@ -120,7 +121,7 @@ export const parameters = {
   'objects.addStarter': z.strictObject({starterId: z.enum(['scan-platform', 'long-vernier-caliper'])}),
   'objects.create': z.strictObject({instructions: z.string().max(8000).optional(), kind: z.enum(['fit', 'copy', 'published']).optional(), url: z.string().max(2048).optional(), destinationId: z.string().min(1).max(256).optional()}),
   'objects.selectPlate': z.strictObject({id: z.uuid(), fileIndex: z.number().int().nonnegative(), plateIndex: z.number().int().nonnegative()}),
-  'objects.answerAsk': z.strictObject({id: z.uuid(), askId: z.uuid(), choices: z.array(z.string().min(1).max(64)).min(1).max(32)}),
+  'objects.answerAsk': z.strictObject({id: z.uuid(), askId: z.uuid(), choices: z.array(z.string().min(1).max(64)).max(32), text:z.string().trim().min(1).max(2000).optional()}).refine(v => v.text ? v.choices.length === 0 : v.choices.length > 0),
   'objects.addFile': z.strictObject({id: z.uuid(), kind: z.enum(['photos', 'scan', 'model']), path: z.string().min(2).max(4096), forMessage: z.boolean().optional()}),
   'objects.answerCloseup': z.strictObject({id: z.uuid(), bestGuess: z.boolean(), photoNames: z.array(z.string().min(1).max(128)).max(100).optional(), text: z.string().trim().min(1).max(2000).optional(),
     // A sizes question's numbers, for the sizes it listed, and the ids the person typed or edited (contracts
@@ -129,7 +130,8 @@ export const parameters = {
   'objects.answerReconstruction': z.strictObject({id: z.uuid(), reviewId: z.uuid(), answer: ReconstructionAnswerSchema}),
   'objects.print': z.strictObject({...printChoices, expectedDestinationId: z.string().min(1).max(256).optional(), expectedPlate: z.string().regex(/^[0-9a-f]{64}:[0-9]+$/).optional(),
     checked: z.boolean().optional(), printCheckId: z.string().regex(/^[0-9a-f]{64}$/).optional(), designId: z.string().min(1).max(128).optional(), sliceSha256: z.string().regex(/^[0-9a-f]{64}$/).optional()}).refine(oneColour, 'Choose one colour.'),
-  'objects.estimate': z.strictObject({...printChoices, destinationId: z.string().min(1).max(256).optional()}).refine(oneColour, 'Choose one colour.'),
+  'objects.estimate': z.strictObject({...printChoices, destinationId: z.string().min(1).max(256).optional(), clientId: z.string().min(1).max(128).optional()}).refine(oneColour, 'Choose one colour.'),
+  'objects.cachedEstimate': z.strictObject({...printChoices, destinationId: z.string().min(1).max(256).optional(), clientId: z.string().min(1).max(128).optional()}).refine(oneColour, 'Choose one colour.'),
   'objects.pausePrint': z.strictObject({id: z.uuid()}),
   'objects.resumePrint': z.strictObject({id: z.uuid()}),
   'objects.cancelPrint': z.strictObject({id: z.uuid()}),
@@ -167,6 +169,7 @@ export const parameters = {
   'cad.setup': z.strictObject({remove: z.literal(true).optional()}),
   'settings.get': empty,
   'filaments.list': empty,
+  'filaments.lab': materialLabRequest,
   'filaments.identify': z.strictObject({
     path:z.string().min(1).max(4096).startsWith('/').regex(/\.(jpe?g|png|webp|heic)$/i),
     destinationId:z.string().min(1).max(256).optional(),

@@ -38,6 +38,7 @@ def main():
     parser.add_argument("--timeout-ms", type=int, required=True)
     # #852: this computer's own rebuild, read for its mesh alone. Its size is textures the design engine never reads.
     parser.add_argument("--geometry-only", action="store_true")
+    parser.add_argument("--together", type=Path, help="Local render specification for a registered assembly")
     # #852 review P1-1: the converter's address space, so a scan that would page the computer stops instead.
     parser.add_argument("--max-address-bytes", type=int, default=MAX_ADDRESS_BYTES)
     args = parser.parse_args()
@@ -51,7 +52,14 @@ def main():
             raise ValueError("capture source byte limit exceeded")
         # Checked and hashed from disk: a 200 MB rebuild is never held whole in memory (#852, review P1-1).
         check_input(source, source.name, args.max_source_bytes, 256,
-                    max(128 * 1024 * 1024, args.max_source_bytes) if args.geometry_only else 128 * 1024 * 1024)
+                    max(128 * 1024 * 1024, args.max_source_bytes) if args.geometry_only or args.together else 128 * 1024 * 1024)
+        if args.together:
+            from together import pack
+            obj = args.together.parent / "mesh.obj"
+            report = convert(source, obj, diffuse_only=True)
+            result = pack(obj, report, args.together, Path(args.out))
+            Path(args.report).write_text(json.dumps(result) + "\n")
+            return 0
         report = convert(source, args.out, geometry_only=args.geometry_only)
         Path(args.report).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
         return 0 if report["metricQualified"] else 4

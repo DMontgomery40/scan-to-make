@@ -135,13 +135,13 @@ class _GeometryOnly(Exception):
     """Skips a mesh's material and UVs in a geometry-only conversion."""
 
 
-def convert(src, out_obj, geometry_only=False):
+def convert(src, out_obj, geometry_only=False, *, diffuse_only=False):
     """`geometry_only` (#852): the same triangles in the same frame, with no material or texture read or written. A Mac
     rebuild is mostly textures (a 200 MB scan holds about 3 MB of mesh); a design engine reads the mesh."""
     lu = _load_lightusd()
     from usd_lightusd import convert_lightusd
     return convert_lightusd(
-        lu, src, out_obj, geometry_only=geometry_only,
+        lu, src, out_obj, geometry_only=geometry_only, diffuse_only=diffuse_only,
         helpers={
             "TOOL_VERSION": TOOL_VERSION,
             "SUBDIVISION_POLICY": SUBDIVISION_POLICY,

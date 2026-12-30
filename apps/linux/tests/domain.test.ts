@@ -2,7 +2,7 @@ import { withDesktop, desktopButton, press, fillInput, chooseOption, sliceNow } 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { ar, canLocate, gallery, partMesh, drawnColour, drawnParts, pictureFor, photoPicture, still, filePath, stageStill, pictureClock, PICTURE_PATIENCE_MS, NOT_DRAWN_LINE } from "../src/gallery";
+import { ar, canLocate, isPlacementSurface, gallery, partMesh, drawnColour, drawnParts, pictureFor, photoPicture, still, filePath, stageStill, pictureClock, PICTURE_PATIENCE_MS, NOT_DRAWN_LINE } from "../src/gallery";
 import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ProjectPage, ProjectView } from "../src/ProjectView";
@@ -117,6 +117,7 @@ test("every client derives the same pictures from the shared gallery cases", () 
     entries.forEach((entry, index) => {
       const want = item.entries[index];
       assert.equal(entry.kind, want.kind, item.name);
+      if (want.placementSurface !== undefined) assert.equal(isPlacementSurface(entry.kind), want.placementSurface, item.name);
       assert.equal(entry.label, want.label, item.name);
       assert.equal(entry.measures, want.measures, item.name);
       assert.equal(entry.colour, want.colour, item.name);
@@ -125,6 +126,9 @@ test("every client derives the same pictures from the shared gallery cases", () 
       if (want.still !== undefined) {
         const got = still(item.project as Project, entry);
         assert.equal(typeof got === "string" ? got : got.picture, want.still, `${item.name}: ${entry.id}'s stage`);
+      }
+      if ("assembly" in entry.drawing) {
+        assert.equal(entry.drawing.assembly.seats[0]?.sizeReference?.measuredMm, want.measuredSpanMm, item.name);
       }
       const drawing = "assembly" in entry.drawing
         ? { assembly: { part: entry.drawing.assembly.part, object: entry.drawing.assembly.object, seats: entry.drawing.assembly.seats.length } }
@@ -1909,7 +1913,7 @@ test("#892: a busy monitor with a saved project has no spool or preview request 
     assert.match(page.textContent!, /Office sample preview/);
     assert.equal(requests[0], "objects.selectPrinter");
     assert.deepEqual(requests.slice(1).sort(), [
-      "objects.colourMapping", "objects.estimate", "objects.filaments", "objects.get", "objects.get",
+      "objects.cachedEstimate", "objects.colourMapping", "objects.estimate", "objects.filaments", "objects.get", "objects.get",
     ]);
   });
 });
@@ -2181,7 +2185,7 @@ test("Settings with projects present opens Filament Library, searches, adds, edi
     await fillInput(page, '[aria-label="Spool name"]', "");
     await press(page, "Save");
     await act(async () => { page.querySelector<HTMLButtonElement>('[aria-label="Remove PLA"]')!.click(); });
-    assert.match(page.textContent!, /Remove this spare/);
+    assert.match(page.textContent!, /Remove this profile/);
     assert.equal(writes.length, 2);
     await press(page, "Remove");
     assert.deepEqual(writes, [
@@ -3658,5 +3662,127 @@ test("Settings sidebar buttons open General vs Printers tab respectively", async
     const printersDialog = page.querySelector("dialog")!.textContent!;
     assert.match(printersDialog, /Your printers/);
     assert.doesNotMatch(printersDialog, /This computer/);
+  });
+});
+
+test("PrintSheet reuses verified cachedEstimate immediately without prompting Slice to Print or calling objects.estimate", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet.tsx");
+  const saved = { ...project, printerDestinationId: "studio" };
+  const printers = [{ id: "studio", name: "Studio", state: "ready", backend: "test", capabilities: { filaments: "ams", quality: true, strength: true } }];
+  const digest = "b".repeat(64);
+  const tray = { destinationId: "studio", filamentId: "GFA00", slot: 0, colour: "#1A1A1A", label: "A1", name: "Black PLA", material: "PLA", feed: "ams", suggested: true };
+  let estimateCalls = 0;
+  let cachedCalls = 0;
+  let cachedHit: unknown = {
+    destinationId: "studio",
+    seconds: 1200,
+    grams: 18.5,
+    layers: 90,
+    sliceSha256: digest,
+    preview: { sha256: digest, views: [{ name: "top", label: "Top", png: "", width: 1, height: 1 }] },
+  };
+  await withDesktop((method) => {
+    if (method === "objects.colourMapping") return { filaments: [], trays: [] };
+    if (method === "objects.filaments") return { filaments: [tray] };
+    if (method === "objects.cachedEstimate") {
+      cachedCalls++;
+      return { estimate: cachedHit };
+    }
+    if (method === "objects.estimate") {
+      estimateCalls++;
+      throw new Error("should not call objects.estimate on warm cache hit");
+    }
+    return { object: saved };
+  }, async (page, show) => {
+    await show(createElement(PrintSheet, { project: saved, printers, apply() {}, onClose() {} }));
+    assert.equal(estimateCalls, 0);
+    assert.ok(cachedCalls >= 1);
+    const printBtn = [...page.querySelectorAll("button")].find((b) => b.textContent === "Print on Studio");
+    assert.ok(printBtn && !printBtn.disabled, "warm cache hit should enable Print immediately");
+    assert.equal([...page.querySelectorAll("button")].find((b) => b.textContent === "Slice to Print"), undefined);
+  });
+
+  // Cache miss on unsliced model: 0 objects.estimate calls and shows "Slice to Print".
+  cachedHit = null;
+  await withDesktop((method) => {
+    if (method === "objects.colourMapping") return { filaments: [], trays: [] };
+    if (method === "objects.filaments") return { filaments: [tray] };
+    if (method === "objects.cachedEstimate") return { estimate: null };
+    if (method === "objects.estimate") {
+      estimateCalls++;
+      throw new Error("must not auto-slice on cache miss");
+    }
+    return { object: saved };
+  }, async (page, show) => {
+    await show(createElement(PrintSheet, { project: saved, printers, apply() {}, onClose() {} }));
+    assert.equal(estimateCalls, 0);
+    const sliceBtn = [...page.querySelectorAll("button")].find((b) => b.textContent === "Slice to Print");
+    assert.ok(sliceBtn && !sliceBtn.disabled);
+  });
+});
+
+test("PrintSheet auto-checks already-sliced 3MF (plate.sliced === true) without prompting Slice to Print", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet.tsx");
+  const digest = "c".repeat(64);
+  const presliced = {
+    ...project,
+    printerDestinationId: "studio",
+    current: { model: "current/model.3mf", renders: [] },
+    plates: [{ id: `${digest}:0`, fileIndex: 0, plateIndex: 0, name: "Plate 1", fileName: "model.3mf", selected: true, sliced: true, status: "not-printed" as const }],
+  };
+  const printers = [{ id: "studio", name: "Studio", state: "ready", backend: "test", capabilities: { filaments: "ams" } }];
+  const tray = { destinationId: "studio", filamentId: "GFA00", slot: 0, colour: "#1A1A1A", label: "A1", name: "Black PLA", material: "PLA", feed: "ams" };
+  let inspectEstimateCalls = 0;
+  await withDesktop((method) => {
+    if (method === "objects.colourMapping") return { modelVersion: "v1", trays: [tray], filaments: [{ index: 1, name: "Body", colour: "#1A1A1A", slot: 0, verdict: "same-colour" }] };
+    if (method === "objects.estimate") {
+      inspectEstimateCalls++;
+      return {
+        destinationId: "studio",
+        seconds: 900,
+        grams: 12.0,
+        layers: 60,
+        sliceSha256: digest,
+        preview: { sha256: digest, views: [{ name: "top", label: "Top", png: "", width: 1, height: 1 }] },
+      };
+    }
+    return { object: presliced };
+  }, async (page, show) => {
+    await show(createElement(PrintSheet, { project: presliced, printers, apply() {}, onClose() {} }));
+    assert.equal(inspectEstimateCalls, 1);
+    const printBtn = [...page.querySelectorAll("button")].find((b) => b.textContent === "Print on Studio");
+    assert.ok(printBtn && !printBtn.disabled, "already-sliced 3MF should be ready to Print immediately");
+    assert.equal([...page.querySelectorAll("button")].find((b) => b.textContent === "Slice to Print"), undefined);
+  });
+});
+
+test("PrintSheet joins an in-flight slice when objects.cachedEstimate returns status running", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet.tsx");
+  const saved = { ...project, printerDestinationId: "studio" };
+  const printers = [{ id: "studio", name: "Studio", state: "ready", backend: "test", capabilities: { filaments: "ams", quality: true, strength: true } }];
+  const digest = "d".repeat(64);
+  const tray = { destinationId: "studio", filamentId: "GFA00", slot: 0, colour: "#1A1A1A", label: "A1", name: "Black PLA", material: "PLA", feed: "ams", suggested: true };
+  let joinedCalls = 0;
+  await withDesktop((method) => {
+    if (method === "objects.colourMapping") return { filaments: [], trays: [] };
+    if (method === "objects.filaments") return { filaments: [tray] };
+    if (method === "objects.cachedEstimate") return { status: "running", estimate: null };
+    if (method === "objects.estimate") {
+      joinedCalls++;
+      return {
+        destinationId: "studio",
+        seconds: 1500,
+        grams: 22.0,
+        layers: 100,
+        sliceSha256: digest,
+        preview: { sha256: digest, views: [{ name: "top", label: "Top", png: "", width: 1, height: 1 }] },
+      };
+    }
+    return { object: saved };
+  }, async (page, show) => {
+    await show(createElement(PrintSheet, { project: saved, printers, apply() {}, onClose() {} }));
+    assert.equal(joinedCalls, 1);
+    const printBtn = [...page.querySelectorAll("button")].find((b) => b.textContent === "Print on Studio");
+    assert.ok(printBtn && !printBtn.disabled, "reopening mid-slice should join and enable Print when ready");
   });
 });

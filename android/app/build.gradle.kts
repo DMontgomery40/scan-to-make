@@ -84,8 +84,8 @@ android {
 
 tasks.named("preBuild") { dependsOn(starterAssets) }
 
-// One trunk: anything that can be installed or shipped (assemble/bundle/install, any variant) is built
-// only from a clean commit on origin/main. Local debugging: STM_TRUNK_OVERRIDE="<why>" (logged).
+// Public builds require a clean commit on origin/main. Development builds and installs can
+// opt in with STM_TRUNK_OVERRIDE="<why>" and the shared guard records the reason.
 val trunkGuard = tasks.register<Exec>("trunkGuard") {
     commandLine("bash", rootProject.file("scripts/trunk-guard.sh").absolutePath, "the Android app")
 }

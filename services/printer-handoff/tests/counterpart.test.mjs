@@ -267,6 +267,24 @@ test('filament inventory and proposal use the same configured printer route as d
   assert.equal(calls.length, 2, "never silently ask the server's default printer");
 });
 
+test('only a capable unsliced proposal gets library labels and older servers keep the exact choices', async () => {
+  const sent = [], properties = {type:{}, filaments:{}, chosen:{}, sliced:{}};
+  const session = {connect: async () => {}, hold: () => () => {}, hasTool: () => true, getTool: n => tool(n, properties),
+    call: async (_, args) => { sent.push(args); return {structuredContent:{},content:[]}; }};
+  const runner = new PrinterHandoffRunner({...generic,selection:{printerType:'klipper'}}, {session});
+  const labels = [{material:'PETG',name:'Switchback Ice',filamentId:'PETG-T',colour:'#E7E4FA80'}];
+  const input = {filaments:[{index:1,material:'Switchback Ice'}],chosen:[{index:1,slot:4}],libraryLabels:labels};
+  await runner.proposeFilaments(input);
+  properties.library_labels = {};
+  await runner.proposeFilaments(input);
+  await runner.proposeFilaments({...input,sliced:true});
+  assert.deepEqual(sent.map(a=>a.library_labels), [undefined,labels,undefined]);
+  for(const a of sent) {
+    assert.equal('libraryLabels' in a, false);
+    assert.deepEqual(a.chosen,input.chosen);
+  }
+});
+
 test('sliced proposals expose a private, temporary copy of the selected plate only when the tool accepts it', async () => {
   const bytes = Buffer.from('the original sliced 3mf');
   const input = {filaments:[{index:2,material:'PLA'}], sliced:true, slicedProject:{bytes,plateIndex:3}};
@@ -379,4 +397,18 @@ test('setAmsSlot forwards spool_name when the tool schema declares it and strips
   const withoutName=new PrinterHandoffRunner({...bambu,selection:{model:'h3c'}},{session:makeSession(false)});
   await withoutName.setAmsSlot(payload);
   assert.equal('spool_name' in seen[1].args,false);
+});
+
+test('resolve feed labels locally when advertised, without sending model context or printer actions', async () => {
+  const name = 'cad_materials';
+  const compatibility={loaded:[{material:'PA-CF'}],sparesOnHand:[{material:'PA612-CF'}]};
+  const response={status:'feed_classes',indices:[[0]]};
+  for(const supported of [false,true]) {
+    const {session,calls}=sessionWith([tool(name,supported?{compatibility:{type:'object'}}:{})],{[name]:json(response)});
+    try {
+      const runner=new PrinterHandoffRunner(bambu,{session});
+      assert.deepEqual(await runner.feedCompatibility(compatibility),supported?response:undefined);
+      assert.deepEqual(calls,supported?[{name,args:{compatibility}}]:[]);
+    } finally { await session.close(); }
+  }
 });

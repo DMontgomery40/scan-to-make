@@ -1,3 +1,4 @@
+import { PrintAssemblyGuide } from "./PrintAssemblyGuide";
 import { PlatePlanner, planPlate, type PlatePlan } from "./PlatePlanner";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { artifact, call, listFilaments } from "./bridge";
@@ -33,12 +34,13 @@ import {
   printNeedsCheck,
   printRequest,
   shownSlice,
+  sliceSettingsText,
   startingChoices,
   designerSettingsWords,
   DRAFT_PRINT_NOTE,
 } from "./domain";
 import { Action, Modal, SpoolRack, Swatch, spoolGroups } from "./ui";
-import type { ColourMapping, Estimate, Filament, FilamentMenu, Printer, Project, SpareFilament, SpoolLimits } from "./types";
+import type { ColourMapping, Estimate, Filament, FilamentMenu, PrintResume, Printer, Project, SpareFilament, SpoolLimits } from "./types";
 interface PrintProps {
   project: Project;
   projects?: Project[];
@@ -154,7 +156,12 @@ function sameSpoolIdentity(a: Filament, b: Filament): boolean {
 
 export function compatibleProfiles(library: SpareFilament[], feed: unknown, spool?: Filament) {
   if (feed !== "ams") return library;
-  return spool ? library.filter((s) => polymerFamily(s.material) === polymerFamily(spool.material)) : [];
+  if (!spool) return [];
+  if (spool.compatibleLibraryIds !== undefined) {
+    const allowed = new Set(spool.compatibleLibraryIds);
+    return library.filter(s => allowed.has(s.id));
+  }
+  return library.filter(s => polymerFamily(s.material) === polymerFamily(spool.material));
 }
 
 function ProjectPrint({
@@ -206,10 +213,16 @@ function ProjectPrint({
   // arrives after the sheet opened (as on the Mac and iPhone).
   const [qualityPicked, setQualityPicked] = useState(false);
   const [strengthPicked, setStrengthPicked] = useState(false);
+  const qualityPickedRef = useRef(false);
+  const strengthPickedRef = useRef(false);
+  const copiesPickedRef = useRef(false);
+  const pausesPickedRef = useRef(false);
+  const profilesPickedRef = useRef<Set<number>>(new Set());
+  const resumeAppliedRef = useRef<string | undefined>(undefined);
   const ownSettings = project.current?.ownSettings === true;
   useEffect(() => {
-    if (ownSettings && !qualityPicked) setQuality("standard");
-    if (ownSettings && !strengthPicked) setStrength("standard");
+    if (ownSettings && !qualityPicked && resumeAppliedRef.current === undefined) setQuality("standard");
+    if (ownSettings && !strengthPicked && resumeAppliedRef.current === undefined) setStrength("standard");
   }, [ownSettings, qualityPicked, strengthPicked]);
   const [copies, setCopies] = useState(() => Math.max(1, initial.copies ?? 1));
   const [copiesInput, setCopiesInput] = useState(() => String(Math.max(1, initial.copies ?? 1)));
@@ -245,9 +258,11 @@ function ProjectPrint({
   const [meshFailed, setMeshFailed] = useState(false);
   const [meshLoading, setMeshLoading] = useState(false);
   const [estimating, setEstimating] = useState(false);
+  const [checkingCache, setCheckingCache] = useState(false);
   const [error, setError] = useState("");
   const [changing, setChanging] = useState(false);
   const sequence = useRef(0);
+  const sheetClientId = useRef(`linux-${Math.random().toString(36).slice(2)}-${Date.now()}`);
   const printer = resolvedPrinter(printers, requestedDestination);
   // A saved project may still name an alternate route to this printer.
   const destination = printer?.id ?? requestedDestination;
@@ -272,9 +287,79 @@ function ProjectPrint({
     // "I checked" is about the send on screen when it was ticked: any other starts unticked.
   }, [destination, frozen, frozenModel, project.updatedAtMs, project.printCheckId, canPrepare]);
   const canUseProfiles = canRead && !plate?.sliced && caps?.customFilaments === true;
+  const applyResume = (
+    resume: PrintResume | undefined,
+    mode: "single" | "multi",
+    partIndices?: number[],
+  ) => {
+    if (!resume || plate?.sliced || resumeAppliedRef.current === source) return;
+    resumeAppliedRef.current = source;
+    if (
+      !qualityPickedRef.current &&
+      caps?.quality === true &&
+      (resume.quality === "draft" || resume.quality === "standard" || resume.quality === "fine")
+    ) {
+      setQuality(resume.quality);
+    }
+    if (
+      !strengthPickedRef.current &&
+      caps?.strength === true &&
+      (resume.strength === "standard" || resume.strength === "strong" || resume.strength === "max")
+    ) {
+      setStrength(resume.strength);
+    }
+    if (
+      !copiesPickedRef.current &&
+      caps?.copies === true &&
+      typeof resume.copies === "number" &&
+      Number.isInteger(resume.copies) &&
+      resume.copies >= 1 &&
+      resume.copies <= 64
+    ) {
+      setCopies(resume.copies);
+      setCopiesInput(String(resume.copies));
+    }
+    if (!pausesPickedRef.current && caps?.layerPauses === true) {
+      const raw = Array.isArray(resume.pauseBeforeLayers) ? resume.pauseBeforeLayers : [];
+      const layers = [...new Set(raw.filter((n) => Number.isInteger(n) && n >= 2))].sort(
+        (a, b) => a - b,
+      );
+      setPauses(layers.join(", "));
+    }
+    if (canUseProfiles) {
+      if (
+        mode === "single" &&
+        typeof resume.libraryFilamentId === "string" &&
+        resume.libraryFilamentId.trim() &&
+        !profilesPickedRef.current.has(0)
+      ) {
+        const id = resume.libraryFilamentId.trim();
+        setProfiles((old) => ({ ...old, 0: id }));
+      } else if (
+        mode === "multi" &&
+        Array.isArray(resume.libraryFilamentIds) &&
+        partIndices &&
+        partIndices.length > 0
+      ) {
+        setProfiles((old) => {
+          const next = { ...old };
+          partIndices.forEach((partIdx, i) => {
+            if (profilesPickedRef.current.has(partIdx)) return;
+            const id = resume.libraryFilamentIds?.[i];
+            if (typeof id === "string" && id.trim()) next[partIdx] = id.trim();
+            else delete next[partIdx];
+          });
+          return next;
+        });
+      }
+    }
+  };
+  useLayoutEffect(() => {
+    setProfiles({});
+    profilesPickedRef.current = new Set();
+  }, [source, canUseProfiles]);
   useLayoutEffect(() => {
     let live = true;
-    setProfiles({});
     setLibrary([]);
     setLibraryError("");
     if (canUseProfiles) void listFilaments().then(
@@ -304,6 +389,9 @@ function ProjectPrint({
           if (r.filaments.length) {
             setMapping(r);
             setMappingSlots(proposedSlots(r));
+            applyResume(r.resume, "multi", r.filaments.map((f) => f.index));
+          } else if (r.resume) {
+            applyResume(r.resume, "single");
           }
           setMappingLimits({unavailable: r.unavailable, problem: r.problem});
           setMappingLoaded(source);
@@ -321,6 +409,14 @@ function ProjectPrint({
   useLayoutEffect(() => {
     pickedSpoolRef.current = undefined;
     hadNoticeRef.current = false;
+    resumeAppliedRef.current = undefined;
+    qualityPickedRef.current = false;
+    strengthPickedRef.current = false;
+    copiesPickedRef.current = false;
+    pausesPickedRef.current = false;
+    profilesPickedRef.current = new Set();
+    setQualityPicked(false);
+    setStrengthPicked(false);
     setSlot("");
   }, [source]);
   useLayoutEffect(() => {
@@ -350,6 +446,7 @@ function ProjectPrint({
             setFilaments(matching);
             setFeedLimits({unavailable: r.unavailable, problem: r.problem, notice: r.notice});
             setLoadedFor(source);
+            applyResume(r.resume, "single");
             const suggested = matching.filter((f) => f.suggested);
             const autoSlot = suggested.length === 1 ? String(suggested[0].slot) : "";
             const resolvedFromNotice = hadNoticeRef.current && !r.notice && !!autoSlot;
@@ -416,7 +513,7 @@ function ProjectPrint({
     return <label className="field">
       <span>Filament Library {profile && <Swatch colour={profile.colour} opacity={profile.opacity} />}</span>
       <select aria-label={name ? "Profile for " + name : "Filament Library profile"} value={profile?.id ?? ""}
-        onChange={e=>{ const id = e.target.value; setProfiles(old=>({...old,[index]:id})); }}>
+        onChange={e=>{ const id = e.target.value; profilesPickedRef.current.add(index); setProfiles(old=>({...old,[index]:id})); }}>
         <option value="">Use printer profile</option>
         {available.map(s=><option key={s.id} value={s.id}>{[s.name,s.material,s.colour].filter(Boolean).join(" · ")}</option>)}
       </select>
@@ -450,6 +547,7 @@ function ProjectPrint({
   currentKey.current = key;
   const wrongDesign = designChanged(project, estimate?.designId) || otherDesign(frozenDesign.current, estimate?.designId);
   const currentEstimate = estimateKey === key ? estimate : undefined;
+  const defaults = currentEstimate && sliceSettingsText(currentEstimate);
   const shown = wrongDesign ? undefined : shownSlice(currentEstimate);
   const retainedValid =
     retainedEstimate &&
@@ -582,13 +680,15 @@ function ProjectPrint({
     const submittedKey = key;
     // Keep the last valid preview visible while slicing again; only clear the current-key slice so Print waits.
     setEstimateKey(undefined);
+    setCheckingCache(false);
     setEstimating(true);
     try {
       await ensureCurrent();
       if (ticket !== sequence.current || currentKey.current !== submittedKey) return;
+      const baseReq = estimateRequest(project.id, choices);
       const value = await call<Estimate>(
         "objects.estimate",
-        estimateRequest(project.id, choices),
+        capabilities?.cachedEstimate === true ? { ...baseReq, clientId: sheetClientId.current } : baseReq,
       );
       if (ticket !== sequence.current || currentKey.current !== submittedKey) return;
       if (value.destinationId && value.destinationId !== destination)
@@ -627,14 +727,74 @@ function ProjectPrint({
     (!offers("copies") ||
       (Number.isInteger(copies) && copies >= 1 && copies <= 64));
   useLayoutEffect(() => {
-    // Never auto-slice on open or when tapping spools/settings: invalidate the current slice
-    // (keeping `retainedEstimate` visible with live colors) until the user explicitly clicks Slice to Print.
+    // Never auto-slice an unsliced model on open or when tapping spools/settings: invalidate the current slice
+    // (keeping `retainedEstimate` visible with live colors), then check for an already-sliced/cached artifact.
     setEstimateKey(undefined);
     if (!ready) setEstimate(undefined);
     setError("");
     setEstimating(false);
-    sequence.current++;
+    setCheckingCache(false);
+    const ticket = ++sequence.current;
     if (hasLocalMeshRef.current) setPreviewMode("color");
+    if (!ready) return;
+    const submittedKey = key;
+    if (plate?.sliced === true) {
+      // Already-sliced 3MF: inspect/reuse immediately (0 slice_stl calls) without forcing "Slice to Print".
+      void runEstimate().catch((e) => {
+        if (currentKey.current === submittedKey) setError(e instanceof Error ? e.message : String(e));
+      });
+      return;
+    }
+    // Check if the companion already has a verified slice (or one running) for these exact choices.
+    let active = true;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    setCheckingCache(true);
+    const probe = async (attempt: number): Promise<void> => {
+      try {
+        const reply = await call<{ status?: "hit" | "running" | "miss"; estimate: Estimate | null }>(
+          "objects.cachedEstimate",
+          { ...estimateRequest(project.id, choices), clientId: sheetClientId.current },
+        );
+        if (!active || ticket !== sequence.current || currentKey.current !== submittedKey) return;
+        if (reply?.status === "running") {
+          setCheckingCache(false);
+          void runEstimate().catch((e) => {
+            if (currentKey.current === submittedKey) setError(e instanceof Error ? e.message : String(e));
+          });
+          return;
+        }
+        const value = reply?.estimate;
+        if (!value) {
+          setCheckingCache(false);
+          return;
+        }
+        if (value.destinationId && value.destinationId !== destination) {
+          setCheckingCache(false);
+          return;
+        }
+        await ensureCurrent(value.designId);
+        if (active && ticket === sequence.current && currentKey.current === submittedKey) {
+          setEstimate(value);
+          setEstimateKey(submittedKey);
+          if (shownSlice(value)) setRetainedEstimate(value);
+          setCheckingCache(false);
+        }
+      } catch (e) {
+        if (!active || ticket !== sequence.current || currentKey.current !== submittedKey) return;
+        const msg = e instanceof Error ? e.message : String(e);
+        const unsupported = /unknown[- ]method|not[- ]found|404/i.test(msg);
+        if (!unsupported && attempt === 0) {
+          retryTimer = setTimeout(() => { void probe(1); }, 1500);
+          return;
+        }
+        setCheckingCache(false);
+      }
+    };
+    void probe(0);
+    return () => {
+      active = false;
+      if (retryTimer) clearTimeout(retryTimer);
+    };
   }, [key, ready]);
   return (
     <Modal
@@ -658,6 +818,7 @@ function ProjectPrint({
       )}
       <div className="print-layout">
         <div>
+          {currentEstimate?.insertPlan && <PrintAssemblyGuide plan={currentEstimate.insertPlan} />}
           {/* Live 3D preview with selected spool colours, or on-demand sliced plate preview. */}
           <section className="what-will-print" aria-label="What will print">
             <div className="preview-header">
@@ -826,9 +987,13 @@ function ProjectPrint({
             {currentEstimate
               ? `${duration(currentEstimate.seconds)} · ${currentEstimate.grams === undefined ? "Weight unavailable" : `${currentEstimate.grams.toFixed(1)} g`}${currentEstimate.layers ? ` · ${currentEstimate.layers} layers` : ""}`
               : estimating
-                ? "Slicing with the settings you chose…"
-                : "Choose your filament and settings, then click Slice to Print."}
+                ? (plate?.sliced === true ? "Checking sliced file…" : "Slicing with the settings you chose…")
+                : checkingCache
+                  ? "Checking for an existing slice…"
+                  : "Choose your filament and settings, then click Slice to Print."}
           </p>
+          {defaults && <p className="muted">{defaults}</p>}
+          {currentEstimate?.processNote && <p className="muted">{currentEstimate.processNote}</p>}
           {currentEstimate?.slicerWarning && <p className="notice">{currentEstimate.slicerWarning}</p>}
           {currentEstimate?.warnings?.map((w) => (
             <p className="notice" key={w}>
@@ -874,6 +1039,7 @@ function ProjectPrint({
                 value={quality}
                 onChange={(e) => {
                   setQuality(e.target.value);
+                  qualityPickedRef.current = true;
                   setQualityPicked(true);
                 }}
               >
@@ -889,6 +1055,7 @@ function ProjectPrint({
                 value={strength}
                 onChange={(e) => {
                   setStrength(e.target.value);
+                  strengthPickedRef.current = true;
                   setStrengthPicked(true);
                 }}
               >
@@ -912,6 +1079,7 @@ function ProjectPrint({
               disabled={caps?.copies !== true || plate?.sliced === true}
               onInput={(e) => {
                 const raw = e.currentTarget.value;
+                copiesPickedRef.current = true;
                 setCopiesInput(raw);
                 const parsed = Number.parseInt(raw, 10);
                 if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 64) {
@@ -920,6 +1088,7 @@ function ProjectPrint({
               }}
               onChange={(e) => {
                 const raw = e.target.value;
+                copiesPickedRef.current = true;
                 setCopiesInput(raw);
                 const parsed = Number.parseInt(raw, 10);
                 if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 64) {
@@ -950,6 +1119,7 @@ function ProjectPrint({
                     value={mappingSlots[part.index] ?? ""}
                     onChange={(e) => {
                       const next = Number(e.target.value);
+                      profilesPickedRef.current.add(part.index);
                       setProfiles(old => ({...old,[part.index]:""}));
                       setMappingSlots(old => ({ ...old, [part.index]: next }));
                     }}
@@ -997,6 +1167,7 @@ function ProjectPrint({
             onSelect={(f) => {
               pickedSpoolRef.current = f;
               setSlot(String(f.slot));
+              profilesPickedRef.current.add(0);
               setProfiles({});
             }}
           />
@@ -1008,6 +1179,7 @@ function ProjectPrint({
                 const next = e.target.value;
                 pickedSpoolRef.current = filaments.find((f) => String(f.slot) === next);
                 setSlot(next);
+                profilesPickedRef.current.add(0);
                 setProfiles({});
               }}
             >
@@ -1036,23 +1208,24 @@ function ProjectPrint({
             </label>
           )}
           </>)}
-          <label className="field">
-            Pause before layers
-            <input
-              placeholder="For example: 3, 20"
-              value={pauses}
-              disabled={caps?.layerPauses !== true || plate?.sliced}
-              onChange={(e) => setPauses(e.target.value)}
-            />
-            {pausesProblem && <small className="error">{pausesProblem}</small>}
-            <small>
-              {plate?.sliced
-                ? "The original sliced plate keeps its own pauses."
-                : caps?.layerPauses === true
-                  ? "Drop in magnets or nuts, then resume from this project."
-                  : "This printer MCP has not reported layer-pause support."}
-            </small>
-          </label>
+          {offers("layerPauses") && !plate?.sliced && (
+            <details className="manual-stops">
+              <summary>Advanced{pauses.trim() ? " · manual stops" : ""}</summary>
+              <label className="field">
+                Stop before layers
+                <input
+                  placeholder="3, 20"
+                  value={pauses}
+                  onChange={(e) => {
+                    pausesPickedRef.current = true;
+                    setPauses(e.target.value);
+                  }}
+                />
+                <small>These stops are in addition to the automatic pauses for this design.</small>
+              </label>
+            </details>
+          )}
+          {pausesProblem && offers("layerPauses") && <small className="error">{pausesProblem}</small>}
           {shown && (
             <Action
               disabled={!ready || estimating}
@@ -1144,7 +1317,11 @@ function ProjectPrint({
               )
             }
           >
-            {estimating ? "Slicing…" : "Slice to Print"}
+            {estimating
+              ? (plate?.sliced === true ? "Checking sliced file…" : "Slicing…")
+              : checkingCache
+                ? "Checking…"
+                : (plate?.sliced === true ? "Check Sliced File" : "Slice to Print")}
           </button>
         )}
       </div>

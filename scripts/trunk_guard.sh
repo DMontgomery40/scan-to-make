@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One trunk: release/install builds require a clean checkout on origin/main.
+# Public distribution uses a clean commit on origin/main. Local development installs may opt in below.
 #
 #   scripts/trunk_guard.sh "<what is being built>"
 #
@@ -7,9 +7,9 @@
 # Otherwise refuse (exit 1) and say why. Every Mac, iPhone, Linux and Android build/install script
 # calls this first.
 #
-# Local debugging only: STM_TRUNK_OVERRIDE="<why>" lets the build go ahead, prints a warning and
+# Local debugging and installs on the developer’s own devices: STM_TRUNK_OVERRIDE="<why>" warns and
 # appends one line to $STM_TRUNK_OVERRIDE_LOG (default ~/.local/state/counterpart/trunk-overrides.log).
-# Never install an override build for David or publish one.
+# Never distribute or publish an override build.
 set -euo pipefail
 purpose=${1:?usage: trunk_guard.sh "<what is being built>"}
 repo=${STM_TRUNK_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
@@ -24,13 +24,13 @@ refuse() {
       "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(hostname -s 2>/dev/null || hostname)" "$purpose" "${head:-none}" \
       "${branch:-none}" "$why" "$STM_TRUNK_OVERRIDE" >> "$log"
     echo "trunk_guard: OVERRIDE for local debugging only ($purpose): $why" >&2
-    echo "trunk_guard: logged to $log. Do not install this build for David or publish it." >&2
+    echo "trunk_guard: logged to $log. Local installation on your own development devices is allowed. Do not distribute or publish." >&2
     echo "${head:-unknown}"
     exit 0
   fi
   echo "trunk_guard: refusing to build $purpose: $why" >&2
   echo "trunk_guard: merge to main by PR, check out main (or a commit on it) with a clean tree, then build." >&2
-  echo "trunk_guard: local debugging only: STM_TRUNK_OVERRIDE=\"<why>\" (logged; never install it for David)." >&2
+  echo "trunk_guard: local debugging only: STM_TRUNK_OVERRIDE=\"<why>\" (logged; includes your development devices)." >&2
   exit 1
 }
 

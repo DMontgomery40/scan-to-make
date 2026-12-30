@@ -39,6 +39,7 @@ class ProjectGalleryTests {
             item["canLocate"]?.let { assertEquals(name, it.jsonPrimitive.boolean, project.canLocate) }
             entries.zip(expected).forEach { (entry, want) ->
                 assertEquals(name, want["kind"]!!.jsonPrimitive.content, entry.kind.wire)
+                want["placementSurface"]?.let { assertEquals(name, it.jsonPrimitive.boolean, entry.isPlacementSurface) }
                 assertEquals(name, want["label"]!!.jsonPrimitive.content, entry.label)
                 assertEquals(name, want["measures"]!!.jsonPrimitive.content, entry.measures)
                 assertEquals(name, want["sizeMm"]?.jsonArray?.map { it.jsonPrimitive.double }, entry.sizeMm)
@@ -61,6 +62,7 @@ class ProjectGalleryTests {
                         assertEquals(name, a["part"]!!.jsonPrimitive.content, d.part)
                         assertEquals(name, a["object"]!!.jsonPrimitive.content, d.obj)
                         assertEquals(name, a["seats"]!!.jsonPrimitive.int, d.seats.size)
+                        assertEquals(name, want["measuredSpanMm"]?.jsonPrimitive?.double, d.seats.firstOrNull()?.sizeReference?.measuredMm)
                     }
                     is ProjectGallery.Drawing.Parts -> assertEquals(name,
                         drawing["parts"]!!.jsonArray.map { it.jsonObject["mesh"]!!.jsonPrimitive.content to it.jsonObject["colour"]!!.jsonPrimitive.content },

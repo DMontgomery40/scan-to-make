@@ -11,6 +11,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.selection.selectable
 
 import com.scantomake.counterpart.api.canLocate
+import com.scantomake.counterpart.api.supportsPlacement
 
 import com.scantomake.counterpart.api.photoPicture
 import com.scantomake.counterpart.api.Still
@@ -138,7 +139,7 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
     var problem by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf("") }
     val noteFocus = remember { FocusRequester() }
-    var askText by remember { mutableStateOf("") }
+    var askText by remember(project?.openAsk?.id) { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmCancelPass by remember { mutableStateOf(false) }
@@ -214,6 +215,15 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
                 IconButton(onClick = { menu = true }) { Icon(CIcons.Gear, "More") }
                 DropdownMenu(menu, { menu = false }) {
                     if (project != null) {
+                        val selectedDesign = DesignHistory(project).earlierOnStage(viewingDesign)?.id
+                        val placementProject = project.showingDesign(selectedDesign)
+                        if (placementProject.supportsPlacement && project.kind == "fit" && !placementProject.current?.assembly?.seats.isNullOrEmpty() &&
+                            project.state != Project.State.Printing && project.state != Project.State.TouchingUp) {
+                            DropdownMenuItem({ Text("Recheck Placement") }, enabled = idle, onClick = {
+                                menu = false
+                                run("locate") { state.show(app.companion.locate(id, selectedDesign, true)) }
+                            })
+                        }
                         DropdownMenuItem({ Text(if (project.isArchived) "Show on Home" else "Hide from Home") }, enabled = !away && viewingDesign == null, onClick = {
                             menu = false
                             run("archive") {
@@ -264,11 +274,12 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
             val emptyStage = entry == null && photo == null
             // #848: at the largest font scales the size and See It Together go under the stage, never over the model.
             val largeText = largeStageText(androidx.compose.ui.platform.LocalDensity.current.fontScale)
-            val canTogether = version == null && entry?.kind == ProjectGallery.Kind.Part && project.canLocate
+            val canTogether = entry?.isPlacementSurface == true && shown.canLocate &&
+                project.state != Project.State.Printing && project.state != Project.State.TouchingUp
             val sizeLine = entry?.sizeText()
             val together: @Composable (Modifier) -> Unit = { modifier ->
                 Text("See It Together", modifier.testTag("see-it-together").clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.62f))
-                    .clickable(enabled = idle, role = Role.Button) { run("locate") { state.show(app.companion.locate(id)) } }
+                    .clickable(enabled = idle, role = Role.Button) { run("locate") { state.show(app.companion.locate(id, version?.id)) } }
                     .padding(14.dp, 8.dp), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             }
             Box(Modifier.fillMaxWidth().then(if (emptyStage) Modifier.height(EMPTY_STAGE) else Modifier.aspectRatio(1.1f))
@@ -294,6 +305,9 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
                     // On the picture, with the same dark backing as the size and status chips, so it reads on either stage.
                     if (canTogether) together(Modifier.align(Alignment.BottomEnd).padding(12.dp))
                 }
+            }
+            if (entry?.isPlacementSurface == true) shown.current?.togetherNotice?.let {
+                Text(it, Modifier.testTag("gallery-availability"), color = Palette.secondary, fontSize = 13.sp)
             }
             if (largeText && (sizeLine != null || canTogether)) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 sizeLine?.let { Text(it, Modifier.testTag("project-size"), color = Palette.secondary, fontSize = 12.sp) }
@@ -443,9 +457,19 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
                     if (!AskSizesForm.answerable(ask.kind))
                         Text("Update Counterpart on this phone to answer this kind of question here.", color = Palette.secondary, fontSize = 13.sp, modifier = Modifier.testTag("ask-update"))
                     else when (ask.type) {
-                        "choice" -> ask.options?.forEach { o ->
-                            SecondaryButton(o.label + (o.detail?.let { " · $it" } ?: ""), Modifier.fillMaxWidth(), enabled = acts) {
-                                run("ask") { state.show(app.companion.choosePublishedPlate(id, ask.id, o.id)) }
+                        "choice" -> {
+                            ask.options?.forEach { o ->
+                                SecondaryButton(o.label + (o.detail?.let { " · $it" } ?: ""), Modifier.fillMaxWidth(), enabled = acts) {
+                                    run("ask") { state.show(app.companion.choosePublishedPlate(id, ask.id, o.id)) }
+                                }
+                            }
+                            if ("text" in ask.answers) {
+                                OutlinedTextField(askText, { askText = it }, Modifier.fillMaxWidth().testTag("ask-choice-text"),
+                                    placeholder = { Text("Or write your own answer") }, enabled = acts, maxLines = 5)
+                                if (askText.isNotBlank()) SecondaryButton("Send Answer", Modifier.fillMaxWidth(), enabled = acts && askText.trim().length <= 2000) {
+                                    val text = askText.trim()
+                                    run("ask") { state.show(app.companion.answerPreference(id, ask.id, text)) }
+                                }
                             }
                         }
                         "file" -> {
@@ -478,6 +502,9 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
                 } }
             }
 
+            if (project.state in setOf(Project.State.Printed, Project.State.Sent, Project.State.Printing)) {
+                project.print?.insertPlan?.let { PrintAssemblyGuide(it, project.print?.live?.state == "paused", project.print?.live?.job?.layer) }
+            }
             // Did it fit?
             if (ProjectAction.ItWorks in words.actions) DidItFitCard(project, enabled = acts,
                 itWorks = { run("fit") { app.companion.setStatus(id, ProjectStatus.Works)?.let(state::show) ?: state.reload(id) } },

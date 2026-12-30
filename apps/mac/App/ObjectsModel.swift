@@ -77,11 +77,13 @@ protocol ObjectsCompanion: Sendable {
     func addPhotoFile(_ id: String, path: String, forMessage: Bool) async throws -> String
     func correct(_ id: String, note: String, photos: [String]) async throws -> Project
     func print(_ id: String, checked: Bool, settings: PrintSettings) async throws -> Project
-    func estimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength, copies: Int?, filaments: [PrinterFilament], modelVersion: String?, colour: PrintSettings.Colour?, pauseBeforeLayers: [Int], libraryFilamentId: String?, libraryFilamentIds: [String?]?) async throws -> PrintEstimate
+    func estimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength, copies: Int?, filaments: [PrinterFilament], modelVersion: String?, colour: PrintSettings.Colour?, pauseBeforeLayers: [Int], libraryFilamentId: String?, libraryFilamentIds: [String?]?, clientId: String?) async throws -> PrintEstimate
+    func cachedEstimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength, copies: Int?, filaments: [PrinterFilament], modelVersion: String?, colour: PrintSettings.Colour?, pauseBeforeLayers: [Int], libraryFilamentId: String?, libraryFilamentIds: [String?]?, clientId: String?) async throws -> ControlClient.CachedEstimateResult
     func control(_ id: String, _ action: PrintControl) async throws -> Project
     /// The objects with what a published model adds (credit, files, the Ask's type).
     func objectsWithExtras() async throws -> (projects: [Project], extras: [String: PublishedExtras])
     func answerAsk(_ id: String, askId: String, choices: [String]) async throws -> Project
+    func answerPreference(_ id: String, askId: String, text: String) async throws -> Project
     func createPublished(url: String, instructions: String?, destinationId: String?) async throws -> Project
     /// Project Settings: `status` or `archived`.
     func setProjectSettings(_ id: String, _ patch: [String: JSONValue]) async throws -> Project
@@ -89,13 +91,17 @@ protocol ObjectsCompanion: Sendable {
     func fusionAvailable() async -> Bool
     /// Where the scanned object sits in a fit part made before passes said (`objects.locate`, docs/protocols/seats.md).
     func locate(_ id: String) async throws -> Project
+    func locate(_ id: String, versionId: String) async throws -> Project
+    func refreshPlacement(_ id: String, versionId: String?) async throws -> Project
     /// Make something else from this scan (`objects.makeFromScan`, design §3.3).
     func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit?, destinationId: String?, photos: [URL]) async throws -> Project
 }
 
 extension ObjectsCompanion {
     func startIncompleteCapture(_ id: String, capture: Project.IncompleteCapture) async throws -> Project { throw ControlClientError.unavailable }
+    func refreshPlacement(_ id: String, versionId: String?) async throws -> Project { throw ControlClientError.unavailable }
     func locate(_ id: String) async throws -> Project { throw ControlClientError.unavailable }
+    func locate(_ id: String, versionId: String) async throws -> Project { throw ControlClientError.unavailable }
     func cancelPass(_ id: String) async throws -> Project { throw ControlClientError.unavailable }
     func spareFilaments() async throws -> [SpareFilament] { [] }
     func printerFilaments(destinationId: String) async throws -> LoadedSpools { throw ControlClientError.unavailable }
@@ -144,8 +150,15 @@ extension ObjectsCompanion {
     func estimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength, copies: Int?, filaments: [PrinterFilament], modelVersion: String?, colour: PrintSettings.Colour?, pauseBeforeLayers: [Int], libraryFilamentId: String?, libraryFilamentIds: [String?]?) async throws -> PrintEstimate {
         try await estimate(id, destinationId: destinationId, quality: quality, strength: strength, copies: copies, filaments: filaments, modelVersion: modelVersion, colour: colour, pauseBeforeLayers: pauseBeforeLayers)
     }
+    func estimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength, copies: Int?, filaments: [PrinterFilament], modelVersion: String?, colour: PrintSettings.Colour?, pauseBeforeLayers: [Int], libraryFilamentId: String?, libraryFilamentIds: [String?]?, clientId: String?) async throws -> PrintEstimate {
+        try await estimate(id, destinationId: destinationId, quality: quality, strength: strength, copies: copies, filaments: filaments, modelVersion: modelVersion, colour: colour, pauseBeforeLayers: pauseBeforeLayers, libraryFilamentId: libraryFilamentId, libraryFilamentIds: libraryFilamentIds)
+    }
+    func cachedEstimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength, copies: Int?, filaments: [PrinterFilament], modelVersion: String?, colour: PrintSettings.Colour?, pauseBeforeLayers: [Int], libraryFilamentId: String?, libraryFilamentIds: [String?]?, clientId: String?) async throws -> ControlClient.CachedEstimateResult {
+        .miss
+    }
     func control(_ id: String, _ action: PrintControl) async throws -> Project { throw ControlClientError.unavailable }
     func objectsWithExtras() async throws -> (projects: [Project], extras: [String: PublishedExtras]) { (try await objects(), [:]) }
+    func answerPreference(_ id: String, askId: String, text: String) async throws -> Project { throw ControlClientError.unavailable }
     func answerAsk(_ id: String, askId: String, choices: [String]) async throws -> Project { throw ControlClientError.unavailable }
     func createPublished(url: String, instructions: String?, destinationId: String?) async throws -> Project { throw ControlClientError.unavailable }
     func setProjectSettings(_ id: String, _ patch: [String: JSONValue]) async throws -> Project { throw ControlClientError.unavailable }
@@ -165,25 +178,39 @@ struct SocketObjects: ObjectsCompanion {
     func codeEngine(_ action: CodeEngineStatus.Action) async throws -> CodeEngineStatus? { try await ControlClient(socketPath: path, timeout: 45).codeEngine(action) }
     func addStarter(_ starterId: String) async throws -> Project { try await ControlClient(socketPath: path).addStarter(starterId) }
     func selectPlate(_ id: String, fileIndex: Int, plateIndex: Int) async throws -> Project {
-        try await ControlClient(socketPath: path).selectPlate(id, fileIndex: fileIndex, plateIndex: plateIndex)
+        try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "objects.selectPlate"))
+            .selectPlate(id, fileIndex: fileIndex, plateIndex: plateIndex)
     }
     func print(_ id: String, checked: Bool, settings: PrintSettings, expectedPlate: String?, expectedDestinationId: String?) async throws -> Project {
-        try await ControlClient(socketPath: path, timeout: 30).printObject(id, checked: checked, settings: settings, overrideDefaults: true, expectedPlate: expectedPlate,
-                                                                           expectedDestinationId: expectedDestinationId)
+        try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "objects.print"))
+            .printObject(id, checked: checked, settings: settings, overrideDefaults: true, expectedPlate: expectedPlate,
+                         expectedDestinationId: expectedDestinationId)
     }
     func passActivity(_ id: String, index: Int) async throws -> [Project.Activity] { try await ControlClient(socketPath:path).passActivity(id, index:index) }
     func printers() async throws -> PrinterCatalog { try await ControlClient(socketPath:path).printers() }
     func setDefaultPrinter(_ destinationId: String) async throws -> PrinterCatalog {
         try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "printers.setDefault")).setDefaultPrinter(destinationId)
     }
-    func filaments(_ id: String) async throws -> LoadedSpools { try await ControlClient(socketPath:path, timeout:30).filaments(id) }
-    func colourMapping(_ id: String) async throws -> ColourMapping { try await ControlClient(socketPath:path, timeout:30).colourMapping(id) }
-    func print(_ id: String, checked: Bool, filament: PrinterFilament) async throws -> Project { try await ControlClient(socketPath:path, timeout:30).printObject(id, checked:checked, filament:filament) }
-    func print(_ id: String, checked: Bool, settings: PrintSettings, filaments: [PrinterFilament], modelVersion: String?, expectedPlate: String?, expectedDestinationId: String?) async throws -> Project { try await ControlClient(socketPath:path, timeout:30).printObject(id, checked:checked, settings:settings, filaments:filaments, modelVersion:modelVersion, expectedPlate:expectedPlate, expectedDestinationId:expectedDestinationId) }
+    func filaments(_ id: String) async throws -> LoadedSpools {
+        try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "objects.filaments")).filaments(id)
+    }
+    func colourMapping(_ id: String) async throws -> ColourMapping {
+        try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "objects.colourMapping")).colourMapping(id)
+    }
+    func print(_ id: String, checked: Bool, filament: PrinterFilament) async throws -> Project {
+        try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "objects.print")).printObject(id, checked: checked, filament: filament)
+    }
+    func print(_ id: String, checked: Bool, settings: PrintSettings, filaments: [PrinterFilament], modelVersion: String?, expectedPlate: String?, expectedDestinationId: String?) async throws -> Project {
+        try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "objects.print"))
+            .printObject(id, checked: checked, settings: settings, filaments: filaments, modelVersion: modelVersion, expectedPlate: expectedPlate, expectedDestinationId: expectedDestinationId)
+    }
     func selectPrinter(_ id: String, destinationId: String) async throws -> Project { try await ControlClient(socketPath:path).selectPrinter(id, destinationId:destinationId) }
     func objects() async throws -> [Project] { try await ControlClient(socketPath:path).objects() }
     func objectsWithExtras() async throws -> (projects: [Project], extras: [String: PublishedExtras]) {
         try await ControlClient(socketPath:path).objectsAndExtras()
+    }
+    func answerPreference(_ id: String, askId: String, text: String) async throws -> Project {
+        try await ControlClient(socketPath:path).answerPreference(id, askId:askId, text:text)
     }
     func answerAsk(_ id: String, askId: String, choices: [String]) async throws -> Project {
         try await ControlClient(socketPath:path).answerAsk(id, askId:askId, choices:choices)
@@ -192,9 +219,16 @@ struct SocketObjects: ObjectsCompanion {
         try await ControlClient(socketPath:path).createPublished(url:url, instructions:instructions, destinationId:destinationId)
     }
     func duplicate(_ id: String) async throws -> Project { try await ControlClient(socketPath: path).duplicateObject(id) }
+    func refreshPlacement(_ id: String, versionId: String?) async throws -> Project {
+        try await ControlClient(socketPath: path).locateObject(id, versionId: versionId, refresh: true)
+    }
     func locate(_ id: String) async throws -> Project { try await ControlClient(socketPath: path).locateObject(id) }
+    func locate(_ id: String, versionId: String) async throws -> Project {
+        try await ControlClient(socketPath: path).locateObject(id, versionId: versionId)
+    }
     func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit?, destinationId: String?, photos: [URL]) async throws -> Project {
-        try await ControlClient(socketPath: path).makeFromScanObject(id, kind: kind, instructions: instructions, fit: fit, destinationId: destinationId, photos: photos.map(\.path))
+        try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "objects.makeFromScan"))
+            .makeFromScanObject(id, kind: kind, instructions: instructions, fit: fit, destinationId: destinationId, photos: photos.map(\.path))
     }
     func fusionAvailable() async -> Bool {
         guard let state = try? await ControlClient(socketPath: path).companionSettings().fusion?.state else { return false }
@@ -204,18 +238,22 @@ struct SocketObjects: ObjectsCompanion {
         try await ControlClient(socketPath:path).setProjectSettings(id, patch)
     }
     func correct(_ id: String, note: String, photos: [String], photoNames: [String]) async throws -> Project {
-        try await ControlClient(socketPath: path, timeout: 30).correctObject(id, note: note, photos: photos, photoNames: photoNames)
+        try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "objects.correct")).correctObject(id, note: note, photos: photos, photoNames: photoNames)
     }
     func correct(_ id: String, note: String, photoNames: [String]) async throws -> Project {
-        try await ControlClient(socketPath: path, timeout: 30).correctObject(id, note: note, photoNames: photoNames)
+        try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "objects.correct")).correctObject(id, note: note, photoNames: photoNames)
     }
-    func correct(_ id: String, note: String) async throws -> Project { try await ControlClient(socketPath:path, timeout:30).correctObject(id, note:note) }
+    func correct(_ id: String, note: String) async throws -> Project {
+        try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "objects.correct")).correctObject(id, note: note)
+    }
     func correct(_ id: String, note: String, photos: [String], photoNames: [String]?, messageId: String) async throws -> Project {
-        try await ControlClient(socketPath: path, timeout: 30).correctObject(id, note: note, photos: photos, photoNames: photoNames, messageId: messageId)
+        try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "objects.correct")).correctObject(id, note: note, photos: photos, photoNames: photoNames, messageId: messageId)
     }
     func answerCloseup(_ id: String, bestGuess: Bool) async throws -> Project { try await ControlClient(socketPath:path).answerCloseup(id, bestGuess:bestGuess) }
     func answerSizes(_ id: String, sizes: [AskSizesForm.Answer]) async throws -> Project { try await ControlClient(socketPath:path).answerSizes(id, sizes: sizes) }
-    func print(_ id: String, checked: Bool) async throws -> Project { try await ControlClient(socketPath:path).printObject(id, checked:checked) }
+    func print(_ id: String, checked: Bool) async throws -> Project {
+        try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "objects.print")).printObject(id, checked: checked)
+    }
     func answerPrintConfirmation(_ id: String, confirmationId: String, answer: PrintConfirmationAnswer) async throws -> Project {
         try await ControlClient(socketPath:path).answerPrintConfirmation(id, confirmationId:confirmationId, answer:answer)
     }
@@ -243,19 +281,22 @@ struct SocketObjects: ObjectsCompanion {
         try await ControlClient(socketPath:path).createObject(instructions:instructions, kind:kind, destinationId:destinationId)
     }
     func addPhotoFile(_ id: String, path file: String, forMessage: Bool) async throws -> String {
-        try await ControlClient(socketPath: path, timeout: 30).addPhotoFile(id, path: file, forMessage: forMessage)
+        try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "objects.addFile")).addPhotoFile(id, path: file, forMessage: forMessage)
     }
     func addFile(_ id: String, kind: String, path file: String) async throws -> Project {
         try await ControlClient(socketPath:path, timeout:ControlClient.timeout(for:"objects.addFile")).addFile(id, kind:kind, path:file)
     }
     func correct(_ id: String, note: String, photos: [String]) async throws -> Project {
-        try await ControlClient(socketPath:path, timeout:30).correctObject(id, note:note, photos:photos)
+        try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "objects.correct")).correctObject(id, note: note, photos: photos)
     }
     func print(_ id: String, checked: Bool, settings: PrintSettings) async throws -> Project {
-        try await ControlClient(socketPath:path, timeout:30).printObject(id, checked:checked, settings:settings, overrideDefaults:true)
+        try await ControlClient(socketPath:path, timeout:ControlClient.timeout(for:"objects.print")).printObject(id, checked:checked, settings:settings, overrideDefaults:true)
     }
-    func estimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength, copies: Int?, filaments: [PrinterFilament], modelVersion: String?, colour: PrintSettings.Colour?, pauseBeforeLayers: [Int], libraryFilamentId: String? = nil, libraryFilamentIds: [String?]? = nil) async throws -> PrintEstimate {
-        try await ControlClient(socketPath:path, timeout:ControlClient.timeout(for:"objects.estimate")).estimate(id, destinationId:destinationId, quality:quality, strength:strength, copies:copies, filaments:filaments, modelVersion:modelVersion, colour:colour, pauseBeforeLayers:pauseBeforeLayers, libraryFilamentId:libraryFilamentId, libraryFilamentIds:libraryFilamentIds)
+    func estimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength, copies: Int?, filaments: [PrinterFilament], modelVersion: String?, colour: PrintSettings.Colour?, pauseBeforeLayers: [Int], libraryFilamentId: String? = nil, libraryFilamentIds: [String?]? = nil, clientId: String? = nil) async throws -> PrintEstimate {
+        try await ControlClient(socketPath:path, timeout:ControlClient.timeout(for:"objects.estimate")).estimate(id, destinationId:destinationId, quality:quality, strength:strength, copies:copies, filaments:filaments, modelVersion:modelVersion, colour:colour, pauseBeforeLayers:pauseBeforeLayers, libraryFilamentId:libraryFilamentId, libraryFilamentIds:libraryFilamentIds, clientId:clientId)
+    }
+    func cachedEstimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength, copies: Int?, filaments: [PrinterFilament], modelVersion: String?, colour: PrintSettings.Colour?, pauseBeforeLayers: [Int], libraryFilamentId: String? = nil, libraryFilamentIds: [String?]? = nil, clientId: String? = nil) async throws -> ControlClient.CachedEstimateResult {
+        try await ControlClient(socketPath:path, timeout:ControlClient.timeout(for:"objects.cachedEstimate")).cachedEstimate(id, destinationId:destinationId, quality:quality, strength:strength, copies:copies, filaments:filaments, modelVersion:modelVersion, colour:colour, pauseBeforeLayers:pauseBeforeLayers, libraryFilamentId:libraryFilamentId, libraryFilamentIds:libraryFilamentIds, clientId:clientId)
     }
     func control(_ id: String, _ action: PrintControl) async throws -> Project {
         try await ControlClient(socketPath:path, timeout:ControlClient.timeout(for:action.method)).controlPrint(id, action)
@@ -496,8 +537,14 @@ struct SocketObjects: ObjectsCompanion {
     /// The slice estimate for the sheet; nil when the companion can't give one (the sheet says so).
     func estimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength, copies: Int?, filaments: [PrinterFilament] = [], modelVersion: String? = nil,
                   colour: PrintSettings.Colour? = nil, pauseBeforeLayers: [Int] = [],
-                  libraryFilamentId: String? = nil, libraryFilamentIds: [String?]? = nil) async throws -> PrintEstimate {
-        try await companion.estimate(id, destinationId:destinationId, quality:quality, strength:strength, copies:copies, filaments:filaments, modelVersion:modelVersion, colour:colour, pauseBeforeLayers:pauseBeforeLayers, libraryFilamentId:libraryFilamentId, libraryFilamentIds:libraryFilamentIds)
+                  libraryFilamentId: String? = nil, libraryFilamentIds: [String?]? = nil, clientId: String? = nil) async throws -> PrintEstimate {
+        try await companion.estimate(id, destinationId:destinationId, quality:quality, strength:strength, copies:copies, filaments:filaments, modelVersion:modelVersion, colour:colour, pauseBeforeLayers:pauseBeforeLayers, libraryFilamentId:libraryFilamentId, libraryFilamentIds:libraryFilamentIds, clientId:clientId)
+    }
+    /// Verified cached estimate (or running status) for these exact settings, never invoking the slicer.
+    func cachedEstimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength, copies: Int?, filaments: [PrinterFilament] = [], modelVersion: String? = nil,
+                        colour: PrintSettings.Colour? = nil, pauseBeforeLayers: [Int] = [],
+                        libraryFilamentId: String? = nil, libraryFilamentIds: [String?]? = nil, clientId: String? = nil) async throws -> ControlClient.CachedEstimateResult {
+        try await companion.cachedEstimate(id, destinationId:destinationId, quality:quality, strength:strength, copies:copies, filaments:filaments, modelVersion:modelVersion, colour:colour, pauseBeforeLayers:pauseBeforeLayers, libraryFilamentId:libraryFilamentId, libraryFilamentIds:libraryFilamentIds, clientId:clientId)
     }
 
     /// Pause, resume or stop a print (`capabilities.printControl`). The printer MCP may ask its own confirmation first.
@@ -837,9 +884,13 @@ struct SocketObjects: ObjectsCompanion {
     }
 
     /// "See it together": the Mac works out where the scanned object sits in the existing part, changing nothing.
-    func locate(_ id: String) async {
+    func locate(_ id: String, versionId: String? = nil, refresh: Bool = false) async {
         guard !working.contains(id) else { return }
-        _ = await change(id, { try await self.companion.locate(id) })
+        _ = await change(id, {
+            if refresh { return try await self.companion.refreshPlacement(id, versionId: versionId) }
+            if let versionId { return try await self.companion.locate(id, versionId: versionId) }
+            return try await self.companion.locate(id)
+        })
     }
 
     /// "Make something else from this scan" was chosen on a project's page: New opens holding that scan (MainWindow).
@@ -951,6 +1002,10 @@ struct SocketObjects: ObjectsCompanion {
 
     @discardableResult func selectPlate(_ id: String, plate: ProjectPlate) async -> Bool {
         await change(id) { try await self.companion.selectPlate(id, fileIndex: plate.fileIndex, plateIndex: plate.plateIndex) }
+    }
+
+    @discardableResult func answerPreference(_ id: String, askId: String, text: String) async -> Bool {
+        await change(id) { try await self.companion.answerPreference(id, askId:askId, text:text) }
     }
 
     /// Answers a `choice` Ask (plates, objects, colours) with the options picked.
@@ -1231,7 +1286,7 @@ enum ProjectStageOffer {
 
     /// See It Together sits on the stage while the part is shown, for a part the Mac can locate (`canLocate`).
     static func seeItTogether(_ object: Project, showing entry: ProjectGallery.Entry?) -> Bool {
-        entry?.kind == .part && object.canLocate
+        entry?.isPlacementSurface == true && object.canLocate
     }
 }
 

@@ -20,10 +20,10 @@ const PACKAGE_NAMES = {'bambu-printer-mcp': 'bambu-printer-mcp', 'mcp-3d-printer
 /** The printer MCP's name as people see it in Settings → Printers. */
 export function mcpPackageName(backend: string): string { return PACKAGE_NAMES[backend as keyof typeof PACKAGE_NAMES] ?? backend; }
 /** The sentence for a quality or strength the installed MCP can't apply. */
-export function settingsUnsupported(backend: keyof typeof PACKAGE_NAMES, settings: Pick<PrintSettings, 'quality' | 'strength' | 'copies' | 'pauseBeforeLayers'> & {supports?: boolean}): string {
+export function settingsUnsupported(backend: keyof typeof PACKAGE_NAMES, settings: Pick<PrintSettings, 'quality' | 'strength' | 'copies' | 'pauseBeforeLayers'> & {supports?: boolean; processIntent?: boolean}): string {
   const what = [settings.quality && settings.quality !== 'standard' ? 'quality' : undefined, settings.strength && settings.strength !== 'standard' ? 'strength' : undefined,
     settings.copies && settings.copies > 1 ? 'copies' : undefined, settings.pauseBeforeLayers?.length ? 'layer pauses' : undefined,
-    settings.supports ? 'this design’s supports' : undefined]
+    settings.processIntent ? 'this design’s process' : undefined, settings.supports ? 'this design’s supports' : undefined]
     .filter(Boolean).join(' and ') || 'print settings';
   if (what === 'this design’s supports') return `Update ${PACKAGE_NAMES[backend]} in Settings → Printers so Counterpart can send this design’s supports to the slicer. Nothing was sent to the printer.`;
   return `Update ${PACKAGE_NAMES[backend]} to choose ${what} from Counterpart. Standard prints with your printer's own preset.`;

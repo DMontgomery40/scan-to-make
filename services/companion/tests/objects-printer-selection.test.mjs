@@ -19,7 +19,7 @@ const STL = Buffer.from('solid m\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\n
 const CONFIRM = {type: 'object', properties: {confirmed: {type: 'boolean'}}, required: ['confirmed']};
 const until = async check => { for (let i = 0; i < 100; i++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 5)); } throw new Error('timed out'); };
 
-async function fixture(t, {printers, runTouchup, settings, printGate} = {}) {
+async function fixture(t, {printers, runTouchup, settings, printGate, modelAccess} = {}) {
   const root = await tempDir('object-printers-');
   t.after(() => rm(root, {recursive: true, force: true}));
   const current = {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/ssh', args: ['retained-route'], env: {TOKEN: 'private-current-token'}}};
@@ -44,7 +44,7 @@ async function fixture(t, {printers, runTouchup, settings, printGate} = {}) {
       }})});
   }
   const store = new ObjectStore(join(root, 'objects'));
-  const service = showing(new ObjectService({store, handoff: current, printerCatalog: catalog, claudePath: '/unused', ...(printers ? {printers} : {}),
+  const service = showing(new ObjectService({store, handoff: current, printerCatalog: catalog, modelAccess, claudePath: '/unused', ...(printers ? {printers} : {}),
     runTouchup: runTouchup ?? (async () => { throw new Error('unused'); }), settings, printGate, stlInfo: async () => undefined,
     print: {services: routes.get('current'), destinations: routes}}));
   t.after(() => service.close());
@@ -965,3 +965,258 @@ test('single-material filamentMenu surfaces material-not-loaded as notice withou
   assert.equal(matched.problem, undefined);
   assert.equal(matched.filaments.find(f => f.suggested)?.slot, 2);
 });
+
+test('Material Lab persists scoped readings, handles different loads and never sends a job', async t => {
+  const {CompanionSettingsStore}=await import('../dist/settings.js');
+  const {createHash}=await import('node:crypto');
+  const file=join(await tempDir('scoped-materials-'),'settings.json');
+  const settings=new CompanionSettingsStore(file);
+  const inputs=[];
+  const {service,routes,calls,catalog}=await fixture(t,{settings,runTouchup:async i=>{
+    inputs.push(i);
+    throw new Error('stop before the design worker');
+  }});
+  const dispatch=createControlDispatcher({auth:{},companionVersion:'test',objects:service});
+  const lab=(action,p={})=>dispatch('filaments.lab',{action,destinationId:'second',...p});
+  const brand={vendor:'Brand',material:'PA612-CF',name:'CF15',colour:'#111111',source:'manual',basePreset:'Generic PA-CF',settings:{nozzleTemp:270}};
+  const [spool]=(await dispatch('filaments.save',brand)).spools;
+  await dispatch('filaments.save',{material:'PCTG',colour:'#123456'});
+  let serial='second-device';
+  catalog.choiceKey=id=>id==='second'?serial:id;
+  catalog.destinations[1].name='Design lab 👩‍🔬';
+  const runner=routes.get('second').runner;
+  const test={title:'Test bend',id:'bend',model:'reference.stl',instrument:'Scale',instructions:'Weigh and measure.',columns:['g','mm'],minRows:2,paired:false,precision:false};
+  const model={name:test.model,sha256:createHash('sha256').update(STL).digest('hex'),base64:STL.toString('base64')};
+  const process={wallLoops:2,sparseInfillDensity:'100%',enableSupport:false};
+  const schema='cad-materials/1';
+  runner.materialLab=async v=>{
+    if(v.action==='catalog')return {schema,status:'lab',tests:[test,{...test,id:'pair',paired:true}],estimates:v.spools.map(x=>'Estimate '+x.material)};
+    if(v.action==='model')return {schema,status:'specimen',model,process};
+    const load=v.readings.split(' ')[0];
+    return {schema,status:'observation',observation:{test:v.test,count:2,summary:'At '+load+' g',regime:load+' g',limits:'Test only'}};
+  };
+  const initial=await lab('list');
+  assert.equal(initial.enabled,false);
+  assert.equal(initial.spools.length,2);
+  assert.deepEqual(initial.tools,[]);
+  const tool={printerToken:initial.printerToken,availability:'spare',diameterMm:0.6,label:'Hardened high flow'};
+  const added=await lab('addTool',tool);
+  assert.equal(added.enabled,false);
+  assert.equal(added.tools.length,1);
+  assert.equal((await lab('addTool',tool)).tools.length,1);
+  assert.equal((await lab('list',{destinationId:catalog.destinations[0].id})).tools.length,0);
+  assert.doesNotMatch(JSON.stringify(initial),/private-|second\.local/);
+  const token=initial.spools.find(s=>s.label.includes('CF15')).token;
+  const partnerToken=initial.spools.find(s=>s.token!==token).token;
+  const command={test:'bend',token};
+  await assert.rejects(lab('project',command),{code:'conflict'});
+  await lab('enable',{enabled:true});
+  await assert.rejects(lab('project',{...command,token:partnerToken,partnerToken}),{code:'conflict'});
+  await assert.rejects(lab('project',{...command,source:'spoof'}),{code:'invalid-request'});
+  const receipt=await lab('project',command);
+  const project=await service.get(receipt.projectId);
+  assert.equal(project.state,'ready');
+  assert.equal(project.printerDestinationId,'second');
+  assert.deepEqual(project.specimen,{sha256:model.sha256,process,binding:{printerToken:initial.printerToken,...command}});
+  assert.equal(receipt.specimens[0].projectId,project.id);
+  let slice;
+  const estimate=runner.estimate.bind(runner);
+  runner.estimate=async input=>{slice=input.slicer;return estimate(input);};
+  await service.estimate(project.id);
+  assert.equal(slice.sparseInfillDensity,'100%');
+  assert.equal(slice.wallLoops,2);
+  assert.equal(slice.enableSupport,false);
+  await assert.rejects(service.estimate(project.id,{strength:'max'}),/Standard/);
+  assert.equal(calls.length,0);
+  const saved={...command,source:'scale 0.001 g',conditions:'Lot A\nflat 23 C',readings:'20 0.4\n20 0.41'};
+  const entry=await lab('record',saved);
+  const recordId=entry.records[0].id;
+  assert.equal(entry.records[0].conditions,'Lot A flat 23 C');
+  assert.equal(entry.records[0].active,true);
+  assert.equal((await new CompanionSettingsStore(file).lab()).records[0].id,recordId);
+  await lab('record',{...saved,readings:'10 0.2\n10 0.205'});
+  await lab('record',{...saved,test:'pair',partnerToken});
+  await lab('record',saved);
+  const before=await service.create('Make an adjustable stop','fit');
+  await service.selectPrinter(before.id,'second');
+  await service.start(before.id);
+  await service.settled(before.id);
+  const now=async()=>(await inputs[0].readSpares()).find(s=>s.name==='CF15');
+  const selected=await now();
+  assert.deepEqual(selected.observations.map(v=>v.summary),['At 20 g','At 20 g','At 10 g']);
+  assert.ok(selected.observations.some(v=>v.partner?.includes('PCTG')));
+  assert.equal(selected.basePreset,'Generic PA-CF');
+  // A timestamp may contain .41 in its milliseconds. Check for the actual
+  // decimal value while allowing the provenance clock to vary.
+  assert.doesNotMatch(JSON.stringify(selected),/readings|private-|(?:^|[^\d])0\.41(?!\d)|token|second-device/);
+  assert.deepEqual(await inputs[0].readTools(),[{availability:'spare',diameterMm:0.6,label:tool.label}]);
+  serial='new-device';
+  assert.deepEqual(await inputs[0].readTools(),[]);
+  await assert.rejects(lab('addTool',tool),{code:'conflict'});
+  assert.equal((await now()).observations,undefined);
+  await assert.rejects(lab('record',saved),{code:'conflict'});
+  serial='second-device';
+  await lab('enable',{enabled:false});
+  assert.equal((await inputs[0].readTools()).length,1);
+  await lab('removeTool',{id:added.tools[0].id,printerToken:tool.printerToken});
+  assert.deepEqual(await inputs[0].readTools(),[]);
+  assert.equal((await now()).observations,undefined);
+  assert.equal((await lab('list')).records.length,4);
+  await lab('enable',{enabled:true});
+  await dispatch('filaments.save',{...spool,colour:'#123456',settings:{...spool.settings,costPerKg:32}});
+  assert.equal((await now()).observations.length,3);
+  await dispatch('filaments.save',{...spool,settings:{...spool.settings,nozzleTemp:280}});
+  assert.equal((await now()).observations,undefined);
+  await assert.rejects(lab('record',saved),{code:'conflict'});
+  await lab('remove',{id:recordId});
+  assert.equal((await settings.lab()).records.length,3);
+  model.sha256='0'.repeat(64);
+  await assert.rejects(lab('project',{test:'bend',token:partnerToken}),{code:'conflict'});
+  assert.equal(calls.length,0);
+});
+
+for (const [backend,entry] of [['bambu-printer-mcp',process.env.PRINTER_HANDOFF_BAMBU_ENTRY],
+    ['mcp-3d-printer-server',process.env.PRINTER_HANDOFF_MCP_3D_ENTRY]]) {
+  test('Material Lab through the real printer MCP and saved project: '+backend,
+    {skip:entry?false:'Set the corresponding PRINTER_HANDOFF entry to the built MCP',timeout:90_000},async t=>{
+    const {PrinterHandoffRunner,PrinterSession}=await import('@scan-to-make/printer-handoff');
+    const {CompanionSettingsStore}=await import('../dist/settings.js');
+    const home=await tempDir('lab-real-mcp-');
+    const {PrinterMcpClient}=await import('@scan-to-make/printer-handoff');
+    const {readFile,stat}=await import('node:fs/promises');
+    const work=[];
+    // Only the model's response is scripted. The companion, worker scope, actual
+    // tool calls, calculation log, follow-up and spool selection cross stdio.
+    const modelAccess={projectWorker:()=>async(inv,limits)=>{
+      const printer=inv.mcpConfig.mcpServers.printer;
+      assert.equal(printer.env.COUNTERPART_DESIGN_PASS,'question');
+      assert.equal(limits.maxToolCalls,undefined);
+      const input=JSON.parse(inv.args.at(-1));
+      const state=JSON.parse(await readFile(printer.env.COUNTERPART_PASS_STOCK,'utf8'));
+      assert.equal(state.sparesOnHand[0].material,'PCTG');
+      assert.equal(input.selectedLibrarySpool.material,'PCTG');
+      assert.equal(state.sparesOnHand[0].observations,undefined);
+      work.push({cwd:inv.cwd,input});
+      const worker=new PrinterMcpClient({backend,process:printer});
+      try{
+        const {tools}=await worker.connect();
+        assert.deepEqual(tools.map(t=>t.name).sort(),['cad_materials','design_guidance']);
+        const result=await worker.callTool('cad_materials',{estimate:{grade:'PCTG',axis:'xy'}});
+        assert.equal(result.structuredContent.polymer,'PCTG');
+        if(input.history){
+          // The tool can find the material yet have no readings that far
+          // out. The model response below intentionally omits that limit.
+          const hold=await worker.callTool('cad_materials',{service:{kind:'creep',grade:'PCTG',days:365}});
+          assert.equal(hold.structuredContent.status,'printed_evidence');
+        }
+      } finally {await worker.close()}
+      return {exitCode:0,publicText:v=>v,resultEvent:{structured_output:{
+        answer:'See the family estimate.',assumptions:'Indoor use.',
+        followUp:input.history?'':input.reply?'Which service?':'Which matters more?',
+        choices:input.history?[]:input.reply?['Indoor','Outdoor']:['Strength','Clarity'],
+      }}};
+    }};
+    const {service,routes,calls}=await fixture(t,{modelAccess,settings:new CompanionSettingsStore(join(home,'settings.json'))});
+    const destinationId=backend==='bambu-printer-mcp'?'current':'second';
+    const config={backend,process:{command:process.execPath,args:[entry],cwd:home,env:{
+      PATH:process.env.PATH,HOME:home,MCP_TRANSPORT:'stdio',TEMP_DIR:home,CAD_DATA_DIR:join(home,'no-cad'),
+      BAMBU_PRINTER_HOST:'127.0.0.1',PRINTER_HOST:'127.0.0.1'}}};
+    const session=new PrinterSession(destinationId,config);
+    t.after(()=>session.close());
+    const call=session.call.bind(session);
+    session.call=async(name,...args)=>{
+      assert.ok(['cad_materials','list_3mf_plates','counterpart_part_meshes'].includes(name),'unexpected tool '+name);
+      return call(name,...args);
+    };
+    const runner=new PrinterHandoffRunner(config,{session});
+    routes.get(destinationId).runner=runner;
+    const dispatch=createControlDispatcher({auth:{},companionVersion:'test',objects:service});
+    const lab=(action,p={})=>dispatch('filaments.lab',{action,destinationId,...p});
+    await dispatch('filaments.save',{material:'ASA',name:'Bambu ASA',vendor:'Bambu Lab',source:'preset',colour:'#000000'});
+    await dispatch('filaments.save',{material:'PCTG',name:'Natural',colour:'#123456'});
+    const unopened=await lab('list');
+    const ask={token:unopened.spools.find(s=>s.label.includes('Natural')).token,printerToken:unopened.printerToken,
+      question:'Which finish could work for this spool?'};
+    const question=await lab('ask',ask);
+    assert.equal(question.enabled,false);
+    assert.equal(question.answer.calculations.length,1);
+    assert.equal(JSON.parse(question.answer.calculations[0].detail).input.estimate.grade,'PCTG');
+    assert.deepEqual(question.answer.choices,['Strength','Clarity']);
+    const answer=await lab('ask',{...ask,followUp:question.answer.followUp,reply:'Consistent color'});
+    assert.equal(answer.answer.followUp,'Which service?');
+    assert.equal(work[1].input.reply,'Consistent color');
+    assert.deepEqual(answer.answer.history,[{followUp:question.answer.followUp,reply:'Consistent color'}]);
+    const end=await lab('ask',{...ask,history:answer.answer.history,followUp:answer.answer.followUp,reply:'Indoor'});
+    assert.equal(end.answer.followUp,'');
+    assert.equal(work[2].input.history[0].reply,'Consistent color');
+    assert.equal(work[2].input.reply,'Indoor');
+    assert.equal(end.answer.calculations.length,2);
+    const hold=JSON.parse(end.answer.calculations[1].detail);
+    assert.equal(hold.input.service.days,365);
+    assert.ok(hold.limits.some(limit=>end.answer.assumptions.includes(limit)));
+    assert.match(end.answer.assumptions,/hold extends beyond the recorded creep measurements/i);
+    assert.match(end.answer.assumptions,/Indoor use/);
+    await assert.rejects(lab('ask',{...ask,history:answer.answer.history}));
+    for (const item of work) await assert.rejects(stat(item.cwd),{code:'ENOENT'});
+    await assert.rejects(lab('ask',{...ask,printerToken:'0'.repeat(64)}));
+    assert.equal(work.length,3);
+    const view=await lab('enable',{enabled:true});
+    assert.deepEqual(view.tests.map(t=>t.id).sort(),[
+      'bend','creep','density','dimensions','engineering','flex','force','gauge','relaxation','section',
+      'shore_a','shore_d','slide','tension','tilt',
+    ],view.notice);
+    const primary=view.spools.find(s=>s.label.includes('Bambu'));
+    assert.match(primary.estimate,/MPa/);
+    const token=primary.token, partnerToken=view.spools.find(s=>s.token!==token).token;
+    const seen=new Set();
+    for(const test of view.tests) {
+      // Tests sharing geometry can still request different toolpath settings.
+      seen.add(test.model);
+      const result=await lab('project',{token,test:test.id,...(test.paired?{partnerToken}:{})});
+      const project=await service.get(result.projectId);
+      assert.equal(project.state,'ready');
+      assert.equal(project.files.receipts[0].name,test.model);
+      if (test.paired) {
+        await until(async()=>!!(await service.get(project.id)).partsChecked);
+        assert.equal((await service.get(project.id)).partsChecked.outcome,'parts');
+      }
+      assert.equal(project.specimen.binding.test,test.id);
+      assert.equal(project.specimen.process.sparseInfillDensity,['density','section'].includes(test.id)?undefined:'100%');
+      assert.equal(project.specimen.process.enableSupport,false);
+      const duplicate = await service.duplicate(project.id);
+      assert.deepEqual(duplicate.specimen, project.specimen);
+      assert.equal(duplicate.files.receipts[0].sha256, duplicate.specimen.sha256);
+    }
+    assert.equal(seen.size,7);
+    const measure={token,test:'bend',source:'scale',conditions:'XY flat 23 C',readings:'10 0.22\n10 0.23'};
+    const result=await lab('record',measure);
+    assert.match(result.records[0].summary,/N\/mm/);
+    await assert.rejects(lab('record',{...measure,readings:'5 1\n10 1'}),/load/);
+    assert.equal(result.records[0].reusable,false);
+    assert.equal(result.records[0].active,false);
+    const project = await lab('project',{token,test:'bend'});
+    const setup={nozzleMm:'.4',layerMm:'0.20',axis:'X',ambientC:'23',process:'Standard dry',
+      widthMm:'12',thicknessMm:'1.6',walls:'2',infillPct:'100',dwellS:'3'};
+    const bound={...measure,projectId:project.projectId,setup};
+    assert.ok(project.specimens.find(s=>s.projectId===project.projectId)?.setup?.axis);
+    const reading=(await lab('record',bound)).records[0];
+    assert.equal(reading.active,true);
+    assert.equal(reading.reusable,true);
+    assert.equal(reading.projectId,project.projectId);
+    assert.equal(reading.setup.layerMm,'0.2');
+    assert.equal(reading.metrics[2].unit,'MPa');
+    assert.match(reading.geometry,/70 × 12 × 1\.6 mm/);
+    await assert.rejects(lab('record',{...bound,conditions:'.'}));
+    await assert.rejects(lab('record',{...bound,token:partnerToken}),/no longer matches/);
+    const logged=await lab('record',{...measure,test:'creep',readings:'0 1 3\n2 1.1 3\n20 1.3 3'});
+    assert.deepEqual(logged.records[0].trace,[[0,1],[2,1.1],[20,1.3]]);
+    assert.equal(logged.records[0].referenceInput,3);
+    const updated=await lab('renew',{token,printerToken:view.printerToken});
+    assert.equal(updated.spools.some(s=>s.token===token),false);
+    assert.equal(updated.specimens.some(s=>s.projectId===project.projectId),false);
+    assert.equal(updated.records.find(s=>s.id===reading.id).active,false);
+    await assert.rejects(lab('record',bound),/spool selection/);
+
+    assert.equal(calls.length,0);
+  });
+}

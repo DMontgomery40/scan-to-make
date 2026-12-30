@@ -15,6 +15,7 @@ pub fn allowed(method: &str) -> bool {
             | "objects.list"
             | "objects.get"
             | "objects.makePlate"
+            | "filaments.lab"
             | "filaments.list"
             | "filaments.presets"
             | "filaments.import"
@@ -44,6 +45,7 @@ pub fn allowed(method: &str) -> bool {
             | "objects.answerReconstruction"
             | "objects.print"
             | "objects.estimate"
+            | "objects.cachedEstimate"
             | "objects.pausePrint"
             | "objects.resumePrint"
             | "objects.cancelPrint"
@@ -158,7 +160,7 @@ fn valid_params(method: &str, params: &Value) -> bool {
                     _ => false,
                 })
         }
-        "objects.estimate" | "objects.print" => {
+        "objects.estimate" | "objects.cachedEstimate" | "objects.print" => {
             params.get("libraryFilamentId").is_none_or(uuid)
                 && params.get("libraryFilamentIds").is_none_or(|v| {
                     v.as_array().is_some_and(|ids| {
@@ -166,6 +168,93 @@ fn valid_params(method: &str, params: &Value) -> bool {
                             && ids.iter().all(|id| id.is_null() || uuid(id))
                     })
                 })
+        }
+        "filaments.lab" => {
+            let action = params["action"].as_str().unwrap_or_default();
+            let token = |v: &Value| {
+                v.as_str().is_some_and(|s| {
+                    s.len() == 64 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+                })
+            };
+            let valid_setup = |v: &Value| {
+                v.as_object().is_some_and(|map| {
+                    (1..=32).contains(&map.len())
+                        && map.iter().all(|(k, val)| {
+                            (1..=48).contains(&k.len())
+                                && k.bytes()
+                                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                                && val.as_str().is_some_and(|s| {
+                                    !s.trim().is_empty()
+                                        && (1..=128).contains(&s.encode_utf16().count())
+                                })
+                        })
+                })
+            };
+            let valid_history = |v: &Value| {
+                v.as_array().is_some_and(|items| {
+                    (1..=3).contains(&items.len())
+                        && items.iter().all(|item| {
+                            item.as_object().is_some_and(|o| o.len() == 2)
+                                && bounded(&item["followUp"], 1, 512)
+                                && bounded(&item["reply"], 1, 1200)
+                        })
+                })
+            };
+            let required = match action {
+                "list" => true,
+                "ask" | "addTool" | "removeTool" => destination(&params["destinationId"])
+                    && token(&params["printerToken"]) && match action {
+                        "ask" => bounded(&params["question"], 1, 5000)
+                            && fields.contains_key("followUp") == fields.contains_key("reply"),
+                        "addTool" => bounded(&params["label"], 1, 96)
+                            && matches!(params["availability"].as_str(), Some("spare" | "installed")),
+                        _ => uuid(&params["id"]),
+                    },
+                "feeds" => destination(&params["destinationId"]) && token(&params["printerToken"]),
+                "link" => destination(&params["destinationId"])
+                    && token(&params["printerToken"])
+                    && token(&params["token"])
+                    && token(&params["feedToken"]),
+                "unlink" | "renew" => destination(&params["destinationId"])
+                    && token(&params["printerToken"])
+                    && token(&params["token"]),
+                "enable" => params["enabled"].is_boolean(),
+                "remove" => uuid(&params["id"]),
+                "project" | "record" => destination(&params["destinationId"])
+                    && token(&params["token"]) && bounded(&params["test"], 1, 48)
+                    && (action == "project" || (bounded(&params["readings"], 1, 8192)
+                        && bounded(&params["source"], 1, 128) && bounded(&params["conditions"], 1, 240))),
+                _ => false,
+            };
+            required && fields.iter().all(|(k, v)| match k.as_str() {
+                "action" => true,
+                "destinationId" => destination(v),
+                "id" => matches!(action, "remove" | "removeTool"),
+                "printerToken" => matches!(
+                    action,
+                    "ask" | "addTool" | "removeTool" | "feeds" | "link" | "unlink" | "renew"
+                ),
+                "label" | "availability" => action == "addTool",
+                "diameterMm" => action == "addTool" && v.as_f64().is_some_and(|x| (0.01..=10.0).contains(&x)),
+                "question" => action == "ask",
+                "followUp" => action == "ask" && bounded(v, 1, 512),
+                "reply" => action == "ask" && bounded(v, 1, 1200),
+                "history" => {
+                    action == "ask"
+                        && fields.contains_key("followUp")
+                        && fields.contains_key("reply")
+                        && valid_history(v)
+                }
+                "token" => matches!(action, "project" | "record" | "ask" | "link" | "unlink" | "renew") && token(v),
+                "feedToken" => action == "link" && token(v),
+                "enabled" => action == "enable",
+                "test" => matches!(action, "project" | "record"),
+                "partnerToken" => matches!(action, "project" | "record") && token(v),
+                "source" | "conditions" | "readings" => action == "record",
+                "setup" => action == "record" && valid_setup(v),
+                "projectId" => action == "record" && uuid(v),
+                _ => false,
+            })
         }
         "filaments.list" => fields.is_empty(),
         "filaments.remove" => fields.len() == 1 && uuid(&params["id"]),
@@ -248,23 +337,30 @@ pub fn validate(method: &str, params: &Value) -> Result<(), String> {
 pub fn deadline(method: &str, params: &Value) -> u64 {
     // Allow delivery time beyond most companion deadlines. Never retry a write.
     match method {
-        "objects.correct" | "printers.route" => 27_000,
-        "filaments.identify" | "filaments.import" | "filaments.presets" | "printers.filaments" | "printers.setSlot" => {
+        "objects.correct" | "printers.route" | "printers.setDefault" => 35_000,
+        "filaments.lab" if params["action"] == "ask" => 255_000,
+        "filaments.lab" | "filaments.identify" | "filaments.import" | "filaments.presets" | "printers.filaments" | "printers.setSlot" => {
             132_000
         }
-        "objects.makePlate" => 180_000,
+        "objects.filaments" | "objects.colourMapping" => 100_000,
+        "objects.selectPlate" => 85_000,
+        "objects.makeFromScan" => 70_000,
+        "objects.camera" | "printers.camera" => 30_000,
+        "objects.makePlate" => 190_000,
         // Its slice may take 600 s on the companion (630 s with what it reads first).
-        "objects.estimate" => 632_000,
+        "objects.estimate" => 640_000,
+        // Lookup and print verification may cold-start the MCP and verify receipts (135 s on the companion).
+        "objects.cachedEstimate" | "objects.print" => 140_000,
         // A model file of up to 64 MB is read, hashed and kept: 120 s on the companion.
-        "objects.addFile" => 122_000,
-        "printers.updateMcp" | "printers.installMcp" | "printers.discover" => 17_000,
+        "objects.addFile" => 130_000,
+        "printers.updateMcp" | "printers.installMcp" | "printers.discover" => 25_000,
         "printers.check" | "printers.obtain" => 62_000,
         "printers.add"
         | "printers.remove"
         | "printers.chooseMcp"
-        | "printers.setDefault"
-        | "printers.completeSettings" => 32_000,
-        "objects.pausePrint" | "objects.resumePrint" | "objects.cancelPrint" => 132_000,
+        | "printers.completeSettings" => 35_000,
+        // The printer's confirmation question may stay open 10 min (730 s on the companion).
+        "objects.pausePrint" | "objects.resumePrint" | "objects.cancelPrint" => 740_000,
         // The companion starts the printer MCP to ask cad_status (40 s); Set Up returns while it installs.
         "cad.status" | "cad.setup" => 42_000,
         // Export Diagnostics may start each printer's MCP to ask for its own bundle (45 s on the companion).
@@ -428,6 +524,120 @@ mod tests {
         );
     }
     #[test]
+    fn calibration_tools_and_questions_are_scoped_to_the_chosen_printer() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let t = "f".repeat(64);
+        for args in [
+            json!({"action":"addTool","destinationId":"a","printerToken":t,"label":"Fine","diameterMm":0.25,"availability":"spare"}),
+            json!({"action":"removeTool","destinationId":"a","printerToken":t,"id":id}),
+            json!({"action":"ask","destinationId":"a","printerToken":t,"question":"What clearance?"}),
+            json!({"action":"ask","destinationId":"a","printerToken":t,"token":t,"question":"What clearance?","followUp":"Orientation?","reply":"Flat"}),
+        ] {
+            assert!(validate("filaments.lab", &args).is_ok(), "{args}");
+            let mut wrong = args.clone();
+            wrong["printerToken"] = json!("wrong");
+            assert!(validate("filaments.lab", &wrong).is_err());
+        }
+        assert!(validate("filaments.lab", &json!({"action":"ask","destinationId":"a","printerToken":t,"question":"Which?","reply":"test"})).is_err());
+        let pair = json!({"followUp":"Orientation?","reply":"Flat"});
+        assert!(validate("filaments.lab", &json!({
+            "action":"ask","destinationId":"a","printerToken":t,"question":"What clearance?",
+            "followUp":"Load?","reply":"Light","history":[pair, pair, pair]
+        })).is_ok());
+        for bad_history in [
+            json!({"action":"ask","destinationId":"a","printerToken":t,"question":"What clearance?","history":[pair]}),
+            json!({"action":"ask","destinationId":"a","printerToken":t,"question":"What clearance?","followUp":"Load?","reply":"Light","history":[]}),
+            json!({"action":"ask","destinationId":"a","printerToken":t,"question":"What clearance?","followUp":"Load?","reply":"Light","history":[pair, pair, pair, pair]}),
+            json!({"action":"ask","destinationId":"a","printerToken":t,"question":"What clearance?","followUp":"Load?","reply":"Light","history":[{"followUp":"Orientation?","reply":"Flat","extra":1}]}),
+            json!({"action":"ask","destinationId":"a","printerToken":t,"question":"What clearance?","followUp":"Load?","reply":"Light","history":[{"followUp":"x".repeat(513),"reply":"Flat"}]}),
+            json!({"action":"ask","destinationId":"a","printerToken":t,"question":"What clearance?","followUp":"Load?","reply":"Light","history":[{"followUp":"Orientation?","reply":"x".repeat(1201)}]}),
+        ] {
+            assert!(validate("filaments.lab", &bad_history).is_err(), "{bad_history}");
+        }
+        assert!(deadline("filaments.lab",&json!({"action":"ask"})) > 240_000);
+    }
+    #[test]
+    fn lab_setup_specimens_feeds_linking_and_renew_allowlist() {
+        let project_id = uuid::Uuid::new_v4().to_string();
+        let printer = "a".repeat(64);
+        let spool = "b".repeat(64);
+        let feed = "c".repeat(64);
+        let upper = "A".repeat(64);
+
+        // feeds: exact keys only
+        assert!(validate(
+            "filaments.lab",
+            &json!({"action":"feeds","destinationId":"p","printerToken":printer})
+        )
+        .is_ok());
+        for bad in [
+            json!({"action":"feeds","destinationId":"p","printerToken":upper}),
+            json!({"action":"feeds","destinationId":"p","printerToken":printer,"token":spool}),
+            json!({"action":"feeds","printerToken":printer}),
+        ] {
+            assert!(validate("filaments.lab", &bad).is_err(), "{bad}");
+        }
+
+        // link: exact keys only
+        assert!(validate(
+            "filaments.lab",
+            &json!({"action":"link","destinationId":"p","printerToken":printer,"token":spool,"feedToken":feed})
+        )
+        .is_ok());
+        for bad in [
+            json!({"action":"link","destinationId":"p","printerToken":printer,"token":spool}),
+            json!({"action":"link","destinationId":"p","printerToken":printer,"token":spool,"feedToken":upper}),
+            json!({"action":"link","destinationId":"p","printerToken":printer,"token":spool,"feedToken":feed,"extra":true}),
+        ] {
+            assert!(validate("filaments.lab", &bad).is_err(), "{bad}");
+        }
+
+        // unlink & renew: exact keys only
+        for action in ["unlink", "renew"] {
+            assert!(validate(
+                "filaments.lab",
+                &json!({"action":action,"destinationId":"p","printerToken":printer,"token":spool})
+            )
+            .is_ok());
+            for bad in [
+                json!({"action":action,"destinationId":"p","printerToken":printer}),
+                json!({"action":action,"destinationId":"p","printerToken":printer,"token":upper}),
+                json!({"action":action,"destinationId":"p","printerToken":printer,"token":spool,"feedToken":feed}),
+            ] {
+                assert!(validate("filaments.lab", &bad).is_err(), "{bad}");
+            }
+        }
+
+        // record with optional setup and projectId
+        let base_record = json!({
+            "action": "record",
+            "destinationId": "p",
+            "token": spool,
+            "test": "clearance",
+            "source": "Calipers 0.01 mm",
+            "conditions": "0.4 mm nozzle",
+            "readings": "0.2, 0.21"
+        });
+        assert!(validate("filaments.lab", &base_record).is_ok());
+        let mut with_both = base_record.clone();
+        with_both["setup"] = json!({"nozzle": "0.4", "orientation": "flat"});
+        with_both["projectId"] = json!(project_id);
+        assert!(validate("filaments.lab", &with_both).is_ok());
+
+        // invalid setup / projectId / cross-action leakage
+        for bad in [
+            json!({"action":"record","destinationId":"p","token":spool,"test":"clearance","source":"s","conditions":"c","readings":"1","setup":{}}),
+            json!({"action":"record","destinationId":"p","token":spool,"test":"clearance","source":"s","conditions":"c","readings":"1","setup":{"nozzle":"   "}}),
+            json!({"action":"record","destinationId":"p","token":spool,"test":"clearance","source":"s","conditions":"c","readings":"1","setup":{"bad key":"0.4"}}),
+            json!({"action":"record","destinationId":"p","token":spool,"test":"clearance","source":"s","conditions":"c","readings":"1","setup":{"nozzle":0.4}}),
+            json!({"action":"record","destinationId":"p","token":spool,"test":"clearance","source":"s","conditions":"c","readings":"1","projectId":"not-a-uuid"}),
+            json!({"action":"project","destinationId":"p","token":spool,"test":"clearance","projectId":project_id}),
+            json!({"action":"project","destinationId":"p","token":spool,"test":"clearance","setup":{"nozzle":"0.4"}}),
+        ] {
+            assert!(validate("filaments.lab", &bad).is_err(), "{bad}");
+        }
+    }
+    #[test]
     fn filament_controls_accept_only_structured_inputs() {
         let id = uuid::Uuid::new_v4().to_string();
         for (method, args) in [
@@ -454,11 +664,13 @@ mod tests {
             &json!({"destinationId":"h","amsId":0,"trayId":9,"clear":true})
         )
         .is_err());
-        for method in ["objects.estimate", "objects.print"] {
+        for method in ["objects.estimate", "objects.cachedEstimate", "objects.print"] {
             assert!(validate(method, &json!({"libraryFilamentIds":[null,id]})).is_ok());
             assert!(validate(method, &json!({"libraryFilamentId":id})).is_ok());
             assert!(validate(method, &json!({"libraryFilamentIds":["bad"]})).is_err());
         }
+        assert_eq!(deadline("objects.cachedEstimate", &json!({})), 140_000);
+        assert_eq!(deadline("objects.print", &json!({})), 140_000);
     }
     #[test]
     fn rich_spool_settings_and_opacity() {
@@ -518,7 +730,7 @@ mod tests {
         let mut second = item.clone();
         second["id"] = json!(uuid::Uuid::new_v4().to_string());
         let plate = json!({"destinationId":"office","items":[item,second]});
-        assert_eq!(deadline("objects.makePlate", &plate), 180_000);
+        assert_eq!(deadline("objects.makePlate", &plate), 190_000);
         assert!(validate("objects.makePlate", &plate).is_ok());
         for (key, value) in [
             ("id", json!("bad")),
@@ -573,10 +785,18 @@ mod tests {
     }
     #[test]
     fn permits_independent_confirmation_deadlines() {
-        assert_eq!(deadline("objects.pausePrint", &json!({})), 132000);
+        assert_eq!(deadline("objects.pausePrint", &json!({})), 740_000);
+        assert_eq!(deadline("objects.resumePrint", &json!({})), 740_000);
+        assert_eq!(deadline("objects.cancelPrint", &json!({})), 740_000);
+        assert_eq!(deadline("objects.filaments", &json!({})), 100_000);
+        assert_eq!(deadline("objects.colourMapping", &json!({})), 100_000);
+        assert_eq!(deadline("objects.selectPlate", &json!({})), 85_000);
+        assert_eq!(deadline("objects.makeFromScan", &json!({})), 70_000);
+        assert_eq!(deadline("objects.camera", &json!({})), 30_000);
+        assert_eq!(deadline("printers.camera", &json!({})), 30_000);
         assert_eq!(
             deadline("objects.addFile", &json!({})),
-            122000,
+            130_000,
             "an import outlives the companion's 120 s, never 12 s"
         );
         assert_eq!(deadline("confirmations.answer", &json!({})), 12000);

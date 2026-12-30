@@ -4,6 +4,10 @@ import {CallToolRequestSchema, ListToolsRequestSchema} from '@modelcontextprotoc
 import {PrinterMcpClient, PrinterMcpError, type McpConnectionConfig} from './mcp-client.js';
 import type {PrinterHandoffConfig} from './config.js';
 
+// The worker proxy must outlive a cold installation or a queued CAD/slice call.
+// The pass itself is supervised for activity and remains user-cancellable.
+export const PROJECT_TOOL_TIMEOUT_MS = 30 * 60_000;
+
 const FUSION_TOOLS = new Set(['fusion_mcp_status', 'fusion_mcp_call', 'fusion_mcp_export']);
 /** What a design pass reads to plan the print: the printer, its filaments and a check slice. */
 const PRINTER_TOOLS = new Set(['counterpart_printer_info', 'get_printer_filaments', 'get_slice_settings', 'slice_stl', 'design_guidance']);
@@ -33,7 +37,7 @@ export function createBoundFusionServer(upstream: Upstream, documentId: string):
       throw new Error('The pass selects the Fusion document binding');
     try {
       const bound = name === 'fusion_mcp_call' || name === 'fusion_mcp_export';
-      return await upstream.callTool(name, bound ? {...args, document_id: documentId} : args, {signal: extra.signal, forwardResult: true});
+      return await upstream.callTool(name, bound ? {...args, document_id: documentId} : args, {signal: extra.signal, forwardResult: true, timeoutMs: PROJECT_TOOL_TIMEOUT_MS});
     } catch (error) {
       if (!(error instanceof PrinterMcpError)) throw error;
       return {isError: true, content: [{type: 'text', text: error.detail ?? error.message}]};
@@ -56,7 +60,7 @@ export function serveFilteredTools(config: McpConnectionConfig, allowed: (name: 
     server.setRequestHandler(CallToolRequestSchema, async ({params}, extra) => {
       if (!tools.some(tool => tool.name === params.name)) throw Error('Tool unavailable for this pass');
       try {
-        return await upstream.callTool(params.name, params.arguments ?? {}, {signal: extra.signal, forwardResult: true});
+        return await upstream.callTool(params.name, params.arguments ?? {}, {signal: extra.signal, forwardResult: true, timeoutMs: PROJECT_TOOL_TIMEOUT_MS});
       } catch (error) {
         if (!(error instanceof PrinterMcpError)) throw error;
         return {isError: true, content: [{type: 'text', text: error.detail ?? error.message}]};

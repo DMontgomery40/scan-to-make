@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Counterpart Engineering and Personalization Guide</title>
+<meta name="description" content="How Counterpart tailors the same design request to your printer envelope, available tooling, Filament Library, exact grade evidence, finishes, and optional Material Lab measurements.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Counterpart">
+<meta property="og:url" content="https://counterpart.dtmont.com/engineering">
+<meta property="og:title" content="Counterpart Engineering and Personalization Guide">
+<meta property="og:description" content="How Counterpart tailors the same design request to your printer envelope, available tooling, Filament Library, exact grade evidence, finishes, and optional Material Lab measurements.">
+<meta property="og:image" content="https://counterpart.dtmont.com/og-card.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Counterpart. Make the part that fits. Automatically tailored to your printer, tooling, materials, and physics — then sliced and printed. Beside it, Counterpart’s live Bambu Lab P1S spools, What will print sliced preview, and the printer’s camera showing blue-grey parts finishing on the bed. iPhone, iPad, Mac, Android and Linux. counterpart.dtmont.com">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Counterpart Engineering and Personalization Guide">
+<meta name="twitter:description" content="How Counterpart tailors the same design request to your printer envelope, available tooling, Filament Library, exact grade evidence, finishes, and optional Material Lab measurements.">
+<meta name="twitter:image" content="https://counterpart.dtmont.com/og-card.png">
+<meta name="twitter:image:alt" content="Counterpart. Make the part that fits. Automatically tailored to your printer, tooling, materials, and physics — then sliced and printed. Beside it, Counterpart’s live Bambu Lab P1S spools, What will print sliced preview, and the printer’s camera showing blue-grey parts finishing on the bed. iPhone, iPad, Mac, Android and Linux. counterpart.dtmont.com">
+<meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0c0c0e" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="styles.css">
+<script src="site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#help-body">Skip to the engineering guide</a>
+<header class="masthead">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="icon-256.png" alt="" width="30" height="30"><span>Counterpart</span></a>
+    <nav aria-label="Site">
+      <a href="./#personalized">Tailored to you</a>
+      <a href="./#printers">Printers</a>
+      <a class="keep" href="engineering.html" aria-current="page">Engineering</a>
+      <a class="keep" href="changelog.html">Changelog</a>
+      <a class="keep" href="help.html">Help</a>
+      <a class="nav-cta" href="./#downloads">Download</a>
+    </nav>
+  </div>
+</header>
+
+<div class="wrap help">
+  <aside class="help-side glass" aria-label="Engineering guide contents">
+    <label for="help-search" class="visually-hidden">Search the engineering guide</label>
+    <input id="help-search" class="search" type="search" placeholder="Search (press /)" autocomplete="off">
+    <details class="toc-disclosure">
+    <summary>Contents</summary>
+    <p class="toc-group">Personalization</p>
+    <ol class="toc">
+      <li><a href="#same-object">Same request, different parts</a></li>
+      <li><a href="#hardware">Printers and tooling</a></li>
+      <li><a href="#materials">Materials and finishes</a></li>
+      <li><a href="#joints">Joining, magnets, and rigid-flex</a></li>
+      <li><a href="#questions">When Counterpart asks</a></li>
+    </ol>
+    <p class="toc-group">Verification and lab</p>
+    <ol class="toc">
+      <li><a href="#material-lab">Material Lab (15 protocols)</a></li>
+      <li><a href="#standalone-qa">Engineering Q&amp;A &amp; non-CAD use</a></li>
+      <li><a href="#checks">Limits, unknowns &amp; safety</a></li>
+      <li><a href="#farms">Multi-printer shops</a></li>
+      <li><a href="#shipped-vs-dev">Shipped and development</a></li>
+    </ol>
+    </details>
+  </aside>
+
+  <main class="help-body" id="help-body">
+    <h1>Engineering and Personalization</h1>
+    <p class="lede">Every part you make in Counterpart starts from your actual printer, your loaded spools, and your Filament Library. Everyday users can describe or scan an object and print right away, while engineers, enthusiasts, and multi-printer shops get transparent mechanics, practiced print recipes, and optional bench calibration whenever precision matters.</p>
+    <p class="nomatch" hidden>Nothing in this guide mentions <q></q>. Try a shorter word, or press Escape to see everything.</p>
+
+    <div class="callout">
+      <p><strong>Just getting started?</strong></p>
+      <p>You can skip every technical detail on this page and print useful parts right away. Start with the <a href="help.html">Counterpart Help guide</a> or <a href="beta.html">platform setup steps</a>, then return here whenever you want to see how the engine personalizes designs or turn on optional bench measurements.</p>
+    </div>
+
+    <section id="same-object" aria-labelledby="same-object-h">
+      <h2 id="same-object-h">Same request, genuinely different parts</h2>
+      <p>Imagine three people asking Counterpart for the exact same thing, “a heavy-duty clip-on holder for a workshop flashlight on a 25 mm shelf”. Even though the sentence is identical, each person gets a part tailored to what their machine and materials can actually produce.</p>
+      <ul>
+        <li><strong>Compact open-frame printer with loaded PLA.</strong> On an A1 mini with a 180 mm open bed and standard PLA loaded, Counterpart keeps the footprint compact, sticks to open-air polymers, lays the clip flat so bending loads run along continuous in-plane wall loops, widens the flexure to keep strain comfortably inside PLA’s limits, and prints support-free with a 0.4 mm nozzle.</li>
+        <li><strong>Enclosed CoreXY with PETG and TPU in Filament Library.</strong> On a P1S or X1C where your Filament Library lists PETG and Shore 90A TPU spares, Counterpart checks whether the shelf sits in a warm garage or sunny window, suggests switching to PETG for thermal margin, and joins a soft TPU grip liner to the rigid clip with trapped mechanical dovetail interlocks.</li>
+        <li><strong>Multi-toolhead machine with lab readings and recorded tooling.</strong> On a nine-dock Bambu Lab H3C or multi-head Prusa XL, Counterpart plans independent melt paths across installed nozzles (including 0.2 to 0.8 mm Standard or High Flow docks and dedicated soft-TPU paths), respects current slicer rules on combining nozzle diameters and head classes, and applies any matching Material Lab stiffness or clearance observations recorded for that exact machine and spool.</li>
+      </ul>
+      <p>None of those users had to memorize strain equations or fill out a specification sheet. Counterpart starts from live printer facts and brings in deeper engineering only as far as the part requires.</p>
+    </section>
+
+    <section id="hardware" aria-labelledby="hardware-h">
+      <h2 id="hardware-h">Printers, envelopes, and available tooling</h2>
+      <p>Every design pass reads live capabilities from <a href="https://dmontgomery40.github.io/bambu-printer-mcp/">bambu-printer-mcp</a> or <a href="https://dmontgomery40.github.io/mcp-3D-printer-server/">mcp-3D-printer-server</a> so geometry matches your real hardware.</p>
+      <ul>
+        <li><strong>Build envelope and chamber.</strong> Open-frame printers account for drafts, smaller beds, and split joints when an object exceeds the plate. Enclosed and actively heated chambers unlock higher-temperature polymers only when the printer reports them.</li>
+        <li><strong>Shared-nozzle changers and independent toolheads.</strong> On a single-nozzle printer with an AMS or MMU, multi-colour transitions carry purge cost and contamination risk, so designs favour clean layer boundaries or separate pieces. On dual-nozzle H2D, nine-dock H3C, and multi-head Prusa XL setups, Counterpart resolves each independent melt path, nozzle offset, reachable volume, and shared layer height separately.</li>
+        <li><strong>Nozzle diameters and flow classes.</strong> On supported multi-dock machines such as the H3C, Counterpart works with installed 0.2, 0.4, 0.6, and 0.8 mm Standard and High Flow docks within current slicer rules, scales Draft and Fine layer heights to the selected nozzle, and checks filament flow compatibility before offering a dock. Both H3C and Prusa XL keep one nozzle diameter per plate.</li>
+        <li><strong>Installed and spare nozzles and toolheads <span class="dev-note">Development source</span>.</strong> Counterpart keeps currently installed hardware separate from compatible slicer presets, because owning a preset leaves physical nozzle inventory unconfirmed. Open <span class="path">Settings › Printers › Filament Library › Material Lab › Nozzles and toolheads</span> to record installed or spare tooling that your printer cannot report automatically — for example, a spare 0.2 mm stainless nozzle or a 0.6 mm hardened High Flow hotend — even when <strong>Engineering measurements</strong> is switched off. A recorded spare enters a design only when a swap would genuinely help.</li>
+      </ul>
+    </section>
+
+    <section id="materials" aria-labelledby="materials-h">
+      <h2 id="materials-h">Materials, exact grade evidence, and finishes</h2>
+      <p>Reliable mechanical design starts with knowing what polymer is on the spool while staying transparent whenever a datasheet is absent.</p>
+      <h3>Loaded spools and your Filament Library</h3>
+      <p>Loaded trays tell Counterpart what is ready to print immediately, while your <strong>Filament Library</strong> lists spare and specialty spools you keep on hand. During a design pass, every loaded or spare grade is eligible, including custom engineering blends. Spare rolls inform design choices while staying off the Print sheet until you load them.</p>
+      <h3>Slicer presets vs. exact spool evidence</h3>
+      <p>Counterpart keeps exact grade evidence strictly separate from generic slicer recipes. When a saved spool resolves unambiguously to a published reference sheet, the engine cites that reference with its test standards (such as ISO 178 flexural data and ISO 75 heat-deflection limits). When a spool uses a generic profile or conflicting labels, the engine falls back to a labeled family estimate and states the uncertainty clearly without silently substituting another polymer.</p>
+      <h3>Thermal ceilings, environment, and practiced maker settings</h3>
+      <ul>
+        <li><strong>Stock screening with observed intervals <span class="dev-note">Development source</span>.</strong> When comparing loaded and spare rolls across 1 to 4 criteria (such as stiffness, strength, impact, or HDT), Counterpart uses <code>cad_materials.screen</code> to separate frontier, overlapping, incomplete, and out-of-range spools from observed ranges, keeping unmeasured rolls visible without inventing a weighted total score.</li>
+        <li><strong>In-service temperature vs. HDT <span class="dev-note">Development source</span>.</strong> Heat-deflection temperature (ISO 75) measures short-term deflection under a fixed load, while continuous service depends on real operating temperature and duration. For warm or cold service, the engine also checks 19 in-situ temperature test series across 8 studies (12 polymer families, tensile and flexure) plus measured printed thermal expansion (<code>expansion</code>), keeping directional stiffness loss, peak strength, yield, and free thermal movement distinct.</li>
+        <li><strong>Environment, sustained loads, and fatigue <span class="dev-note">Development source</span>.</strong> Ordinary indoor designs assume room humidity without a moisture survey, while explicit <code>dry</code>, <code>conditioned</code>, and <code>wet</code> states stay distinct. For outdoor UV, humidity, creep under held loads, warp, or cyclic stress, the engine draws on 25 printed-specimen service studies (52 creep series, 101 weathering and conditioning records, 50 fixture records, 16 dimensional and warp records, and 33 cyclic fatigue series plus 12 published PLA curves), naming each fixture and keeping short-term tests separate from lifetime claims.</li>
+        <li><strong>Shore grades and multi-material joints.</strong> The engine distinguishes stiff structural TPU (such as Shore 68D) from compliant 95A, 90A, 85A, and 75A elastomers, because Shore hardness and elongation at break leave spring force, static grip, and recovery unmeasured. For two-material parts, <code>interface</code> checks published joint and support-release studies by print order and loading mode, favouring trapped mechanical dovetails or interlocks whenever bond strength is uncertain.</li>
+        <li><strong>Practiced maker settings and finishes (15 goals) <span class="dev-note">Development source</span>.</strong> Ask for smooth ironed tops (<code>smooth-top</code>, <code>smooth-highest</code>), clear windows (<code>clear-through</code>), LED diffusers (<code>diffuser</code>), even sheen (<code>even-sheen</code>), tight outside fits (<code>outside-fit</code>), stronger shells (<code>shell-strength</code>), crossing-free rectilinear infill (<code>noncrossing-infill</code>, helpful when PETG catches on grid intersections), curved multi-directional sparse cores (<code>gyroid-infill</code>), better layer bonding (<code>layer-bond</code>), compliant flexures (<code>compliant</code>, capping bridge speed while preserving each feed’s volumetric limit), explicit slow feeding trials (<code>steady-feed</code>, capping walls, solids, infill, top, and bridges at 30 mm/s across the plate), curl control (<code>curl-control</code>), short bridges (<code>short-bridges</code>), or H3C PLA Palette mixes (<code>optical-mix</code>). <code>cad_materials.process</code> applies bounded, practitioner-backed starting settings while preserving your explicit print choices and lower profile caps.</li>
+      </ul>
+    </section>
+
+    <section id="joints" aria-labelledby="joints-h">
+      <h2 id="joints-h">Joining printed parts, magnets, and rigid-flex joints <span class="dev-note">Development source</span></h2>
+      <p>Before drawing geometry, Counterpart evaluates how separate pieces or stiffness zones should cooperate using your printer’s real toolpaths and your Filament Library. Beginners can ask for a removable cover, quick-swap mount, or flexible hinge in everyday words, while engineers can inspect the underlying <code>architecture</code>, <code>coupling</code>, <code>magnet</code>, <code>flexure</code>, and <code>interface</code> checks.</p>
+      <h3>Printed keys, magnets, and mechanical retainers</h3>
+      <ul>
+        <li><strong>Location and shear on printed geometry.</strong> For quick-swap or self-aligning parts, printed shoulders, rails, or keys locate the pieces and carry sideways load while magnets provide closing preload. When magnets are unsuitable — such as child-accessible items or near field-sensitive electronics — the engine favours integral latches, clips, or positive mechanical retainers.</li>
+        <li><strong>Serviceable post-install vs. captured mid-print pauses.</strong> The engine weighs open seats that let you press in, cap, capture, or bond magnets after cooling (easy to service with zero print pauses) against enclosed pockets filled during a scheduled mid-print pause.</li>
+        <li><strong>Verified automatic assembly guides and optional Advanced stops.</strong> On new designs built with verified insert metadata (<code>Metadata/counterpart_inserts.config</code>), the slicer checks each pocket’s printed floor, clear opening, headroom, closing roof, and verified machine pause before the covering layer. When supported, the slice estimate includes automatic assembly instructions (magnet sizes, pole direction, and placement coordinates) and verified layer pauses, and the guide opens automatically when the printer pauses. Slicer capability and slice verification remain authoritative, and arbitrary imported or published files stay untouched. Optional manual stops for custom hardware or filament swaps live under <strong>Advanced</strong> in the Print sheet, alongside separate live <strong>Pause</strong>, <strong>Resume</strong>, and <strong>Stop</strong> controls while printing.</li>
+      </ul>
+      <h3>Rigid-flex and multi-hardness joint playbook</h3>
+      <p>When a part needs bending, folding, damping, conforming, or sealing on a printer with independently fed tools, <code>architecture</code> and <code>flexure</code> match your stocked rigid and flexible filaments against five structured joint patterns while separating verified official 3MF settings, showcase architectures, peer-reviewed studies, and derived guidance.</p>
+      <ul>
+        <li><strong>Sandwiched flex hinge with indexing teeth.</strong> Traps a compliant elastomer web between rigid outer shells and teeth using mechanical end captures, keeping supports and interlocks clear of the moving span.</li>
+        <li><strong>Flexible strap anchored into a rigid housing.</strong> Terminates a conforming band inside a deep captive-T, through-key, or encapsulated rigid pocket to resist pullout and peel with zero assumed chemical bond.</li>
+        <li><strong>Graded-hardness elastomer zones.</strong> Pairs softer and firmer stocked elastomers across contact and load zones, or varies local wall and cell geometry when one elastomer grade is on hand.</li>
+        <li><strong>Articulated rigid segments with soft ligaments and medium cores.</strong> Separates compression centering from bending tethers across three independent paths, or collapses core and tether into distinct local sections on two-path printers.</li>
+        <li><strong>Slicer beam-interlocking seams with explicit thermal regimes.</strong> Uses abutting rigid and flexible volumes only when beam interlocking is enabled on both parts and paired with a matching chamber and bed profile, verified directly in the sliced toolpaths because thin sections can prune voxel beams.</li>
+      </ul>
+      <p>Across every rigid-flex pattern, mechanical keys and travel stops carry anchor loads with zero assumed chemical adhesion, and real performance still depends on post-slice toolpath inspection and physical coupon testing.</p>
+    </section>
+
+    <section id="questions" aria-labelledby="questions-h">
+      <h2 id="questions-h">When Counterpart asks you a question</h2>
+      <p>Beginners and experienced makers alike want momentum. Ordinary indoor designs proceed directly without a tooling questionnaire, weather survey, or upfront caliper check.</p>
+      <ul>
+        <li><strong>Missing visual details.</strong> If your scan or photos hide an underside, clip profile, or port cutout, Counterpart asks for a close-up using your camera or photo library, or lets you tap <strong>Best guess</strong> to continue immediately.</li>
+        <li><strong>Consequential unknowns and tradeoffs <span class="dev-note">Development source</span>.</strong> When one unanswered choice would materially change the finished part or engineering recommendation — such as splitting a large frame across two plates, swapping to an unloaded spare material for heat resistance, or choosing whether to install a finer nozzle — Counterpart asks one concise question with clear multiple-choice options and a write-in field. Whatever you write in your own words takes precedence over the preset options.</li>
+      </ul>
+    </section>
+
+    <section id="material-lab" aria-labelledby="material-lab-h">
+      <h2 id="material-lab-h">Optional Material Lab measurements (15 protocols) <span class="dev-note">Development source</span></h2>
+      <p>Material Lab is off by default so everyday users proceed straight to printing with zero calibration prompts. Whenever you want tighter fits, measured clip forces, or stiffness data for a specific printer, spool, and infill build, open <span class="path">Settings › Printers › Filament Library › Material Lab</span> and switch on <strong>Engineering measurements</strong>. Pick only the protocol that matches the instrument you already have — each takes one small specimen print and a few minutes on the bench.</p>
+      <p>Counterpart generates a ready-to-print test project for your chosen specimen. Solid strip, gauge, and pad protocols lock in two wall loops, 100% infill, and supports disabled (with 0.20 mm layers for paired two-material laminates), while <strong>Effective density</strong> (<code>pad.stl</code>) and <strong>Printed beam on two supports</strong> (<code>section.stl</code>) disable supports only so you can print them with your planned walls, skins, and infill settings. Keep Standard quality and strength selected in Print so prescribed settings stay intact.</p>
+      <div class="req-wrap glass">
+        <table class="req">
+          <thead>
+            <tr><th scope="col">Instrument</th><th scope="col">Test</th><th scope="col">Specimen</th><th scope="col">What it measures</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Calipers or pins</th><td data-label="Test">Fit and shrinkage (<code>dimensions</code>)</td><td data-label="Specimen"><code>reference.stl</code></td><td data-label="What it measures">Dimensional error on a 70 × 12 × 1.6 mm strip and 6 mm bore.</td></tr>
+            <tr><th scope="row">Calipers or gauge blocks</th><td data-label="Test">Outside widths and openings (<code>gauge</code>)</td><td data-label="Specimen"><code>gauge.stl</code></td><td data-label="What it measures">Three U-shapes (12/32/52 mm outside, 6/16/26 mm openings) along X or Y for piecewise-linear fit calibration, middle-size linearity check, and feasible drawing windows on straight walls.</td></tr>
+            <tr><th scope="row">Scale and displacement gauge</th><td data-label="Test">Bending under weights (<code>bend</code>)</td><td data-label="Specimen"><code>reference.stl</code></td><td data-label="What it measures">Cantilever secant stiffness and apparent bending rigidity over a 50 mm span.</td></tr>
+            <tr><th scope="row">Scale or force gauge and displacement gauge</th><td data-label="Test">Printed beam on two supports (<code>section</code>)</td><td data-label="Specimen"><code>section.stl</code></td><td data-label="What it measures">Three-point centre travel on a 160 × 12 × 3.2 mm bar printed with your planned walls, skins, and infill. One span records direct travel, while 4 to 6 spans (such as 40, 64, 96, and 128 mm) with positive ± limits separate matched bending rigidity (<code>EI</code>) and effective shear rigidity (<code>kGA</code>).</td></tr>
+            <tr><th scope="row">Force gauge</th><td data-label="Test">Working force (<code>force</code>)</td><td data-label="Specimen"><code>soft.stl</code></td><td data-label="What it measures">Force at a repeated imposed deflection on a 2.4 mm compliant strip.</td></tr>
+            <tr><th scope="row">Force gauge and calipers</th><td data-label="Test">Tension at working strain (<code>tension</code>)</td><td data-label="Specimen"><code>soft.stl</code></td><td data-label="What it measures">Nominal stress and secant modulus at one fixed working strain on a 20 mm marked gauge length for strip comparison.</td></tr>
+            <tr><th scope="row">Shore A or D durometer</th><td data-label="Test">Shore A (<code>shore_a</code>) &amp; Shore D (<code>shore_d</code>)</td><td data-label="Specimen"><code>pad.stl</code></td><td data-label="What it measures">Five-point shop hardness check on a solid 40 × 40 × 6.4 mm pad, kept separate by scale.</td></tr>
+            <tr><th scope="row">Scale and calipers</th><td data-label="Test">Effective density (<code>density</code>)</td><td data-label="Specimen"><code>pad.stl</code></td><td data-label="What it measures">Measured mass divided by actual printed volume for your planned wall and infill construction (supports off).</td></tr>
+            <tr><th scope="row">Inclinometer</th><td data-label="Test">Static friction (<code>tilt</code>)</td><td data-label="Specimen"><code>pad.stl</code></td><td data-label="What it measures">First-slip tilt angle against your actual counterface (3+ repeats).</td></tr>
+            <tr><th scope="row">Force gauge and scale</th><td data-label="Test">Sliding friction (<code>slide</code>)</td><td data-label="Specimen"><code>pad.stl</code></td><td data-label="What it measures">Steady-speed kinetic friction under a fixed normal load (3+ repeats).</td></tr>
+            <tr><th scope="row">Known load and displacement gauge</th><td data-label="Test">Creep under load (<code>creep</code>)</td><td data-label="Specimen"><code>soft.stl</code></td><td data-label="What it measures">Deflection growth over elapsed time under a constant load, entered as <code>Elapsed s, Deflection mm, Fixed load N</code> (total grams × 0.00980665).</td></tr>
+            <tr><th scope="row">Fixed stop and force gauge</th><td data-label="Test">Force relaxation (<code>relaxation</code>)</td><td data-label="Specimen"><code>soft.stl</code></td><td data-label="What it measures">Force decay over elapsed time at a constant deflection, entered as <code>Elapsed s, Force N, Fixed travel mm</code>.</td></tr>
+            <tr><th scope="row">Two materials and known load</th><td data-label="Test">Layer transfer 1.6 mm (<code>engineering</code>) &amp; 2.4 mm (<code>flex</code>)</td><td data-label="Specimen"><code>engineering.3mf</code> or <code>flex.3mf</code></td><td data-label="What it measures">Paired four-strip laminate comparison measuring interface stiffness transfer between two spools at 0.20 mm layers.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>Assumed section estimates vs. measured printed bars</h3>
+      <p>A solid filament datasheet leaves hollow walls, top and bottom skins, and sparse infill unmeasured. When no matching bench run exists, <code>cad_materials.beam</code> with <code>printed</code> estimates a sparse bar from your walls, skins, build axis, and infill percentage using a quadratic core model alongside shell-only, linear-fill, and directional shear scenarios. Across 22 printed sparse bars in three published studies, 9 were softer than shell-only bending and 3 fell outside the shear scenarios (up to 83% nominal stiffness error), which is why assumed section calculations stay clearly labeled as estimates.</p>
+      <p>When real stiffness matters on a sparse or custom build, the <code>section</code> protocol measures your actual 160 × 12 × 3.2 mm bar on two rounded supports at one fixed centre load (in N or g) with at least two repeats per span, re-zeroing after unloading. Choose <strong>Same dead weight</strong> only for one reused mass and hanger, or leave <strong>Reset each time</strong> selected so load resetting error enters each span independently. Across 4 to 6 distinct spans (within 24–150 mm, at least 8× bar depth, travel up to 5% of span) with positive ± error limits, the solver finds the feasible nonnegative bending, shear, and contact-intercept ranges without hiding negative compliance. Multiple runs with identical printer, spool, setup, conditions, and load regime combine automatically. At a tested span and load, Counterpart reports the direct observed travel range, and at intermediate spans or lower loads within the tested range it interpolates each run’s matched <code>EI</code> and <code>kGA</code> pair separately without mixing bars or extrapolating beyond tested spans or force. Stop testing if the bar dents or takes a permanent set, and treat the result as a shop stiffness screen for that uniform symmetric build, load, and dwell (leaving strength, fracture, and creep separate).</p>
+      <h3>Instrument limits, spool identity, and condition matching</h3>
+      <ul>
+        <li><strong>Optional instrument ± error limits.</strong> Every protocol includes an optional <strong>Optional ± limits</strong> field (<code>maxErrors</code>) in the test’s exact units. Supplying your caliper, scale, or gauge accuracy propagates worst-case intervals directly into the saved summary so shared instrument bias stays visible across repeats. Leave it blank if unknown (multi-span <code>EI</code> and <code>kGA</code> separation in <code>section</code> requires positive limits for span, load, and travel).</li>
+        <li><strong>Explicit spool linking.</strong> Under <strong>Spool identity</strong>, choose <strong>Link loaded spool</strong> to associate a library spool with a loaded feed. RFID-tagged rolls follow their stable tag automatically. Untagged or manual feeds link for the current companion session and observed contents, so relink after swapping rolls or restarting the companion. Choose <strong>Unlink</strong> to detach a feed, or <strong>Start new spool</strong> (with confirmation) to retire the old spool identity and remove links so earlier measurements stop entering new designs while keeping your history.</li>
+        <li><strong>Planned setup from a test project.</strong> When saving readings, the optional <strong>Specimen</strong> picker lists recent test projects matching the exact printer, test, spool, and partner, defaulting to <strong>Other matching specimen</strong>. Picking a project loads its planned setup defaults, and you confirm how the part was actually printed because a project records the planned setup alone.</li>
+        <li><strong>Complete setups vs. history only.</strong> Fill in <strong>Match future designs</strong> (nozzle diameter, layer height, perimeters, infill, bed axis, test temperature, print profile, and test-specific fields) so records matching the reference protocol become <strong>Available for matching setups</strong>. Designs reuse a reading only when printer, physical spool and recipe, optional partner, installed nozzle, test, load or regime, and exact setup and conditions match. Partial or non-reference setups save cleanly as <strong>History only</strong>. Raw readings stay local on your computer, and switching Engineering measurements off preserves your history.</li>
+      </ul>
+    </section>
+
+    <section id="standalone-qa" aria-labelledby="standalone-qa-h">
+      <h2 id="standalone-qa-h">Engineering Q&amp;A, in Counterpart or from any MCP client <span class="dev-note">Development source</span></h2>
+      <h3>How to ask one practical, unambiguous engineering question</h3>
+      <p>You can get a direct, numbers-backed answer in one turn — with or without the Counterpart app — by stating five concrete facts up front. Name the part geometry (span, width, thickness, or mating feature size), the build orientation or load direction (flat XY, on edge, or upright Z), the load or deflection target, the service environment (indoor room air, warm temperature, outdoor weather, or wet contact), and the spools or wall and infill build you want to compare. For example, “Compare a 80 × 12 × 3.2 mm flat XY clip arm in my loaded Bambu PETG HF vs. my spare Bambu PET-CF under a 5 N centre load with 2 walls and 20% gyroid infill, indoor use, maximum 1.2 mm travel.”</p>
+      <h3>In Counterpart (works even with Engineering measurements off)</h3>
+      <p>On Mac, iPhone, iPad, Android, and Linux, open <span class="path">Filament Library › Material Lab › Engineering question</span>. Pick your printer, optionally select a library spool if you want to ask about “this spool” (all loaded rolls, library spares, and recorded <strong>Nozzles and toolheads</strong> stay available automatically), enter your question in <strong>Describe the part, load or finish</strong>, and choose <strong>Ask about this setup</strong>. No project, CAD build, or test print is required. Counterpart displays the plain-text decision first, separate assumptions and limits, expandable <strong>Engine results</strong> showing each recorded calculation (or notes “Model reply without a recorded calculation”), and at most one consequential follow-up with 2–5 short choices plus <strong>Your own answer</strong> and <strong>Continue</strong> (up to three clarification rounds before giving the best conditional answer).</p>
+      <h3>Standalone from any MCP client (no app required)</h3>
+      <p>You can also skip the Counterpart app completely and run a built local checkout of <a href="https://github.com/DMontgomery40/bambu-printer-mcp">bambu-printer-mcp</a> or <a href="https://github.com/DMontgomery40/mcp-3D-printer-server">mcp-3D-printer-server</a> (<code>npm ci &amp;&amp; npm run build</code>) over stdio from any MCP client (<code>node /path/to/repo/dist/index.js</code>) with no printer environment variables, slicer, design pass, or bench test required, calling <code>cad_materials</code> (schema <code>cad-materials/1</code>, one operation key per call, with <code>{"help": "beam"}</code> returning the closed schema for any operation). Once released to npm, the same stdio setup works through <code>npx</code>.</p>
+      <h3>Examples outside CAD</h3>
+      <ul>
+        <li><strong>Screen your filament shelf at once (<code>screen</code>).</strong> Rank loaded and spare rolls for higher XY flexural modulus and <code>hdt_0_45_mpa_c ≥ 90 °C</code>. <code>Bambu PET-CF</code> lands on the frontier (5050–5590 MPa, 205 °C), <code>Bambu ASA</code> passes both bounds (1790–2050 MPa, 100 °C) while being dominated under matching annealed ISO 178 and ISO 75 sheets, <code>Bambu PLA Basic</code> (57 °C) and <code>Bambu PETG HF</code> (69 °C) fall outside, and <code>Bambu TPU 95A HF</code> stays visible as <code>incomplete</code>.</li>
+        <li><strong>Compare an assumed sparse bar against a measured section (<code>beam</code> and <code>lab</code> <code>section</code>).</strong> On an 80 × 12 × 3.2 mm flat <code>Bambu PETG HF</code> three-point bar with 2 walls, 4 top and bottom layers, and 20% gyroid infill under 5 N, an assumed <code>beam.printed</code> estimate predicts 0.852–0.980 mm travel (core sensitivity 0.821–0.993 mm, assumed shear 0.016–0.039 mm). Measuring the real 160 × 12 × 3.2 mm bar across 40, 64, 96, and 128 mm spans with ± 0.2 mm, 0.05 N, and 0.01 mm limits extracts matched <code>EI</code> (46803–52061 N·mm²) and <code>kGA</code> (276.83–1238.3 N), shifting the 80 mm <code>beam.measured_section</code> interpolation to 1.105–1.501 mm (1.024–1.140 mm bending plus 0.081–0.361 mm shear).</li>
+        <li><strong>Check in-service temperature (<code>service</code> <code>temperature</code>).</strong> On <code>Fiberlogy PA12 CF15</code> (XY tensile, study <code>T2A</code>), heating from 23 °C to 80 °C drops modulus from 2180 to 820 MPa (compliance ×2.66), peak strength from 49.07 to 26.6 MPa, and yield from 21.59 to 9.05 MPa. On <code>SMARTFIL PLA</code> (XY flexure, <code>T6</code>), 50 °C vs. 25 °C cuts modulus from 2890 to 2350 MPa (compliance ×1.23) and flexural strength from 90.59 to 49.32 MPa.</li>
+        <li><strong>Compare weather and sustained loads (<code>service</code> <code>weather</code> and <code>beam.sustained_days</code>).</strong> Across bundled weathering studies, <code>PLA</code> tensile strength drops up to −27.9% after 100 h condensation and −10.2% after 5 weeks in 30 °C and 80% RH soil, while <code>ASA</code> stays within −4.3% to +0.2% in condensation and −2.9% to 0% in 100 h UV. For a 5-day held PETG cantilever, <code>beam</code> adds a C-bend creep sensitivity ratio of 1.15–1.44 across 6 records from 5 studies. For annealed <code>Bambu ASA</code>, it keeps unannealed fixtures separate and points to the optional <code>creep</code> test instead.</li>
+        <li><strong>Check a multi-material hook arm (<code>beam</code> and <code>section</code>).</strong> On a 64 × 12 × 4 mm <code>Bambu ASA</code> cantilever carrying 2 N, a centered 50% <code>Bambu PET-CF</code> core carries 12.5% of <em>I</em> and cuts bending deflection by 18.1% (1.422 to 1.164 mm, while a 75% core cuts 42.8% to 0.814 mm). Asking <code>beam</code> for a <code>Bambu TPU 95A HF</code> core returns <code>unknown</code> because the engine refuses to invent modulus from Shore hardness. Passing explicit illustrative soft-core moduli to <code>section</code> (E = 40 MPa, G = 14 MPa) reveals core shear adding 0.159–0.185 mm and raising outer ASA skin stress to 4.56–6.82 MPa.</li>
+        <li><strong>Check thermal movement, joints, and fits (<code>expansion</code>, <code>interface</code>, <code>fit</code>, <code>contact</code>).</strong> Compare printed <code>PA-CF</code> expansion along the raster (13–15 ppm/K) vs. across it (83–89 ppm/K), inspect published multi-material joint or support-release studies by print order, or check a pin-and-bore clearance or opposed-jaw clip before touching CAD.</li>
+      </ul>
+      <h3>Named <code>cad_materials</code> operations (31 keys total)</h3>
+      <p>Standalone operations cover <code>help</code>, <code>catalog</code>, <code>lookup</code>, <code>estimate</code>, <code>screen</code>, <code>architecture</code>, <code>coupling</code>, <code>magnet</code>, <code>flexure</code>, <code>beam</code>, <code>section</code>, <code>tension</code>, <code>elastica</code>, <code>fit</code>, <code>expansion</code>, <code>sliding</code>, <code>friction</code>, <code>contact</code>, <code>history</code>, <code>curve</code>, <code>coupon</code>, <code>transfer</code>, <code>interface</code>, <code>service</code>, <code>process</code>, and <code>palette</code>, plus pass and lab workflows <code>inventory</code>, <code>compatibility</code>, <code>stock</code>, <code>lab</code>, and <code>decision</code>. Complete JSON inputs, verified outputs, and tables live in <code>docs/ENGINEERING.md</code> inside each printer server checkout.</p>
+    </section>
+
+    <section id="checks" aria-labelledby="checks-h">
+      <h2 id="checks-h">Cost, limits, unknowns, and safety</h2>
+      <p><strong>Cost and effort stay proportional.</strong> Ordinary prints need zero calibration, zero questionnaires, and zero extra filament. Standalone <code>cad_materials</code> calls run locally on pinned datasheets (75 catalog grades, 45 with reference sheets, 53 independent printed-specimen records, 19 temperature series, and 25 service studies) with zero printer or slicer overhead. Optional Material Lab tests cost one small specimen print and a few minutes with your bench tool. Opt-in finish goals such as <code>clear-through</code> or <code>steady-feed</code> trade print speed for surface or feed stability, and shared-nozzle changers price colour swaps in purge waste compared with independent toolheads.</p>
+      <p><strong>Explicit limits and unknowns.</strong> In <span class="dev-note">Development source</span>, the design engine produces compact structured <code>design_checks</code> bound cryptographically to the exact STL and 3MF files and parameters it inspected. Every report and <code>cad_materials</code> reply separates checked results, stated assumptions, observed ranges (strictly the recorded spreads, leaving statistical confidence bounds and certified allowables outside scope), and unanswered unknowns — returning <code>unknown</code>, <code>incomplete</code>, <code>no_matched_test</code>, or <code>unresolved</code> whenever evidence is absent.</p>
+      <p>Computer models remain planning tools. Static displacement and in-situ coupon screens cover stated loads on a modelled geometry and leave sudden fracture, fatigue life, adhesive bond strength, continuous-use temperature, and impact resistance outside their scope. Physical fit, print-to-print variation, wear, and long-term performance still require real testing under actual service conditions.</p>
+      <p>Because two machines of the same model can produce different clearances, stiffness, and layer adhesion, Counterpart uses your printer’s serial number whenever available to keep measurements tied to the machine that made the specimen for precision, material integrity, and safety. Zero Data Retention (ZDR) limits how long a hosted AI provider retains data, while still sending request inputs to that provider in transit. When disclosure of printer identifiers to a hosted provider is disallowed, run a fully local model with local tools and cloud fallback disabled. Read <a href="help.html#printer-identity">printer identity, measurement accuracy, and safety</a> and <a href="help.html#privacy">hosted AI Zero Data Retention (ZDR)</a> in the Help guide before using lab measurements or hosted AI in regulated environments.</p>
+    </section>
+
+    <section id="farms" aria-labelledby="farms-h">
+      <h2 id="farms-h">Multi-printer shops and print farms</h2>
+      <ul>
+        <li><strong>Default and per-project targeting.</strong> Set a default printer in Settings for quick new projects, while picking a specific machine per project whenever a job needs a larger bed, an enclosure, or a multi-toolhead rack.</li>
+        <li><strong>Offline printer safety.</strong> Existing projects keep their assigned printer and display a clear offline notice so filament choices stay accurate. New projects automatically fall back to a ready machine when only one other printer is online.</li>
+        <li><strong>Print Together batching.</strong> Pack 2 to 64 finished STL or single-part 3MF projects onto one editable plate on supported Bambu Lab models, assigning individual or shared spool groups and revising saved plates while keeping project links intact.</li>
+        <li><strong>Hardware swaps.</strong> Whenever you replace a printer that omits a serial number, especially one reusing an IP address, recheck the printer identity before reusing saved calibrations.</li>
+      </ul>
+    </section>
+
+    <section id="shipped-vs-dev" aria-labelledby="shipped-vs-dev-h">
+      <h2 id="shipped-vs-dev-h">Shipped in 2.0 Beta 12 and current development source</h2>
+      <p>Counterpart evolves rapidly alongside its two open-source printer MCP servers. The table below distinguishes what ships in the downloadable <strong>2.0 Beta 12</strong> packages from what lives on the current development branch.</p>
+      <div class="req-wrap glass">
+        <table class="req">
+          <thead>
+            <tr><th scope="col">Capability</th><th scope="col">2.0 Beta 12 (shipped)</th><th scope="col">Current development source</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Built-in design and scan-cleanup engine</th><td data-label="2.0 Beta 12 (shipped)">Included by default, auto-installs, Take Out removes it.</td><td data-label="Current development source">Expanded verification and compact hardware-specific prompts.</td></tr>
+            <tr><th scope="row">Printer-aware designs and Filament Library</th><td data-label="2.0 Beta 12 (shipped)">Reads live printer limits, loaded trays, and spare rolls.</td><td data-label="Current development source">Strict grade-evidence separation plus installed and spare records in Material Lab › Nozzles and toolheads.</td></tr>
+            <tr><th scope="row">Print Together and H3C multi-dock plates</th><td data-label="2.0 Beta 12 (shipped)">2 to 64 STL or 3MF parts, compatible 0.2 to 0.8 mm docks, and PETG plus TPU plates.</td><td data-label="Current development source">Continues with tighter process and finish forwarding, including 15 outcome goals covering crossing-free and gyroid infill plus steady-feed trials.</td></tr>
+            <tr><th scope="row">Engineering Q&amp;A (in-app and standalone MCP)</th><td data-label="2.0 Beta 12 (shipped)">Added after Beta 12.</td><td data-label="Current development source">Material Lab › Engineering question across all clients (even with measurements off), plus direct <code>cad_materials</code> queries from any MCP client.</td></tr>
+            <tr><th scope="row">Consequential multiple-choice and write-in asks</th><td data-label="2.0 Beta 12 (shipped)">Close-up photo, size, and Best guess prompts.</td><td data-label="Current development source">Adds single-question tradeoff choices with write-in override.</td></tr>
+            <tr><th scope="row">Material Lab optional bench measurements</th><td data-label="2.0 Beta 12 (shipped)">Added after Beta 12.</td><td data-label="Current development source">Fifteen local bench protocols (including printed beam on two supports for matched <code>EI</code> and <code>kGA</code>, outside widths and openings fit gauge, and tension at working strain) with optional ± instrument error limits, bound to printer identity and spool recipe.</td></tr>
+            <tr><th scope="row">Joining, magnets, and rigid-flex joints</th><td data-label="2.0 Beta 12 (shipped)">Manual Add a Pause layers in the Print sheet and standard two-material dovetails.</td><td data-label="Current development source">Adds seam architecture, magnetic preload and coupling checks, verified automatic assembly guides and layer pauses, optional Advanced manual stops, and the five-pattern rigid-flex joint playbook.</td></tr>
+            <tr><th scope="row">Structured design_checks and processIntent</th><td data-label="2.0 Beta 12 (shipped)">Standard printability and slice verification.</td><td data-label="Current development source">Hash-bound check reports and finish intent passed to slicing.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul class="guide-links">
+        <li class="glass">
+          <h3>Need step-by-step setup?</h3>
+          <p>Install Counterpart on Mac, Linux, iPhone, iPad, or Android and connect your printer.</p>
+          <a href="beta.html">Open Setup and Downloads</a>
+        </li>
+        <li class="glass">
+          <h3>Looking for everyday help?</h3>
+          <p>Search scanning tips, printing steps, troubleshooting, diagnostics, and privacy details.</p>
+          <a href="help.html">Open Counterpart Help</a>
+        </li>
+      </ul>
+    </section>
+  </main>
+</div>
+
+<footer class="foot">
+  <div class="wrap">
+    <p>Scan it. Describe it. Paste a link. Print the part that fits.</p>
+    <p class="foot-links"><a href="./">Home</a> <a href="help.html">Help</a> <a href="beta.html">Setup</a> <a href="changelog.html">Changelog</a> <a href="help.html#report">Feedback</a> <a href="help.html#privacy">Privacy</a> <a href="help.html#credits">Credits</a></p>
+  </div>
+</footer>
+
+<dialog class="zoom" id="zoom" aria-label="Screen, larger">
+  <form method="dialog"><button class="close">Close</button></form>
+  <figure><img src="" alt=""><figcaption></figcaption></figure>
+</dialog>
+</body>
+</html>

@@ -7,7 +7,7 @@ import {Ajv, type ValidateFunction} from 'ajv';
 import {appOwnedPrinterProcess} from './node-runtime.js';
 import {timeoutsFor, type PrinterHandoffConfig} from './config.js';
 import type {ElicitationContext, ElicitationRelay} from './elicitation.js';
-import {logSlicerRefusal, slicerReport} from './slicer-report.js';
+import {refusalMessage, slicerReport} from './slicer-report.js';
 
 /** A stdio transport needs process details and timeouts only. Workers
  * that only broker tools have no need to invent a printer identity. */
@@ -336,12 +336,12 @@ export class PrinterMcpClient {
    * The text of one of the server's MCP prompts, such as its `fdm_design` guidance. Undefined when the
    * installed MCP predates prompts or doesn't have that one: guidance is optional, never a reason to fail.
    */
-  async prompt(name: string, options: {signal?: AbortSignal; timeoutMs?: number} = {}): Promise<string | undefined> {
+  async prompt(name: string, options: {signal?: AbortSignal; timeoutMs?: number; args?:Record<string,string>} = {}): Promise<string | undefined> {
     if (!this.#client || !this.#catalog) fail('not-connected');
     if (!this.#client.getServerCapabilities()?.prompts) return undefined;
     const timeout = options.timeoutMs ?? 15_000;
     try {
-      const result = await this.#client.getPrompt({name}, {signal: options.signal, timeout, maxTotalTimeout: timeout});
+      const result = await this.#client.getPrompt({name, ...(options.args ? {arguments:options.args} : {})}, {signal: options.signal, timeout, maxTotalTimeout: timeout});
       const text = result.messages.flatMap(message => message.content.type === 'text' ? [message.content.text] : []).join('\n\n').trim();
       return text && Buffer.byteLength(text) <= MAX_RESULT_BYTES ? text : undefined;
     } catch (error) {
@@ -441,8 +441,13 @@ export class PrinterMcpClient {
     if (options.dispatchSensitive && this.#declinedElicitations === declinedBefore
       && (result.isError || Buffer.byteLength(JSON.stringify(result)) > MAX_RESULT_BYTES)) fail('dispatch-uncertain', undefined, failureDetail(result, this.#config));
     // The slicer's own refusal, word for word, from the MCP's verdict on it (slicer_report).
-    const refused = result.isError && name === 'slice_stl' ? slicerReport(result.structuredContent) : undefined;
-    if (refused?.failed) { logSlicerRefusal(refused); fail('slicer-error', undefined, refused.message); }
+    if (result.isError && (name === 'slice_stl' || name === 'slice_with_template')) {
+      const report = slicerReport(result.structuredContent);
+      if (report?.failed) fail('slicer-error', undefined, refusalMessage(report), result.structuredContent);
+      const info = result.structuredContent;
+      if (info?.code === 'process-mismatch' && info.tool === name && info.status === 'error')
+        fail('slicer-error', undefined, failureDetail(result, this.#config) ?? 'The sliced plate does not match the requested design settings. Review the slice.', info);
+    }
     if (result.isError) fail('tool-failed', undefined, failureDetail(result, this.#config), result.structuredContent);
     if (Buffer.byteLength(JSON.stringify(result)) > (options.largeResult ? MAX_FORWARDED_BYTES : MAX_RESULT_BYTES)) fail('result-limit');
     return structuredClone(result);

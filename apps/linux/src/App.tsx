@@ -480,7 +480,14 @@ export function App() {
         library={()=>{news.setOpen(false); setLibrary(true);}}
         printers={()=>{news.setOpen(false); setSettingsTab("Printers");}}
         plan={together ? ()=>{news.setOpen(false); setPlan(together);} : undefined} />}
-      {library && <Library settingsVersion={workspace.settingsVersion} onClose={()=>setLibrary(false)} />}
+      {library && (
+        <Library
+          settingsVersion={workspace.settingsVersion}
+          printers={workspace.printers}
+          defaultDestinationId={workspace.defaultDestinationId}
+          onClose={() => setLibrary(false)}
+        />
+      )}
       {plan && <PlatePlanner plan={plan} printers={workspace.printers} finish={made=>{
         setPlan(undefined);
         if (made) { open(made); setPlate(made); }

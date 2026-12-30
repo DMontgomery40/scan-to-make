@@ -11,6 +11,20 @@ const record = (value: unknown): value is Record<string, unknown> => typeof valu
 const amount = (value: unknown, integer = false) =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 && (!integer || Number.isSafeInteger(value)) ? value : undefined;
 
+// A mechanical note belongs to one inspected artifact. Printer-handoff
+// only transports the MCP's text, including on pre-sliced files.
+export function constructionNote(input:unknown, sha256:string, plateIndex?:number):string|undefined {
+  if(!record(input))return;
+  const receipt=record(input.inspection)?input.inspection:input;
+  const report=receipt['manufacturing_report'];
+  if(!record(report) || report['artifact_sha256']!==sha256 || !/^[0-9a-f]{64}$/.test(sha256))return;
+  if(plateIndex!==undefined && report['plate_index']!==plateIndex)return;
+  const settings=report['resolved_process'];
+  if(!record(settings))return;
+  const s=settings['construction_note'];
+  return typeof s==='string' && s.trim().length<=500 && !/[\u0000-\u001f\u007f]/.test(s) ? s.trim() || undefined : undefined;
+}
+
 export function slicedFacts(receipt: unknown): SlicedFacts {
   const sliced = record(receipt) && record(receipt.sliced) ? receipt.sliced : {};
   const estimate = record(sliced.estimate) ? sliced.estimate : {};

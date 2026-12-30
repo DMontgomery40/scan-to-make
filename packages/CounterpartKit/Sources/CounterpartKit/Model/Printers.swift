@@ -554,6 +554,11 @@ public struct PlateLayoutItem: Codable, Equatable, Sendable {
 
 /// A spool the printer reports (`GET /v1/objects/<id>/filaments`): an AMS slot or the external spool.
 public struct PrinterFilament: Codable, Identifiable, Equatable, Hashable, Sendable, LoadedSpool {
+    /// Library profiles allowed by the printer service. Nil means the service
+    /// predates these results. An empty list explicitly selects none.
+    public var compatibleLibraryIds: [String]?
+    /// A unique equivalent in the library for this live report. Display only.
+    public var libraryFilamentId: String?
     public var slot: Int
     /// `#RRGGBB` or `#RRGGBBAA`.
     public var colour: String
@@ -678,13 +683,16 @@ public struct ColourMapping: Decodable, Equatable, Sendable, SpoolMapping {
     /// The model version these rows describe; sent back with Print so a redesign can't inherit old choices.
     public let modelVersion: String?
     public let mixedFeeds: Bool
+    public let resume: PrintResumeSettings?
     public init(filaments: [ModelColourFilament], trays: [PrinterFilament], modelVersion: String? = nil,
-                unavailable: [UnavailableSpool] = [], problem: String? = nil, notice: String? = nil, mixedFeeds: Bool = false) {
-        let loaded = LoadedSpools(filaments: trays, unavailable: unavailable, problem: problem, notice: notice)
+                unavailable: [UnavailableSpool] = [], problem: String? = nil, notice: String? = nil, mixedFeeds: Bool = false,
+                resume: PrintResumeSettings? = nil) {
+        let loaded = LoadedSpools(filaments: trays, unavailable: unavailable, problem: problem, notice: notice, resume: resume)
         self.filaments = filaments; self.trays = loaded.filaments; self.modelVersion = modelVersion
         self.unavailable = loaded.unavailable; self.problem = loaded.problem; self.notice = loaded.notice; self.mixedFeeds = mixedFeeds
+        self.resume = loaded.resume
     }
-    private enum CodingKeys: String, CodingKey { case filaments, trays, modelVersion, unavailable, problem, notice, mixedFeeds }
+    private enum CodingKeys: String, CodingKey { case filaments, trays, modelVersion, unavailable, problem, notice, mixedFeeds, resume }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(filaments: values.decode([ModelColourFilament].self, forKey: .filaments), trays: values.decode([PrinterFilament].self, forKey: .trays),
@@ -692,7 +700,8 @@ public struct ColourMapping: Decodable, Equatable, Sendable, SpoolMapping {
                       unavailable: values.decodeIfPresent([UnavailableSpool].self, forKey: .unavailable) ?? [],
                       problem: values.decodeIfPresent(String.self, forKey: .problem),
                       notice: values.decodeIfPresent(String.self, forKey: .notice),
-                      mixedFeeds: values.decodeIfPresent(Bool.self, forKey: .mixedFeeds) ?? false)
+                      mixedFeeds: values.decodeIfPresent(Bool.self, forKey: .mixedFeeds) ?? false,
+                      resume: try? values.decodeIfPresent(PrintResumeSettings.self, forKey: .resume))
     }
     /// The MCP's note for a row while the person keeps its proposed spool.
     public func note(_ filament: ModelColourFilament, slots: [Int: Int]) -> String? {

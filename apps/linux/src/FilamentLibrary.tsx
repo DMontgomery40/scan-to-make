@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   call,
   identifyFilamentPhoto,
   listFilaments,
   filamentPresets,
   importFilaments,
+  printerFilaments,
   removeFilament,
   saveFilament,
   uncertainWrite,
@@ -14,19 +15,26 @@ import fields from "./filament-fields.json";
 import {
   fromPreset,
   opacityFor,
+  resolvedPrinter,
   tintedColour,
   slicerSummary,
   spoolLabels,
+  spoolTitle,
   spareProblem,
+  unavailableTitle,
 } from "./domain";
 import type {
+  Filament,
   FilamentCatalog,
   FilamentOpacity,
   FilamentSlicerSettings,
+  Printer,
   SpareFilament,
   SpareFilamentDraft,
+  UnavailableFilament,
 } from "./types";
-import { Modal, Swatch } from "./ui";
+import { MaterialLab } from "./MaterialLab";
+import { Modal, Swatch, spoolGroups } from "./ui";
 
 function usePhotoScan() {
   const [available, setAvailable] = useState(false);
@@ -40,8 +48,12 @@ function usePhotoScan() {
 
 export function FilamentLibrary({
   settingsVersion = 0,
+  printers = [],
+  defaultDestinationId,
 }: {
   settingsVersion?: number;
+  printers?: Printer[];
+  defaultDestinationId?: string;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -50,6 +62,8 @@ export function FilamentLibrary({
       {open && (
         <Library
           settingsVersion={settingsVersion}
+          printers={printers}
+          defaultDestinationId={defaultDestinationId}
           onClose={() => setOpen(false)}
         />
       )}
@@ -57,13 +71,67 @@ export function FilamentLibrary({
   );
 }
 
+interface LiveInventoryState {
+  destinationId?: string;
+  filaments: Filament[];
+  unavailable: UnavailableFilament[];
+  problem?: string;
+  notice?: string;
+  loading: boolean;
+  stale: boolean;
+  error: string;
+  loadedOnce: boolean;
+}
+
+const EMPTY_LIVE: LiveInventoryState = {
+  filaments: [],
+  unavailable: [],
+  loading: false,
+  stale: false,
+  error: "",
+  loadedOnce: false,
+};
+
+function chooseScopedPrinter(
+  printers: Printer[],
+  selectedId?: string,
+  defaultDestinationId?: string,
+): Printer | undefined {
+  if (!printers.length) return undefined;
+  if (selectedId) {
+    const picked = resolvedPrinter(printers, selectedId);
+    if (picked) return picked;
+  }
+  const preferred = defaultDestinationId
+    ? resolvedPrinter(printers, defaultDestinationId)
+    : undefined;
+  if (preferred) return preferred;
+  return printers.find((p) => p.state !== "offline") ?? printers[0];
+}
+
+function slotCaption(item: { label?: string; slot: number }): string {
+  const text = item.label?.trim();
+  return text ? text : `Slot ${item.slot}`;
+}
+
+function matchesQuery(fieldsToSearch: (string | undefined)[], query: string): boolean {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return true;
+  return fieldsToSearch.some((text) => text?.toLowerCase().includes(needle));
+}
+
 export function Library({
   settingsVersion,
+  printers = [],
+  defaultDestinationId,
   onClose,
 }: {
   settingsVersion: number;
+  printers?: Printer[];
+  defaultDestinationId?: string;
   onClose: () => void;
 }) {
+  const [lab, showLab] = useState(false);
   const [spools, setSpools] = useState<SpareFilament[]>();
   const [draft, edit] = useState<SpareFilamentDraft>();
   const [removing, remove] = useState<SpareFilament>();
@@ -71,15 +139,26 @@ export function Library({
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [selectedPrinterId, setSelectedPrinterId] = useState<string>();
+  const [live, setLive] = useState<LiveInventoryState>(EMPTY_LIVE);
+  const [liveReload, setLiveReload] = useState(0);
+  const liveReqSeq = useRef(0);
   const available = usePhotoScan();
   const [reading, setReading] = useState(false);
   const [warnings, setWarnings] = useState<string[]>([]);
+  const scopedPrinter = useMemo(
+    () => chooseScopedPrinter(printers, selectedPrinterId, defaultDestinationId),
+    [printers, selectedPrinterId, defaultDestinationId],
+  );
+  const scopedPrinterId = scopedPrinter?.id;
+  const scopedOffline = scopedPrinter?.state === "offline";
+
   async function scan() {
     setBusy(true);
     setReading(true);
     setError("");
     try {
-      const result = await identifyFilamentPhoto();
+      const result = await identifyFilamentPhoto(scopedPrinterId);
       if (result) {
         setWarnings(result.warnings);
         edit({ ...result.draft, id: undefined });
@@ -100,25 +179,81 @@ export function Library({
     setReload((n) => n + 1);
   }, [settingsVersion, busy, draft, removing]);
   useEffect(() => {
-    let live = true;
+    let active = true;
     setError("");
     setBusy(true);
     void listFilaments()
       .then(
         (result) => {
-          if (live) setSpools(result.spools);
+          if (active) setSpools(result.spools);
         },
         (e) => {
-          if (live) setError(writeMessage(e));
+          if (active) setError(writeMessage(e));
         },
       )
       .finally(() => {
-        if (live) setBusy(false);
+        if (active) setBusy(false);
       });
     return () => {
-      live = false;
+      active = false;
     };
   }, [reload]);
+
+  useEffect(() => {
+    const reqId = ++liveReqSeq.current;
+    if (!scopedPrinterId) {
+      setLive(EMPTY_LIVE);
+      return;
+    }
+    if (scopedOffline) {
+      setLive((prev) =>
+        prev.destinationId === scopedPrinterId
+          ? { ...prev, loading: false, error: "", stale: prev.loadedOnce }
+          : { ...EMPTY_LIVE, destinationId: scopedPrinterId },
+      );
+      return;
+    }
+    let active = true;
+    setLive((prev) =>
+      prev.destinationId === scopedPrinterId
+        ? { ...prev, loading: true, error: "" }
+        : { ...EMPTY_LIVE, destinationId: scopedPrinterId, loading: true },
+    );
+    void printerFilaments(scopedPrinterId).then(
+      (result) => {
+        if (!active || reqId !== liveReqSeq.current) return;
+        setLive({
+          destinationId: scopedPrinterId,
+          filaments: Array.isArray(result?.filaments) ? result.filaments : [],
+          unavailable: Array.isArray(result?.unavailable) ? result.unavailable : [],
+          problem: result?.problem,
+          notice: result?.notice,
+          loading: false,
+          stale: false,
+          error: "",
+          loadedOnce: true,
+        });
+      },
+      (e) => {
+        if (!active || reqId !== liveReqSeq.current) return;
+        const message = writeMessage(e);
+        setLive((prev) =>
+          prev.destinationId === scopedPrinterId && prev.loadedOnce
+            ? { ...prev, loading: false, stale: true, error: message }
+            : {
+                ...EMPTY_LIVE,
+                destinationId: scopedPrinterId,
+                loading: false,
+                stale: false,
+                error: message,
+              },
+        );
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [scopedPrinterId, scopedOffline, reload, liveReload]);
 
   const problem = draft && spareProblem(draft);
   function cancel() {
@@ -130,7 +265,7 @@ export function Library({
   async function submit(importing = false) {
     if (busy || problem) return;
     const change = importing
-      ? () => importFilaments()
+      ? () => importFilaments(scopedPrinterId ? { destinationId: scopedPrinterId } : {})
       : draft
         ? () => saveFilament(cleanDraft(draft))
         : removing
@@ -152,33 +287,97 @@ export function Library({
         );
       setSearch("");
       cancel();
+      if (scopedPrinterId) setLiveReload((n) => n + 1);
     } catch (e) {
       if (uncertainWrite(e)) {
         cancel();
         setSpools(undefined);
         setSearch("");
         setError(
-          "Counterpart couldn’t confirm the change. Reload the library to check your spares.",
+          "Counterpart couldn’t confirm the change. Reload the library to check your saved profiles.",
         );
       } else setError(writeMessage(e));
     } finally {
       setBusy(false);
     }
   }
+  if (lab) return <MaterialLab back={() => showLab(false)} />;
+
+  const loadedByLibraryId = useMemo(() => {
+    const map = new Map<string, string[]>();
+    if (!scopedPrinterId || live.destinationId !== scopedPrinterId || scopedOffline) {
+      return map;
+    }
+    for (const item of [...live.filaments, ...live.unavailable]) {
+      const libId = item.libraryFilamentId?.trim();
+      if (!libId) continue;
+      const list = map.get(libId) ?? [];
+      list.push(slotCaption(item));
+      map.set(libId, list);
+    }
+    return map;
+  }, [scopedPrinterId, scopedOffline, live.destinationId, live.filaments, live.unavailable]);
+
+  const savedById = useMemo(
+    () => new Map((spools ?? []).map((s) => [s.id, s])),
+    [spools],
+  );
+
+  const filteredLoaded = useMemo(
+    () =>
+      live.filaments.filter((f) => {
+        const linked = f.libraryFilamentId ? savedById.get(f.libraryFilamentId) : undefined;
+        return matchesQuery(
+          [f.label, f.name, f.material, f.colour, f.filamentId, f.feed, linked?.name, linked?.vendor],
+          search,
+        );
+      }),
+    [live.filaments, savedById, search],
+  );
+
+  const filteredUnavailable = useMemo(
+    () =>
+      live.unavailable.filter((u) => {
+        const linked = u.libraryFilamentId ? savedById.get(u.libraryFilamentId) : undefined;
+        return matchesQuery(
+          [u.label, u.name, u.material, u.colour, u.filamentId, u.feed, u.reason, linked?.name],
+          search,
+        );
+      }),
+    [live.unavailable, savedById, search],
+  );
+
+  const loadedGroups = useMemo(
+    () => spoolGroups(filteredLoaded, filteredUnavailable),
+    [filteredLoaded, filteredUnavailable],
+  );
+
   const matches = spools?.filter((spool) =>
-    [spool.material, spool.colour, spool.name, spool.vendor, spool.finish].some(
-      (text) => text?.toLowerCase().includes(search.trim().toLowerCase()),
+    matchesQuery(
+      [
+        spool.material,
+        spool.colour,
+        spool.name,
+        spool.vendor,
+        spool.finish,
+        ...(loadedByLibraryId.get(spool.id) ?? []),
+      ],
+      search,
     ),
   );
+
+  const hasAnyLiveSlots = live.filaments.length > 0 || live.unavailable.length > 0;
+  const searchActive = search.trim().length > 0;
+
   return (
     <Modal
       title={
         draft
           ? draft.id
-            ? "Edit Spare Spool"
-            : "Add Spare Spool"
+            ? "Edit Profile"
+            : "Add Profile"
           : removing
-            ? "Remove this spare?"
+            ? "Remove this profile?"
             : "Filament Library"
       }
       onClose={() => {
@@ -192,94 +391,241 @@ export function Library({
       )}
       {draft && warnings.length > 0 && <p role="status">{warnings.join(" ")}</p>}
       {draft ? (
-        <Editor draft={draft} edit={edit} busy={busy} problem={problem} />
+        <Editor
+          destinationId={scopedPrinterId}
+          draft={draft}
+          edit={edit}
+          busy={busy}
+          problem={problem}
+        />
       ) : removing ? (
         <p>
           {removing.name ?? removing.material} ({removing.colour}) will be
           removed from the library. Your printer settings stay the same.
         </p>
-      ) : spools ? (
+      ) : (
         <>
           <p>Use a saved profile when slicing or declaring a loaded spool.</p>
-          <button
-            disabled={busy || spools.length >= 256}
-            onClick={() => void submit(true)}
-          >
-            Import from Slicer
-          </button>
-          <small className="import-note">
-            Adds user presets from Bambu Studio, OrcaSlicer or PrusaSlicer.
-          </small>
+          {spools && (
+            <>
+              <button
+                disabled={busy || spools.length >= 256}
+                onClick={() => void submit(true)}
+              >
+                Import from Slicer
+              </button>
+              <small className="import-note">
+                Adds user presets from Bambu Studio, OrcaSlicer or PrusaSlicer.
+              </small>
+            </>
+          )}
           {feedback && <p role="status">{feedback}</p>}
-          <label className="field">
-            Find a material, color or name
-            <input
-              type="search"
-              value={search}
-              onInput={(e) => setSearch(e.currentTarget.value)}
-            />
-          </label>
-          <div className="library-list">
-            {!spools.length ? (
-              <p>
-                No spare spools yet. Add the material and color from a spool’s
-                label.
-              </p>
-            ) : (
-              !matches?.length && <p>No matching spools.</p>
-            )}
-            {matches?.map((s) => (
-              <div key={s.id} className="library-row">
-                <Swatch colour={s.colour} opacity={s.opacity} />
-                <div>
-                  <strong>{s.name ?? s.material}</strong>
-                  {opacityFor(s.colour, s.opacity) !== "opaque" && (
-                    <>
-                      {" "}
-                      <span className="opacity-badge">
-                        {opacityFor(s.colour, s.opacity)}
-                      </span>
-                    </>
-                  )}
-                  <br />
-                  <small>
-                    {s.name && s.material + " · "}
-                    {s.colour}
-                    {s.vendor && " · " + s.vendor}
-                    {s.finish && " · " + s.finish}
-                    {slicerSummary(s.settings) && (
-                      <>
-                        <br />
-                        {slicerSummary(s.settings)}
-                      </>
-                    )}
-                  </small>
-                </div>
-                <button
-                  aria-label={"Edit " + (s.name ?? s.material)}
-                  disabled={busy}
-                  onClick={() => edit(s)}
-                >
-                  Edit…
-                </button>
-                <button
-                  aria-label={"Remove " + (s.name ?? s.material)}
-                  disabled={busy}
-                  onClick={() => remove(s)}
-                >
-                  Remove
-                </button>
+          {(spools || scopedPrinter) && (
+            <label className="field">
+              Find a material, color or name
+              <input
+                type="search"
+                value={search}
+                onInput={(e) => setSearch(e.currentTarget.value)}
+              />
+            </label>
+          )}
+          {scopedPrinter && (
+            <section className="library-section" aria-label={`Loaded on ${scopedPrinter.name}`}>
+              <div className="section-head">
+                <h4>Loaded on {scopedPrinter.name}</h4>
+                {printers.length > 1 && (
+                  <label className="field">
+                    Printer
+                    <select
+                      aria-label="Printer"
+                      value={scopedPrinter.id}
+                      onChange={(e) => setSelectedPrinterId(e.currentTarget.value)}
+                    >
+                      {printers.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                          {p.state === "offline" ? " (Offline)" : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {!scopedOffline && (
+                  <button
+                    type="button"
+                    disabled={live.loading}
+                    onClick={() => setLiveReload((n) => n + 1)}
+                  >
+                    {live.loading ? "Reading…" : "Read Again"}
+                  </button>
+                )}
               </div>
-            ))}
-          </div>
-          {spools.length >= 256 && (
-            <small>
-              The library holds 256 spools. Remove a spare to add another.
-            </small>
+              {scopedOffline ? (
+                <p role="status">
+                  {scopedPrinter.name} is offline. Saved profiles are still available below.
+                </p>
+              ) : (
+                <>
+                  {live.stale && (
+                    <p role="status">
+                      Couldn’t refresh {scopedPrinter.name} — showing last read.
+                    </p>
+                  )}
+                  {live.error && !live.stale && (
+                    <p role="alert" className="error">
+                      Couldn’t read {scopedPrinter.name}: {live.error}
+                    </p>
+                  )}
+                  {live.problem && (
+                    <p role="alert" className="error">
+                      {live.problem}
+                    </p>
+                  )}
+                  {live.notice && <p role="status">{live.notice}</p>}
+                  {live.loading && !hasAnyLiveSlots ? (
+                    <p>Reading loaded spools…</p>
+                  ) : !hasAnyLiveSlots ? (
+                    !live.error && <p>No spools reported on {scopedPrinter.name}.</p>
+                  ) : !loadedGroups.length && searchActive ? (
+                    <p>No matching loaded spools.</p>
+                  ) : (
+                    <div className="library-list" aria-label="Loaded printer slots">
+                      {loadedGroups.map(({ label, rows }) => (
+                        <div key={label}>
+                          {(loadedGroups.length > 1 || rows[0].feed === "external") && (
+                            <small>{label}</small>
+                          )}
+                          {rows.map((item) => {
+                            const blocked = "reason" in item;
+                            const rowKey = `${blocked ? "blocked" : "loaded"}:${item.destinationId}:${item.feed ?? "ams"}:${item.slot}`;
+                            const linked = item.libraryFilamentId
+                              ? savedById.get(item.libraryFilamentId)
+                              : undefined;
+                            return (
+                              <div key={rowKey} className="library-row">
+                                {item.colour ? (
+                                  <Swatch colour={item.colour} opacity={item.opacity} />
+                                ) : (
+                                  <span className="swatch clear" aria-hidden="true" />
+                                )}
+                                <div>
+                                  <strong>
+                                    {blocked ? unavailableTitle(item) : spoolTitle(item)}
+                                  </strong>
+                                  {blocked && (
+                                    <>
+                                      {" "}
+                                      <span className="opacity-badge">Blocked</span>
+                                    </>
+                                  )}
+                                  {linked && (
+                                    <>
+                                      {" "}
+                                      <span className="opacity-badge">
+                                        Saved: {linked.name ?? linked.material}
+                                      </span>
+                                    </>
+                                  )}
+                                  <br />
+                                  <small>
+                                    {[
+                                      item.material,
+                                      item.colour,
+                                      blocked ? item.reason : undefined,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" · ")}
+                                  </small>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
+          )}
+          {spools ? (
+            <section className="library-section" aria-label="Saved Profiles">
+              <h4>Saved Profiles</h4>
+              <div className="library-list">
+                {!spools.length ? (
+                  <p>
+                    No saved profiles yet. Add the material and color from a spool’s
+                    label.
+                  </p>
+                ) : (
+                  !matches?.length && <p>No matching saved profiles.</p>
+                )}
+                {matches?.map((s) => {
+                  const loadedSlots = loadedByLibraryId.get(s.id);
+                  return (
+                    <div key={s.id} className="library-row">
+                      <Swatch colour={s.colour} opacity={s.opacity} />
+                      <div>
+                        <strong>{s.name ?? s.material}</strong>
+                        {loadedSlots && loadedSlots.length > 0 && (
+                          <>
+                            {" "}
+                            <span className="opacity-badge">
+                              Loaded in {loadedSlots.join(", ")}
+                            </span>
+                          </>
+                        )}
+                        {opacityFor(s.colour, s.opacity) !== "opaque" && (
+                          <>
+                            {" "}
+                            <span className="opacity-badge">
+                              {opacityFor(s.colour, s.opacity)}
+                            </span>
+                          </>
+                        )}
+                        <br />
+                        <small>
+                          {s.name && s.material + " · "}
+                          {s.colour}
+                          {s.vendor && " · " + s.vendor}
+                          {s.finish && " · " + s.finish}
+                          {slicerSummary(s.settings) && (
+                            <>
+                              <br />
+                              {slicerSummary(s.settings)}
+                            </>
+                          )}
+                        </small>
+                      </div>
+                      <button
+                        aria-label={"Edit " + (s.name ?? s.material)}
+                        disabled={busy}
+                        onClick={() => edit(s)}
+                      >
+                        Edit…
+                      </button>
+                      <button
+                        aria-label={"Remove " + (s.name ?? s.material)}
+                        disabled={busy}
+                        onClick={() => remove(s)}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+              {spools.length >= 256 && (
+                <small>
+                  The library holds 256 profiles. Remove one to add another.
+                </small>
+              )}
+            </section>
+          ) : (
+            busy && <p>Loading profiles…</p>
           )}
         </>
-      ) : (
-        busy && <p>Loading spools…</p>
       )}
       {error && (
         <p role="alert" className="error">
@@ -302,6 +648,7 @@ export function Library({
           </>
         ) : (
           <>
+            <button disabled={busy} onClick={() => showLab(true)}>Material Lab…</button>
             <button disabled={busy} onClick={onClose}>
               Done
             </button>

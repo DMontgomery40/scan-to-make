@@ -196,7 +196,7 @@ export function createControlDispatcher(services: ControlServices) {
           const reconstruction = services.objects ? reconstructionReadinessNow() : {ok:false};
           return {protocolVersion:1,companionVersion:services.companionVersion,...(services.appBuild?{appBuild:services.appBuild}:{}),...(services.appPayload?{appPayload:services.appPayload}:{}),platform:hostPlatform(),...(services.name?{name:services.name}:{}),transport:auth.transport,
           pairedDeviceCount:(await auth.listDevices()).length,capabilities:{capture:!!capture?.captures,cleanup:false,printerHandoff:!!printHandoff,nearbyPairing:!!services.nearby,
-            filamentPhotoScan:!!services.objects,objectsCreate:!!services.objects,allowIncompleteCapture:!!services.objects?.objectCaptureImages,printSettings:!!services.objects?.printSettingsAvailable,printControl:!!services.objects?.printSettingsAvailable,
+            filamentPhotoScan:!!services.objects,objectsCreate:!!services.objects,allowIncompleteCapture:!!services.objects?.objectCaptureImages,printSettings:!!services.objects?.printSettingsAvailable,printControl:!!services.objects?.printSettingsAvailable,cachedEstimate:!!services.objects,
             events:!!services.events&&!!services.liveActivityTokens,structuredPasses:!!services.objects,genericConfirmations:!!services.objects,materialChoice:!!services.objects,colourMapping:!!services.objects,projectSettings:!!services.objects,projectPreferences:!!services.objects,projectRename:!!services.objects,makeFromScan:!!services.objects,makeFromScanPhotos:!!services.objects,messagePhotos:!!services.objects,messageIds:!!services.objects,publishedModels:!!services.objects,fitFields:!!services.objects,mcpUpdates:!!services.mcpUpdates,printerSetup:!!services.printerSetup,printCopies:!!services.objects?.printCopiesAvailable,printerChoices:!!services.objects&&!!services.printerSetup,targetPrinterOnCreate:!!services.objects&&!!services.printerSetup,defaultPrinter:!!services.objects?.defaultPrinterAvailable,icloudEnrolment:!!services.icloudToken,reconstructionReviewV1:reconstruction!=='checking'&&reconstruction.ok},
             ...(reconstruction==='checking'?{checking:['reconstructionReviewV1']}:{})};
         }
@@ -356,8 +356,8 @@ export function createControlDispatcher(services: ControlServices) {
         }
         case 'objects.selectPlate': case 'objects.answerAsk': case 'objects.answerReconstruction': case 'objects.duplicate': case 'objects.makeFromScan': case 'objects.locate': case 'objects.list': case 'objects.printers': case 'objects.filaments': case 'objects.colourMapping': case 'objects.selectPrinter': case 'objects.get': case 'objects.passActivity': case 'objects.start': case 'objects.cancelPass': case 'objects.delete': case 'objects.correct': case 'objects.answerCloseup': case 'objects.print': case 'objects.answerPrintConfirmation':
         case 'objects.addStarter': case 'objects.create': case 'objects.addFile': case 'objects.makePlate':
-        case 'filaments.identify': case 'filaments.list': case 'filaments.presets': case 'filaments.import': case 'filaments.save': case 'filaments.remove':
-        case 'objects.estimate': case 'objects.pausePrint': case 'objects.resumePrint': case 'objects.cancelPrint': case 'objects.camera': case 'printers.camera': case 'printers.setDefault': case 'printers.filaments': case 'printers.setSlot': case 'printers.route': case 'settings.get': case 'settings.set': {
+        case 'filaments.lab': case 'filaments.identify': case 'filaments.list': case 'filaments.presets': case 'filaments.import': case 'filaments.save': case 'filaments.remove':
+        case 'objects.estimate': case 'objects.cachedEstimate': case 'objects.pausePrint': case 'objects.resumePrint': case 'objects.cancelPrint': case 'objects.camera': case 'printers.camera': case 'printers.setDefault': case 'printers.filaments': case 'printers.setSlot': case 'printers.route': case 'settings.get': case 'settings.set': {
           const objects = services.objects;
           if (!objects && method === 'objects.list' && services.appUpdate) {
             parameters[method].parse(raw);
@@ -379,7 +379,7 @@ export function createControlDispatcher(services: ControlServices) {
             if (method === 'objects.duplicate') return {object: local(await objects.duplicate(parameters[method].parse(raw).id))};
             if (method === 'objects.makePlate') return {object: local(await objects.makePlate(parameters[method].parse(raw)))};
             if (method === 'objects.makeFromScan') { const {id, ...made} = parameters[method].parse(raw); return {object: local(await objects.makeFromScan(id, made))}; }
-            if (method === 'objects.locate') return {object: local(await objects.locate(parameters[method].parse(raw).id))};
+            if (method === 'objects.locate') { const {id,versionId,refresh}=parameters[method].parse(raw); return {object:local(await objects.locate(id,versionId,refresh))}; }
             if (method === 'objects.list') {
               const {since} = parameters[method].parse(raw);
               const previous = since && since === lastList?.snapshot ? lastList : undefined;
@@ -425,6 +425,10 @@ export function createControlDispatcher(services: ControlServices) {
               const {id, ...request} = parameters[method].parse(raw);
               return await objects.estimate(id, request);
             }
+            if (method === 'objects.cachedEstimate') {
+              const {id, ...request} = parameters[method].parse(raw);
+              return await objects.cachedEstimate(id, request);
+            }
             if (method === 'objects.pausePrint' || method === 'objects.resumePrint' || method === 'objects.cancelPrint') {
               const action = method === 'objects.pausePrint' ? 'pause' : method === 'objects.resumePrint' ? 'resume' : 'cancel';
               return {object: local(await objects.control(parameters[method].parse(raw).id, action))};
@@ -450,6 +454,7 @@ export function createControlDispatcher(services: ControlServices) {
               const {path,destinationId} = parameters[method].parse(raw);
               return await objects.identifyFilament({path},destinationId);
             }
+            if (method === 'filaments.lab') return await objects.materialLab(parameters[method].parse(raw));
             if (method === 'filaments.list') return {spools:await objects.spareFilaments()};
             if (method === 'filaments.presets') return await objects.filamentPresets(parameters[method].parse(raw));
             if (method === 'filaments.import') return await objects.importFilamentPresets(parameters[method].parse(raw));
@@ -470,8 +475,8 @@ export function createControlDispatcher(services: ControlServices) {
               return {object: local(await objects.selectPlate(id, fileIndex, plateIndex))};
             }
             if (method === 'objects.answerAsk') {
-              const {id, askId, choices} = parameters[method].parse(raw);
-              return {object: local(await objects.answerAsk(id, askId, choices))};
+              const {id, askId, choices, text} = parameters[method].parse(raw);
+              return {object: local(await objects.answerAsk(id, askId, choices, text))};
             }
             if (method === 'objects.answerReconstruction') {
               const {id, reviewId, answer} = parameters[method].parse(raw);

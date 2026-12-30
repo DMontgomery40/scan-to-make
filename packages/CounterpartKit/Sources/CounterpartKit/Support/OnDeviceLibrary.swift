@@ -57,7 +57,8 @@ public final class OnDeviceLibrary: @unchecked Sendable {
         case scan
 
         public static func of(_ name: String) -> Kind {
-            if name == "model.stl" || name == "current/model.stl" || name.hasPrefix("original/") { return .model }
+            if name.hasSuffix("/together.usdz") && (name.hasPrefix("current/") || name.hasPrefix("versions/")) { return .scan }
+            if name == "model.stl" || name == "current/model.stl" || name == "current/use.stl" || name.hasPrefix("original/") { return .model }
             // #691: a design's part meshes are models (kept and evicted as models), as Android's `Kind.of` has them.
             if name.hasPrefix("current/parts/"), name.lowercased().hasSuffix(".stl") { return .model }
             // A sealed design's own mesh (#769): `versions/<id>/touched.stl`, or the `model.stl` sealed beside its 3MF.

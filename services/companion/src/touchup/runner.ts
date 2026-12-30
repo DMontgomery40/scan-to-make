@@ -5,27 +5,30 @@ import {createHash} from 'node:crypto';
 import {readdir, readFile, stat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
-import {inspectModelFile, readModelFile} from '@scan-to-make/printer-handoff';
+import {inspectModelFile, readModelFile, printerSlicerSchema, type PrinterSlicer} from '@scan-to-make/printer-handoff';
 import type {TouchupPass} from './inputs.js';
 import type {TouchupInvocation} from './invocation.js';
 import {collectCodeRuns, designPlates, type DesignPlates, type DesignSource} from './code-engine.js';
+import {designSlicesPath, readDesignSlicesForFile, type DesignSlice} from './design-slices.js';
+export {designSliceKey, type DesignSlice} from './design-slices.js';
 
-export const TOUCHUP_TIMEOUT_MS = 2 * 60 * 60_000;
-export const TOUCHUP_INACTIVITY_MS = 10 * 60_000;
-export interface WorkerLimit {kind: 'inactivity' | 'absolute' | 'tool-calls'; value: number}
+import {WorkWatch} from '../worker-progress.js';
+export interface WorkerLimit {kind: 'inactivity' | 'absolute' | 'tool-calls'; value: number; repeated?: true}
 export function limitWords(limit: WorkerLimit): string {
+  if (limit.repeated) return 'The design kept repeating the same steps without making progress';
   if (limit.kind === 'tool-calls') return `Stopped at the ${limit.value} tool-call limit`;
+  if (limit.kind==='inactivity' && limit.value>60_000 && limit.value%60_000!==0)
+    return 'Stopped after about '+Math.round(limit.value/60_000)+' minutes without worker activity';
   const [unit, divisor] = limit.value % 3_600_000 === 0 ? ['hour', 3_600_000] as const
     : limit.value % 60_000 === 0 ? ['minute', 60_000] as const : ['second', 1000] as const;
   const count = Math.round(limit.value / divisor), duration = `${count} ${unit}${count === 1 ? '' : 's'}`;
   return limit.kind === 'inactivity' ? `Stopped after ${duration} without worker activity`
     : `Stopped at the absolute time limit of ${duration}`;
 }
-export const TOUCHUP_MAX_TOOL_CALLS = 120;
 const KILL_GRACE_MS = 5000;
 
 export interface TouchupChange {tag: 'added' | 'changed' | 'assumed' | 'estimated'; text: string; toleranceMm?: number}
-export interface TouchupAsk {question: string; photo?: string; region?: {x: number; y: number; width: number; height: number};
+export interface TouchupAsk {question: string; options?: string[]; photo?: string; region?: {x: number; y: number; width: number; height: number};
   /** Sizes the worker wants confirmed or corrected, each with a label a person can act on and where the number came
    *  from; a published one with the product it is for and where the maker published it (#622). */
   sizes?: {label: string; mm: number; from: 'scan' | 'published' | 'estimate'; product?: string; reference?: string}[]}
@@ -38,6 +41,11 @@ export interface TouchupResult {
   changes?: TouchupChange[];
   ask?: TouchupAsk;
   supports?: TouchupSupports;
+  processIntent?: PrinterSlicer['processIntent'];
+  /** True only when touchup.ts applied guidance.suggestedProcess because the worker supplied no processIntent. */
+  processSuggested?: true;
+  /** Design-time slice_stl process evidence from a scoped code pass, matched to the adopted model's SHA-256. */
+  designSlices?: DesignSlice[];
   /** The design source: Fusion's archive and parameters (fusion_mcp_export), or a code pass's script and parameters. */
   design?: DesignSource;
   /** #788: the model is a draft, the last valid run of a code pass with no final run; `reasons` are the MCP's words. */
@@ -66,6 +74,8 @@ export interface TouchupResult {
   material?: string;
   /** Where the scanned object sits in the model, as the worker said (docs/protocols/seats.md); unchecked here. */
   seats?: import('../objects/seats.js').Seat[];
+  componentPoses?: import('../objects/seats.js').Seat[];
+  assembly?: {mesh: string; sha256: string};
   renders: string[];
   checkpoints: string[];
   stats: {seconds: number; toolCalls: number; costUsd?: number};
@@ -107,12 +117,13 @@ export interface ResultEvent {
   result?: string;
   total_cost_usd?: number;
   session_id?: string;
-  structured_output?: {status?: string; closeup?: string; summary?: string; title?: string; changes?: unknown; ask?: unknown; parts?: unknown; seats?: unknown};
+  structured_output?: {status?: string; closeup?: string; summary?: string; title?: string; changes?: unknown; ask?: unknown; processIntent?: unknown; parts?: unknown; seats?: unknown; componentPoses?:unknown; seatFrame?: unknown};
 }
 
 /** The worker's title, what-changed list and Ask, checked and made safe to show. Exported for its tests. */
-export function structured(answer: ResultEvent['structured_output'], publicText: (text: string) => string): Pick<TouchupResult, 'title' | 'changes' | 'ask' | 'supports'> {
-  const out: Pick<TouchupResult, 'title' | 'changes' | 'ask' | 'supports'> = {};
+export function structured(answer: ResultEvent['structured_output'], publicText: (text: string) => string): Pick<TouchupResult, 'title' | 'changes' | 'ask' | 'supports' | 'processIntent'> {
+  const out: Pick<TouchupResult, 'title' | 'changes' | 'ask' | 'supports' | 'processIntent'> = {};
+  if (answer?.processIntent != null) out.processIntent = printerSlicerSchema.shape.processIntent.parse(answer.processIntent);
   const supports = (answer as {supports?: unknown} | undefined)?.supports as Record<string, unknown> | undefined;
   if (supports && typeof supports.enabled === 'boolean')
     out.supports = {enabled: supports.enabled, ...(supports.enabled && (supports.type === 'tree(auto)' || supports.type === 'normal(auto)') ? {type: supports.type} : {})};
@@ -134,6 +145,11 @@ export function structured(answer: ResultEvent['structured_output'], publicText:
       ...(typeof ask.photo === 'string' && /^[A-Za-z0-9._ -]{1,128}$/.test(ask.photo.split('/').at(-1) ?? '') ? {photo: ask.photo.split('/').at(-1)!} : {}),
       ...(region && unit(region.x) && unit(region.y) && unit(region.width) && unit(region.height)
         ? {region: {x: region.x as number, y: region.y as number, width: region.width as number, height: region.height as number}} : {})};
+    const options = Array.isArray(ask.options)
+      ? ask.options.map((item: unknown) => typeof item === 'string' ? publicText(item).trim() : '') : [];
+    if (ask.sizes === undefined && options.length >= 2 && options.length <= 5 &&
+        options.every(item => item.length && item.length <= 120 && !/[\u0000-\u001f]/.test(item)) &&
+        new Set(options.map(item => item.toLowerCase())).size === options.length) out.ask.options = options;
     // Sizes to confirm: every entry must be whole (a label, a positive number, a known source, and for a published
     // size the product and where it was published), or none is kept and the question stands as words. A published
     // number with no product named could be any product's (#622: a bare phone's, offered for a phone in a case).
@@ -216,8 +232,9 @@ export async function runClaudeWorker(inv: TouchupInvocation, opts: {
 } = {}): Promise<WorkerRun> {
   if (opts.signal?.aborted) return {toolCalls: 0, stopReason: 'cancelled', stderrTail: '', exitCode: null, seconds: 0, publicText: text => text};
   const spawn = opts.spawn ?? nodeSpawn;
-  const timeoutMs = opts.timeoutMs ?? TOUCHUP_TIMEOUT_MS, maxToolCalls = opts.maxToolCalls ?? TOUCHUP_MAX_TOOL_CALLS;
-  const inactivityMs = opts.inactivityMs ?? TOUCHUP_INACTIVITY_MS;
+  // Count calls for diagnostics. Only explicitly bounded requests (e.g. image
+  // identification) have a work budget. Design passes can run while active.
+  const {timeoutMs, maxToolCalls} = opts;
   const started = Date.now();
   const seconds = () => Math.round((Date.now() - started) / 1000);
   const publicText = (text: string) => publicTouchupText(text, {...inv.env, ...inv.mcpConfig.mcpServers.printer?.env, ...inv.redactionEnv});
@@ -229,7 +246,7 @@ export async function runClaudeWorker(inv: TouchupInvocation, opts: {
   const group = reapWorkerGroup(child);
   let toolCalls = 0, lastText: string | undefined, resultEvent: ResultEvent | undefined, stopReason: string | undefined, stderrTail = '';
   let worker: TouchupResult['worker'], sessionId: string | undefined, limit: WorkerLimit | undefined;
-  let killTimer: NodeJS.Timeout | undefined;
+  let killTimer: NodeJS.Timeout | undefined, exitTimer: NodeJS.Timeout | undefined;
 
   const stop = (reason: string) => {
     if (stopReason !== undefined || !child.pid) return;
@@ -237,23 +254,32 @@ export async function runClaudeWorker(inv: TouchupInvocation, opts: {
     group('SIGTERM');
     killTimer = setTimeout(() => { group('SIGKILL'); }, KILL_GRACE_MS);
   };
-  const atLimit = (kind: WorkerLimit['kind'], value: number) => {
+  const atLimit = (kind: WorkerLimit['kind'], value: number, repeated?:boolean) => {
     if (stopReason !== undefined) return;
-    limit = {kind, value}; stop(limitWords(limit));
+    limit = {kind, value, ...(repeated?{repeated:true}:{})}; stop(limitWords(limit));
   };
-  const timer = setTimeout(() => atLimit('absolute', timeoutMs), timeoutMs);
-  let idleTimer = setTimeout(() => atLimit('inactivity', inactivityMs), inactivityMs);
+  const timer = timeoutMs === undefined ? undefined : setTimeout(() => atLimit('absolute', timeoutMs), timeoutMs);
+  const watch = new WorkWatch(opts.inactivityMs, (ms,repeated) => atLimit('inactivity', ms,repeated));
   const onAbort = () => stop('cancelled');
   opts.signal?.addEventListener('abort', onAbort, {once: true});
   child.stderr?.on('data', chunk => { stderrTail = (stderrTail + String(chunk)).slice(-2000); });
 
   const lines = createInterface({input: child.stdout!});
   lines.on('line', line => {
-    let event: {type?: string; message?: {content?: {type?: string; text?: string; name?: string}[]}} & ResultEvent;
+    let event: {type?: string; message?: {content?: {type?: string; text?: string; name?: string; id?:string; input?:unknown; tool_use_id?:string; content?:unknown; is_error?:boolean}[]}} & ResultEvent;
     try { event = JSON.parse(line); } catch { return; }
     if (!event || typeof event.type !== 'string') return;
-    clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => atLimit('inactivity', inactivityMs), inactivityMs);
+    // Count streamed argument and thought deltas as liveness. Dispatch,
+    // display and bill a tool only on its complete assistant message.
+    if (event.type === 'stream_event') {watch.message(); return;}
+    const blocks = event.message?.content;
+    if (Array.isArray(blocks)) {
+      for (const b of blocks) {
+        if (b.type==='thinking' || b.type==='text' || b.type==='redacted_thinking') watch.message();
+        if (b.type==='tool_use' && b.name!=='StructuredOutput') watch.tool('start',b.id ?? '',[b.name,b.input]);
+        if (b.type==='tool_result') watch.tool('finish',b.tool_use_id ?? '',[b.is_error,b.content]);
+      }
+    } else if (event.type==='user' || (event.type==='system' && !sessionId)) watch.message();
     if (typeof event.session_id === 'string' && event.session_id.trim() && sessionId !== event.session_id) {
       sessionId = event.session_id;
       opts.onProgress?.({seconds: seconds(), toolCalls, sessionId, resumable: event.type !== 'result'});
@@ -269,6 +295,9 @@ export async function runClaudeWorker(inv: TouchupInvocation, opts: {
       const activity: TouchupActivity[] = [];
       for (const block of event.message?.content ?? []) {
         if (block.type === 'tool_use') {
+          // Claude can emit multiple attempts at its built-in response
+          // schema. These do not invoke a tool in the project.
+          if (block.name === 'StructuredOutput') continue;
           toolCalls++;
           if (typeof block.name === 'string' && /^[A-Za-z0-9_.:-]{1,200}$/.test(block.name))
             activity.push({atMs: Date.now(), kind: 'tool', text: publicText(block.name)});
@@ -278,9 +307,17 @@ export async function runClaudeWorker(inv: TouchupInvocation, opts: {
         }
       }
       opts.onProgress?.({seconds: seconds(), toolCalls, lastText, activity});
-      if (toolCalls > maxToolCalls) atLimit('tool-calls', maxToolCalls);
+      if (maxToolCalls !== undefined && toolCalls > maxToolCalls) atLimit('tool-calls', maxToolCalls);
     } else if (event.type === 'result') {
       resultEvent = event;
+      // The provider has delivered its result. A lingering helper must not
+      // turn it into an inactivity failure. Only this worker owns the group.
+      watch.close();
+      clearTimeout(timer);
+      if (!stopReason && !exitTimer) exitTimer=setTimeout(()=>{
+        group('SIGTERM');
+        killTimer=setTimeout(()=>group('SIGKILL'), KILL_GRACE_MS);
+      }, KILL_GRACE_MS);
       opts.onProgress?.({seconds: seconds(), toolCalls, resumable: false});
     }
   });
@@ -293,7 +330,8 @@ export async function runClaudeWorker(inv: TouchupInvocation, opts: {
     child.once('close', code => settle({code}));
   });
   clearTimeout(timer);
-  clearTimeout(idleTimer);
+  watch.close();
+  clearTimeout(exitTimer);
   clearTimeout(killTimer);
   opts.signal?.removeEventListener('abort', onAbort);
   return {...(sessionId ? {sessionId} : {}), ...(limit ? {limit} : {}), ...(resultEvent ? {resultEvent} : {}), ...(worker ? {worker} : {}), toolCalls, ...(stopReason !== undefined ? {stopReason} : {}), stderrTail,
@@ -333,13 +371,14 @@ export async function runTouchupWorker(inv: TouchupInvocation, pass: TouchupPass
     catch (error) { code = {}; collectFailed = error instanceof Error ? error.message : String(error); }
   }
   const touched = join(pass.outDir, 'touched.stl');
-  const checkpoints = await list(pass.checkpointsDir, '.stl');
-  const renders = await list(pass.outDir, '.png');
+  const checkpoints = code ? code.artifacts?.checkpoints ?? [] : await list(pass.checkpointsDir, '.stl');
+  const renders = code ? code.artifacts?.renders ?? [] : await list(pass.outDir, '.png');
   const validCheckpoints: string[] = [];
   for (const checkpoint of checkpoints) if (await isValidStl(checkpoint)) validCheckpoints.push(checkpoint);
   let model: string | undefined;
-  if (await isValidStl(touched)) model = touched;
-  else model = validCheckpoints.at(-1);
+  if ((!code || code.design) && await isValidStl(touched)) model = touched;
+  else if (!code) model = validCheckpoints.at(-1);
+  else if (code.design) collectFailed = 'The selected design mesh is missing or unreadable.';
 
   const partsPath = join(pass.outDir, 'touched.3mf');
   // The 3MF becomes the model that prints, so it is validated like one: a broken, symlinked, or missing
@@ -359,10 +398,10 @@ export async function runTouchupWorker(inv: TouchupInvocation, pass: TouchupPass
     partsFailure = `Counterpart couldn’t keep the multi-part file this pass made. ${refusal(error)}`;
     return say(partsFailure);
   };
-  const inspected = model === touched ? await readModelFile(partsPath).then(bytes => {
+  const inspected = model === touched && (!code || code.artifacts?.hasParts) ? await readModelFile(partsPath).then(bytes => {
     try { return inspectModelFile(bytes, '3mf', {origin: 'pass'}); }
     catch (error) { return notKept(error); }
-  }, (error: NodeJS.ErrnoException) => error?.code === 'ENOENT' ? undefined : notKept(error)) : undefined;
+  }, (error: NodeJS.ErrnoException) => error?.code === 'ENOENT' && !code ? undefined : notKept(error)) : undefined;
   const parts = inspected ? partsPath : undefined;
   // The plates to choose from are the inspected file's own, once the receipt says the very same ones. Without them the
   // design is kept and prints its first plate, as every design did before; a receipt that disagrees with its file says so.
@@ -377,14 +416,22 @@ export async function runTouchupWorker(inv: TouchupInvocation, pass: TouchupPass
     && Array.isArray(resultEvent.errors) && resultEvent.errors.includes(`No conversation found with session ID: ${resumeId}`);
   const material = code?.material ? publicText(code.material).slice(0, 64) : undefined;
   const base = {renders, ...(resumeUnavailable ? {resumeUnavailable: true} : {}), checkpoints: validCheckpoints, ...(run.sessionId ? {sessionId: run.sessionId} : {}),
-    resumable: !!run.sessionId && !resultEvent && stopReason !== 'cancelled',
+    resumable: !!run.sessionId && !resumeUnavailable && stopReason !== 'cancelled'
+      && (!resultEvent || (resultEvent.is_error === true && toolCalls > 0 && !resultEvent.structured_output)),
     ...(run.limit ? {limit: run.limit} : {}), ...(parts ? {parts} : {}), ...(plateFile ? {plateFile} : {}), ...(material ? {material} : {}), ...(worker ? {worker} : {}), stats: {seconds: seconds(), toolCalls, ...(resultEvent?.total_cost_usd !== undefined ? {costUsd: resultEvent.total_cost_usd} : {})}};
   const withModel = model ? {model} : {};
   const answer = resultEvent?.structured_output;
   const declaredParts = partColours(answer, publicText);
   if (parts && declaredParts) Object.assign(base, {partColours: declaredParts});
   const seats = parseSeats(answer?.seats, publicText);
-  if (seats) Object.assign(base, {seats});
+  const componentPoses=opts.locate?parseSeats(answer?.componentPoses, publicText):undefined;
+  if(componentPoses && !componentPoses.some(p=>p.sizeReference))Object.assign(base,{componentPoses});
+  const assembly = model === touched ? code?.assembly : undefined;
+  if (assembly) Object.assign(base, {assembly});
+  // A missing or stale view never downgrades a use-frame placement into a
+  // model-frame one. A locate pass is given exactly the mesh to place into.
+  if (seats && (opts.locate || (assembly ? answer?.seatFrame === 'use'
+    : answer?.seatFrame === undefined || answer.seatFrame === 'model'))) Object.assign(base, {seats});
   const summary = {...(answer?.summary ? {summary: publicText(answer.summary)} : {}), ...structured(answer, publicText)};
   const f3d = join(pass.outDir, 'touched.f3d'), parameters = join(pass.outDir, 'touched.parameters.json');
   // A draft's reasons are the MCP's words, made safe to show and otherwise as given.
@@ -396,7 +443,7 @@ export async function runTouchupWorker(inv: TouchupInvocation, pass: TouchupPass
 
   // A code pass whose selected run couldn't be kept says so, and offers no model without its design source.
   if (collectFailed !== undefined) {
-    const {parts: _parts, plateFile: _plates, partColours: _colours, design: _design, seats: _seats, material: _material, ...kept} = base as typeof base & {parts?: string; plateFile?: unknown; partColours?: unknown; design?: unknown; seats?: unknown; material?: string};
+    const {parts: _parts, plateFile: _plates, partColours: _colours, design: _design, assembly: _assembly, seats: _seats, material: _material, ...kept} = base as typeof base & {parts?: string; plateFile?: unknown; partColours?: unknown; design?: unknown; assembly?: unknown; seats?: unknown; material?: string};
     return {...kept, status: 'failed', reason: publicText(`Counterpart couldn't keep this pass's design: ${collectFailed}`)};
   }
   // Never silently downgrade a broken or declared multi-part 3MF to a single-colour STL on any return path
@@ -404,7 +451,7 @@ export async function runTouchupWorker(inv: TouchupInvocation, pass: TouchupPass
   if (!opts.locate && (partsFailure !== undefined || (!parts && declaredParts && declaredParts.length > 0))) {
     const reason = partsFailure ?? 'Counterpart couldn’t keep the multi-part 3MF file this pass declared because none was saved.';
     if (partsFailure === undefined) say(reason);
-    const {parts: _parts, plateFile: _plates, partColours: _colours, design: _design, seats: _seats, material: _material, ...kept} = base as typeof base & {parts?: string; plateFile?: unknown; partColours?: unknown; design?: unknown; seats?: unknown; material?: string};
+    const {parts: _parts, plateFile: _plates, partColours: _colours, design: _design, assembly: _assembly, seats: _seats, material: _material, ...kept} = base as typeof base & {parts?: string; plateFile?: unknown; partColours?: unknown; design?: unknown; assembly?: unknown; seats?: unknown; material?: string};
     if (stopReason === 'cancelled') return {...kept, status: 'failed', reason: 'cancelled'};
     if (answer?.status === 'needs_closeup') return {...kept, ...summary, status: 'needs_closeup', closeup: publicText(answer.closeup ?? 'a part of the object')};
     return {...kept, ...summary, status: 'failed', reason: publicText(reason)};
@@ -428,6 +475,13 @@ export async function runTouchupWorker(inv: TouchupInvocation, pass: TouchupPass
   if (pass.scanPaths.length > 0 && validCheckpoints.length === 0) return {status: 'unchanged', ...summary, model, ...base};
   // #788 (review of #790): a draft whose mesh is the pass's input still brings the engine's reasons; the project decides
   // where they go (a draft keeps them, a finished design keeps them on the pass only).
-  if (opts.inputStlSha256 && await sha256(model) === opts.inputStlSha256) return {status: 'unchanged', ...summary, model, ...base, ...(model === touched ? draft : {})};
-  return {status: 'done', ...summary, model, ...base, ...(model === touched ? draft : {})};
+  const isUnchanged = Boolean(opts.inputStlSha256 && await sha256(model) === opts.inputStlSha256);
+  let designSlices: DesignSlice[] | undefined;
+  const printerEnv = inv.mcpConfig.mcpServers.printer?.env;
+  if (inv.engine === 'code' && !opts.locate && model === touched
+      && printerEnv?.COUNTERPART_DESIGN_PASS === 'code' && typeof printerEnv.COUNTERPART_PASS_STOCK === 'string' && printerEnv.COUNTERPART_PASS_STOCK) {
+    designSlices = await readDesignSlicesForFile(designSlicesPath(printerEnv.COUNTERPART_PASS_STOCK), parts ?? model);
+  }
+  if (isUnchanged) return {status: 'unchanged', ...summary, model, ...base, ...(model === touched ? draft : {}), ...(designSlices ? {designSlices} : {})};
+  return {status: 'done', ...summary, model, ...base, ...(model === touched ? draft : {}), ...(designSlices ? {designSlices} : {})};
 }

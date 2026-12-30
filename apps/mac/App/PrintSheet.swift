@@ -307,15 +307,14 @@ struct PrintInventoryRequest: Equatable {
         /// which design that is.
         var design: String? = nil
 
-        /// Whether the spools chosen for `earlier` can still stand; the new read then keeps the ones still loaded and, for a
-        /// model's parts, still chosen for this version of it. A part's spool is chosen for its design. A single spool is
-        /// chosen from what the printer has, so another design of the same file keeps it.
+        /// Even with one spool, a material-only revision can have the same model file.
+        /// Only use the file as a fallback when the companion lacks revision identity.
         func keepsChoices(of earlier: Source) -> Bool {
             guard project == earlier.project, destination == earlier.destination, plate == earlier.plate,
                   published == earlier.published, filamentMode == earlier.filamentMode else { return false }
             let sameDesign = Project.sameDesign(design, earlier.design)
             let sameFile = file == earlier.file && version == earlier.version
-            return published ? (sameDesign ?? sameFile) : (sameFile || sameDesign == true)
+            return sameDesign ?? sameFile
         }
     }
     let source: Source
@@ -389,6 +388,7 @@ private struct ProjectPrintSheet: View {
     @State private var mappingSlots: [Int: Int] = [:]
     /// Your Filament Library, and the custom profile override (one for a single-spool print, or per part for a 3MF).
     @State private var library: [SpareFilament] = []
+    @State private var libraryLoaded = false
     @State private var profile: String?
     @State private var partProfiles: [Int: String] = [:]
     @State private var quality = PrintSettings.Quality.standard
@@ -397,8 +397,14 @@ private struct ProjectPrintSheet: View {
     @State private var qualityPicked = false
     @State private var strengthPicked = false
     @State private var copies = 1
-    /// The person changed Copies; until then the printer profile's own count applies.
+    /// The person changed Copies (or loaded a saved copy count); `userEditedCopies` tracks explicit edits in this sheet.
     @State private var copiesPicked = false
+    @State private var userEditedCopies = false
+    @State private var userEditedPauses = false
+    @State private var userEditedProfile = false
+    @State private var userEditedPartProfiles: Set<Int> = []
+    /// Scope for which server-provided `resume` settings were already applied once (prevents Read Again clobbering).
+    @State private var resumedSource: PrintInventoryRequest.Source?
     /// The check "I checked the printer" was ticked for. It counts only while it is the one Print asks for (`printerCheck`).
     @State private var approved: PrinterCheck?
     /// The design this sheet is on, also while the companion leaves its name out.
@@ -408,6 +414,9 @@ private struct ProjectPrintSheet: View {
     private var pauses: [Int] { pauseItems.map(\.layer) }
     @State private var estimate: PrintEstimate?
     @State private var estimateState = Loading.idle
+    @State private var checkingCache = false
+    /// Stable per-sheet identity so two Mac Print windows never cancel each other's in-flight slice.
+    @State private var sheetClientId = "mac-\(UUID().uuidString)"
     @State private var previewRetry = 0
     @State private var presentedPreview: PrintPreviewRequest?
     /// Live preview mode: defaults to instant client-side 3D color preview; Sliced Preview shows companion toolpath PNGs once sliced.
@@ -435,7 +444,7 @@ private struct ProjectPrintSheet: View {
         _strength = State(initialValue: last.strength)
         _copies = State(initialValue: last.copies ?? 1)
         _copiesPicked = State(initialValue: last.copies != nil)
-        // Print Another keeps the last print's pauses (the magnets go in at the same layers); saved defaults have none.
+        // Print Another keeps the last print's pauses (only user-entered layers); saved defaults have none.
         _pauseItems = State(initialValue: (opened.print?.settings?.pauseBeforeLayers ?? []).map { PauseRow(layer: $0) })
         lastColour = last.colour
     }
@@ -464,11 +473,11 @@ private struct ProjectPrintSheet: View {
     private var offersProfiles: Bool { printer?.capabilities?.customFilaments == true && !slicedOriginal && !library.isEmpty }
     private var chosenProfile: SpareFilament? {
         guard offersProfiles, !published, let profile, filaments.isEmpty || chosen != nil else { return nil }
-        return FilamentWords.compatible(library, with: chosen?.material).first { $0.id == profile }
+        return FilamentWords.compatible(library, with: chosen?.material, approved: chosen?.compatibleLibraryIds).first { $0.id == profile }
     }
     private func chosenProfile(part: ModelColourFilament) -> SpareFilament? {
         guard offersProfiles, let id = partProfiles[part.index], let tray = chosenTray(part) else { return nil }
-        return FilamentWords.compatible(library, with: tray.material).first { $0.id == id }
+        return FilamentWords.compatible(library, with: tray.material, approved: tray.compatibleLibraryIds).first { $0.id == id }
     }
     private var libraryIds: [String?]? {
         guard published, chosenSpoolPerColour != nil, let mapping else { return nil }
@@ -547,6 +556,7 @@ private struct ProjectPrintSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("print-printer-offline")
             } else {
+                if shownSlice != nil, let plan = estimate?.insertPlan { PrintAssemblyGuide(plan) }
                 printOptions
             }
             if canPrepare, let check = printerCheck {
@@ -560,6 +570,10 @@ private struct ProjectPrintSheet: View {
             }
             // Bambu Studio's own warning on this slice, word for word (KAN-224). Print stays on: the run asks
             // "Print anyway" with the same words before the printer is asked anything.
+            if canPrepare, estimateState == .done, let note = estimate?.processNote, !note.isEmpty {
+                Label { Text(note).textSelection(.enabled) } icon: { Image(systemName: "info.circle") }
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             if canPrepare, estimateState == .done, let warning = estimate?.slicerWarning, !warning.isEmpty {
                 Label { Text(warning).textSelection(.enabled) } icon: { Image(systemName: "exclamationmark.triangle.fill") }
                     .font(.callout).foregroundStyle(.orange)
@@ -571,7 +585,7 @@ private struct ProjectPrintSheet: View {
             if !loadingNotes.isEmpty { SpoolLoadingNotes(loadingNotes) }
             HStack {
                 Spacer()
-                if model.working.contains(object.id) || estimateState == .loading { ProgressView().controlSize(.small) }
+                if model.working.contains(object.id) || estimateState == .loading || checkingCache { ProgressView().controlSize(.small) }
                 Button("Cancel") { dismiss() }.controlSize(.large).keyboardShortcut(.cancelAction)
                 // No keyboard shortcut: Print starts the printer, so it is always a deliberate click.
                 if shownSlice != nil {
@@ -581,10 +595,10 @@ private struct ProjectPrintSheet: View {
                         .accessibilityValue("ready")
                         .accessibilityIdentifier("print-now")
                 } else {
-                    Button(estimateState == .loading ? "Slicing…" : "Slice to Print") { triggerSlice() }
+                    Button(estimateState == .loading ? (slicedOriginal ? "Checking sliced file…" : "Slicing…") : (checkingCache ? "Checking…" : (slicedOriginal ? "Check Sliced File" : "Slice to Print"))) { triggerSlice() }
                         .buttonStyle(.glassProminent).controlSize(.large)
                         .disabled(!canSlice)
-                        .accessibilityValue(estimateState == .loading ? "slicing" : "needs-slice")
+                        .accessibilityValue(estimateState == .loading ? "slicing" : checkingCache ? "checking" : "needs-slice")
                         .accessibilityIdentifier("print-now")
                 }
             }
@@ -602,10 +616,11 @@ private struct ProjectPrintSheet: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: SpareFilamentLibrary.settingsChangedNotification)) { _ in Task { await loadLibrary() } }
-        .onChange(of: printer?.id) { profile = nil; partProfiles = [:] }
-        .onChange(of: object.selectedPlate?.id) { profile = nil; partProfiles = [:] }
-        .onChange(of: chosen?.material) { if chosenProfile == nil { profile = nil } }
+        .onChange(of: printer?.id) { profile = nil; partProfiles = [:]; userEditedProfile = false; userEditedPartProfiles = []; resumedSource = nil }
+        .onChange(of: object.selectedPlate?.id) { profile = nil; partProfiles = [:]; userEditedProfile = false; userEditedPartProfiles = []; resumedSource = nil }
+        .onChange(of: chosen?.material) { if libraryLoaded && chosenProfile == nil { profile = nil } }
         .onChange(of: mappingSlots) {
+            guard libraryLoaded else { return }
             for part in mapping?.filaments ?? [] where chosenProfile(part: part) == nil { partProfiles[part.index] = nil }
         }
         .onChange(of: object.current?.designId, initial: true) { sheetDesign.see(object) }
@@ -624,8 +639,11 @@ private struct ProjectPrintSheet: View {
             estimate = nil
             presentedPreview = nil
             estimateState = .idle
+            checkingCache = false
             if previewMode == .sliced { previewMode = .color }
         }
+        // Reuse an already-sliced file or a verified cached slice for these exact choices without forcing "Slice to Print".
+        .latestTask(id: preview) { await loadCachedOrAlreadySliced(preview) }
         .onDisappear {
             sliceTask?.cancel()
             sliceTask = nil
@@ -670,7 +688,12 @@ private struct ProjectPrintSheet: View {
                 if offersCopies { copiesRow }
                 if !offersCopies, object.settings?.printDefaults?.copies != nil { Text("This printer uses one copy.").font(.caption).foregroundStyle(.secondary) }
                 }
-                if offersPauses { pauseRows }
+                if offersPauses {
+                    DisclosureGroup(pauses.isEmpty ? "Advanced" : "Advanced · \(pauses.count) manual stops") {
+                        VStack(alignment: .leading, spacing: 8) { pauseRows }.padding(.top, 6)
+                    }
+                    .accessibilityIdentifier("advanced-stops")
+                }
                 estimateLine
             }
         }
@@ -767,21 +790,22 @@ private struct ProjectPrintSheet: View {
                 }
             }
             if filaments.isEmpty || chosen != nil {
-                profileMenu(current: chosenProfile, part: nil, material: chosen?.material)
+                profileMenu(current: chosenProfile, part: nil, spool: chosen)
             }
             if loaded.hasBlocked { NaturalHeightScroll(max: 200) { UnavailableSpools(loaded.unavailable, problem: loaded.problem) } }
         }
     }
 
     /// Filament Library profile selector for a single-spool / fixed-feed print or one part of a 3MF.
-    @ViewBuilder private func profileMenu(current: SpareFilament?, part: ModelColourFilament?, material: String?) -> some View {
+    @ViewBuilder private func profileMenu(current: SpareFilament?, part: ModelColourFilament?, spool: PrinterFilament?) -> some View {
         if offersProfiles {
-            let compatible = FilamentWords.compatible(library, with: material)
+            let compatible = FilamentWords.compatible(library, with: spool?.material, approved: spool?.compatibleLibraryIds)
             HStack(spacing: 8) {
                 Text("Profile").font(.caption).foregroundStyle(.secondary)
                 Menu {
                     Button {
-                        if let part { partProfiles[part.index] = nil } else { profile = nil }
+                        if let part { partProfiles[part.index] = nil; userEditedPartProfiles.insert(part.index) }
+                        else { profile = nil; userEditedProfile = true }
                     } label: {
                         Text(current == nil ? "✓ Printer’s own settings" : "Printer’s own settings")
                     }
@@ -790,7 +814,8 @@ private struct ProjectPrintSheet: View {
                         ForEach(compatible) { spool in
                             let label = [FilamentWords.title(spool), spool.settingsSummary].compactMap { $0 }.joined(separator: " · ")
                             Button {
-                                if let part { partProfiles[part.index] = spool.id } else { profile = spool.id }
+                                if let part { partProfiles[part.index] = spool.id; userEditedPartProfiles.insert(part.index) }
+                                else { profile = spool.id; userEditedProfile = true }
                             } label: {
                                 Text(current?.id == spool.id ? "✓ \(label)" : label)
                             }
@@ -811,7 +836,10 @@ private struct ProjectPrintSheet: View {
     }
 
     private func loadLibrary() async {
-        if let latest = try? await model.spareFilaments(), !Task.isCancelled { library = latest }
+        if let latest = try? await model.spareFilaments(), !Task.isCancelled {
+            library = latest
+            libraryLoaded = true
+        }
     }
 
     /// "A2 · Sunflower Yellow PLA Basic", in the printer MCP's words.
@@ -827,7 +855,7 @@ private struct ProjectPrintSheet: View {
     private static let maxPauses = 16
 
     @ViewBuilder private var pauseRows: some View {
-        Text("Pause").font(.headline)
+        Text("Manual layer stops").font(.subheadline.weight(.semibold))
         ForEach($pauseItems) { $row in
             HStack(spacing: 6) {
                 Text("Before layer")
@@ -837,6 +865,7 @@ private struct ProjectPrintSheet: View {
                     .monospacedDigit()
                     .frame(width: 64)
                     .onChange(of: row.layer) { _, newValue in
+                        userEditedPauses = true
                         let clamped = min(max(2, newValue), layerCount ?? 100_000)
                         if clamped != newValue { row.layer = clamped }
                     }
@@ -844,24 +873,25 @@ private struct ProjectPrintSheet: View {
                 if let count = layerCount {
                     Text("of \(count)").monospacedDigit().foregroundStyle(.secondary)
                 }
-                Stepper("Before layer \(row.layer)", value: $row.layer, in: 2...(layerCount ?? 100_000))
+                Stepper("Before layer \(row.layer)", value: Binding(get: { row.layer }, set: { row.layer = $0; userEditedPauses = true }), in: 2...(layerCount ?? 100_000))
                     .labelsHidden()
                 Spacer(minLength: 4)
-                Button { pauseItems.removeAll { $0.id == row.id } } label: { Image(systemName: "minus.circle.fill") }
+                Button { pauseItems.removeAll { $0.id == row.id }; userEditedPauses = true } label: { Image(systemName: "minus.circle.fill") }
                     .buttonStyle(.borderless).foregroundStyle(.secondary).accessibilityLabel("Remove this pause")
             }
             .foregroundStyle(layerCount.map { row.layer > $0 } == true ? .red : .primary)
         }
         // Print takes at most 16 pauses (PrintSettingsSchema.pauseBeforeLayers).
         if pauseItems.count < Self.maxPauses {
-            Button(pauseItems.isEmpty ? "Add a Pause…" : "Add Another Pause") {
+            Button(pauseItems.isEmpty ? "Add a layer stop" : "Add another stop") {
                 let next = (pauses.max() ?? 1) + 1
                 pauseItems.append(PauseRow(layer: min(next, layerCount ?? next)))
+                userEditedPauses = true
             }
             .accessibilityIdentifier("add-pause")
         }
         if !pauseItems.isEmpty {
-            Text("The printer stops before each of these layers and waits, so you can drop in magnets or nuts. Press Resume on the printer when they’re in. Layers count as in Bambu Studio’s and OrcaSlicer’s preview.")
+            Text("These are extra stops for this print. The printer waits for you to resume. The design’s automatic pauses are already included.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         if let count = layerCount, pauses.contains(where: { $0 > count }) {
@@ -948,7 +978,7 @@ private struct ProjectPrintSheet: View {
                                     Text(note).font(.caption).foregroundStyle(.secondary).padding(.leading, 28)
                                 }
                                 if let tray = chosenTray(filament) {
-                                    profileMenu(current: chosenProfile(part: filament), part: filament, material: tray.material)
+                                    profileMenu(current: chosenProfile(part: filament), part: filament, spool: tray)
                                         .padding(.leading, 28)
                                 }
                             }
@@ -1003,6 +1033,8 @@ private struct ProjectPrintSheet: View {
         default:
             if let estimate {
                 Text(Self.summary(estimate)).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+            } else if checkingCache {
+                HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Checking for an existing slice…") }.font(.callout).foregroundStyle(.secondary)
             } else if !settingsServed {
                 Text("Uses your printer’s saved settings when you print.").font(.callout).foregroundStyle(.secondary)
             } else if !published && settled && needsSpool && chosen == nil && !filaments.isEmpty {
@@ -1022,17 +1054,17 @@ private struct ProjectPrintSheet: View {
     /// Copies: displays "1" by default and disables "-" at 1, never "as the printer profile says".
     @ViewBuilder private var copiesRow: some View {
         let displayed = PrintPreviewPresentation.copiesDisplay(copiesPicked ? copies : nil)
-        Stepper(value: Binding(get: { copiesPicked ? copies : 1 }, set: { copies = $0; copiesPicked = true }), in: 1...64) {
+        Stepper(value: Binding(get: { copiesPicked ? copies : 1 }, set: { copies = $0; copiesPicked = true; userEditedCopies = true }), in: 1...64) {
             Text("Copies: \(displayed)").font(.headline).monospacedDigit()
         }
         .accessibilityValue(displayed)
         .accessibilityIdentifier("copies")
     }
 
-    /// "1 h 12 min · 22 g · 0.20 mm · 15% infill".
+    /// "1 h 12 min · 22 g · 0.20 mm · 15% default infill".
     static func summary(_ estimate: PrintEstimate) -> String {
         [estimate.seconds.map { ObjectWords.formatMinutes($0 / 60) }, Format.grams(estimate.grams),
-         estimate.layerHeightMm.map { String(format: "%.2f mm", $0) }, estimate.infillPercent.map { "\(Int($0.rounded()))% infill" }]
+         estimate.layerHeightMm.map { String(format: "%.2f mm", $0) }, estimate.infillPercent.map { "\(Int($0.rounded()))% default infill" }]
             .compactMap { $0 }.joined(separator: " · ")
     }
 
@@ -1359,10 +1391,40 @@ private struct ProjectPrintSheet: View {
         })
     }
 
+    private func applyResumeIfInitial(_ resume: PrintResumeSettings?, for source: PrintInventoryRequest.Source, filamentIndices: [Int]) {
+        guard resumedSource.map({ source.keepsChoices(of: $0) }) != true else { return }
+        resumedSource = source
+        guard let update = PrintPreviewPresentation.resumeUpdate(
+            from: resume,
+            slicedOriginal: slicedOriginal,
+            offersQuality: offersQuality,
+            offersStrength: offersStrength,
+            offersCopies: offersCopies,
+            offersPauses: offersPauses,
+            offersCustomFilaments: printer?.capabilities?.customFilaments == true && !slicedOriginal,
+            qualityPicked: qualityPicked,
+            strengthPicked: strengthPicked,
+            userEditedCopies: userEditedCopies,
+            userEditedPauses: userEditedPauses,
+            userEditedProfile: userEditedProfile,
+            userEditedPartProfiles: userEditedPartProfiles,
+            filamentIndices: filamentIndices
+        ) else { return }
+        if let q = update.quality, let macQuality = PrintSettings.Quality(rawValue: q.rawValue) { quality = macQuality }
+        if let s = update.strength, let macStrength = PrintSettings.Strength(rawValue: s.rawValue) { strength = macStrength }
+        if let c = update.copies { copies = c; copiesPicked = true }
+        if let layers = update.pauseBeforeLayers { pauseItems = layers.map { PauseRow(layer: $0) } }
+        if let singleProfile = update.libraryFilamentId { profile = singleProfile }
+        if let partMap = update.partLibraryFilamentIds {
+            for (index, id) in partMap { partProfiles[index] = id }
+        }
+    }
+
     private func loadFilaments(_ request: PrintInventoryRequest) async {
         guard !Task.isCancelled, request == inventoryRequest else { return }
         if loadedInventory.map({ request.source.keepsChoices(of: $0.source) }) != true {
             loaded = .init(); slot = nil; userPickedSlot = false; userPickedNotice = nil; mapping = nil; mappingSlots = [:]
+            resumedSource = nil; profile = nil; partProfiles = [:]; userEditedProfile = false; userEditedPartProfiles = []
         }
         guard let destination = request.source.destination else { filamentState = .idle; return }
         filamentState = .loading
@@ -1375,6 +1437,7 @@ private struct ProjectPrintSheet: View {
                 mappingSlots = latest.slots(keeping: mapping, chosen: mappingSlots)
                 mapping = latest
                 loaded = latest.report
+                applyResumeIfInitial(latest.resume, for: request.source, filamentIndices: latest.filaments.map(\.index))
             } else {
                 let reported = try await model.filaments(request.source.project)
                 guard !Task.isCancelled, request == inventoryRequest else { return }
@@ -1392,6 +1455,7 @@ private struct ProjectPrintSheet: View {
                     userPickedNotice = nil
                 }
                 loaded = latest
+                applyResumeIfInitial(latest.resume, for: request.source, filamentIndices: [])
             }
             spoolsByPrinter[destination] = loaded
             loadedInventory = request
@@ -1405,8 +1469,63 @@ private struct ProjectPrintSheet: View {
 
     private static let mismatched = "The preview was incomplete or didn’t match the slice. Try creating it again."
 
+    private func loadCachedOrAlreadySliced(_ request: PrintPreviewRequest) async {
+        guard !Task.isCancelled, request == previewRequest else { return }
+        guard let destination = request.inventory.source.destination, request.inventory.source.file != nil,
+              request.settingsServed, request.ready else { checkingCache = false; return }
+        if request.slicedOriginal {
+            // Already-sliced 3MF: inspect/reuse immediately (0 slice_stl calls) without forcing "Slice to Print".
+            await loadEstimate(request)
+            return
+        }
+        checkingCache = true
+        defer { if request == previewRequest { checkingCache = false } }
+        let settings = request.settings
+        var lookup: ControlClient.CachedEstimateResult = .miss
+        for attempt in 0...1 {
+            do {
+                lookup = try await model.cachedEstimate(
+                    request.inventory.source.project, destinationId: destination,
+                    quality: settings.quality, strength: settings.strength, copies: settings.copies,
+                    filaments: request.filaments, modelVersion: request.mappingVersion,
+                    colour: settings.colour, pauseBeforeLayers: settings.pauseBeforeLayers,
+                    libraryFilamentId: settings.libraryFilamentId,
+                    libraryFilamentIds: settings.libraryFilamentIds,
+                    clientId: sheetClientId
+                )
+                break
+            } catch is CancellationError {
+                return
+            } catch {
+                if attempt == 0 && !Task.isCancelled && request == previewRequest && checkingCache {
+                    try? await Task.sleep(for: .milliseconds(1500))
+                    guard !Task.isCancelled, request == previewRequest, checkingCache else { return }
+                    continue
+                }
+                lookup = .miss
+            }
+        }
+        // A manual slice may have started and even finished while this lookup was pending.
+        // In particular, joining an old "running" result would erase the finished preview.
+        guard !Task.isCancelled, request == previewRequest, checkingCache, estimateState == .idle else { return }
+        switch lookup {
+        case .running:
+            checkingCache = false
+            await loadEstimate(request)
+        case .hit(let result):
+            guard result.destinationId == destination, sheetDesign.accepts(result.designId, for: object) else { return }
+            if let preview = result.preview, !PlatePreviewCache.canDisplay(preview, for: result.sliceSha256) { return }
+            estimate = result
+            presentedPreview = request
+            estimateState = .done
+        case .miss:
+            break
+        }
+    }
+
     private func triggerSlice() {
         guard canSlice else { return }
+        checkingCache = false
         let request = previewRequest
         sliceTask?.cancel()
         sliceTask = Task { await loadEstimate(request) }
@@ -1427,7 +1546,8 @@ private struct ProjectPrintSheet: View {
                                                   filaments: request.filaments, modelVersion: request.mappingVersion,
                                                   colour: settings.colour, pauseBeforeLayers: settings.pauseBeforeLayers,
                                                   libraryFilamentId: settings.libraryFilamentId,
-                                                  libraryFilamentIds: settings.libraryFilamentIds)
+                                                  libraryFilamentIds: settings.libraryFilamentIds,
+                                                  clientId: model.capabilities?.cachedEstimate == true ? sheetClientId : nil)
             guard !Task.isCancelled, request == previewRequest else { return }
             guard result.destinationId == destination else {
                 estimateState = .failed("The preview was for another printer. Check the selected printer and try again.")

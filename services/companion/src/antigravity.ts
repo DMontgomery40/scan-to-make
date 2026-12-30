@@ -17,7 +17,7 @@ interface Session {
   servers?:Record<string,{command:string;args?:string[]}>;
   allowTool?:(server:string,tool:string)=>boolean;
   onTool?:(name:string,count:number)=>void;
-  onActivity?:()=>void;
+  onActivity?:import('./worker-progress.js').ToolActivity;
 }
 
 // Antigravity publishes model IDs through a session/new extension. The
@@ -90,15 +90,23 @@ export async function antigravitySession(input:Session) {
     app.onNotification(methods.client.session.update,({params})=>{
       if(!sessionId || params.sessionId!==sessionId || signal.aborted)return;
       const u=params.update;
+      if(u.sessionUpdate==='agent_thought_chunk' || u.sessionUpdate==='agent_message_chunk')input.onActivity?.('progress','model',undefined);
       if(u.sessionUpdate==='agent_message_chunk' && u.content.type==='text'){
         if(message.length+u.content.text.length>512*1024){size.abort();return;}
         message+=u.content.text;
       }else if(u.sessionUpdate==='tool_call'){
+        // A tool starts a new answer segment. Earlier narration must never
+        // prefix the JSON result or consume its response allowance.
+        message='';
         const name=record(u.rawInput).ToolName;
         calls++;
         input.onTool?.(typeof name==='string'?name:u.kind??'tool',calls);
       }
-      input.onActivity?.();
+      if(u.sessionUpdate==='tool_call')input.onActivity?.('start',u.toolCallId,[u.kind,u.title,u.rawInput]);
+      else if(u.sessionUpdate==='tool_call_update'){
+        const done=u.status==='completed'||u.status==='failed';
+        input.onActivity?.(done?'finish':'progress',u.toolCallId,[u.status,u.content,u.rawOutput]);
+      }
     });
     const child=spawn(input.executable,['acp','--stdio','--disable-telemetry','--gemini-dir',basename(profile),
       '--app-data-dir','antigravity-acp','--sandbox','--include-default-customizations=false'],

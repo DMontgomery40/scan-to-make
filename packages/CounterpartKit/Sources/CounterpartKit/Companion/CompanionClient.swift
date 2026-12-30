@@ -130,7 +130,7 @@ public final class CompanionClient: @unchecked Sendable {
             if is_("/v1/events") || is_("/v1/settings") || is_("/v1/settings/cad") || is_("/v1/devices") || path == "/v1/filaments" || path == "/v1/filaments/presets" { return "projects:read" }
             // #691: a multi-part design's part meshes (current/parts/…, versions/<id>/parts/…).
             if is_(one + "/(?:current|versions/[^/]+)/parts/[^/]+\\.stl") { return "projects:read" }
-            if is_(one + "/(model\\.stl|current/model\\.stl|renders/[^/]+|photos/[^/]+|capture/[^/]+|scan/[^/]+|pictures/[^/]+|original/[0-9]+|asks/[^/]+|prints/[^/]+/frames/[^/]+|versions/[^/]+/(?:(?:renders|pictures)/)?[^/]+)") { return "projects:read" }
+            if is_(one + "/(model\\.stl|current/(?:model\\.stl|use\\.stl|together\\.usdz)|renders/[^/]+|photos/[^/]+|capture/[^/]+|scan/[^/]+|pictures/[^/]+|original/[0-9]+|asks/[^/]+|prints/[^/]+/frames/[^/]+|versions/[^/]+/(?:(?:renders|pictures)/)?[^/]+)") { return "projects:read" }
             if is_(one + "/(filaments|colour-mapping|camera\\.jpg)") || is_("/v1/objects/printers/[^/]+/camera\\.jpg") { return "printer-handoff:use" }
             if is_("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/(route|filaments)") { return "printer-handoff:use" }
         case "PATCH":
@@ -147,9 +147,9 @@ public final class CompanionClient: @unchecked Sendable {
             if is_("/v1/objects/printers/[A-Za-z0-9_-]+/(route|mcp)") || path == "/v1/filaments" { return "projects:write" }
         case "POST":
             if is_("/v1/objects") || path == "/v1/objects/plate" || is_(one + "/(start|cancel-pass|duplicate|make-from-scan|locate|corrections|closeup|model|ask|plate-selection|photos|capture|capture-manifest|capture-depth)") { return "captures:import" }
-            if is_(one + "/(print|printer|print-confirmation|estimate|print/pause|print/resume|print/cancel)") { return "printer-handoff:use" }
+            if is_(one + "/(print|printer|print-confirmation|estimate|estimate/cached|print/pause|print/resume|print/cancel)") { return "printer-handoff:use" }
             if is_("/v1/devices/live-activity-tokens") { return "projects:write" }
-            if is_("/v1/settings/(ai/test|fusion/setup|cad/setup)") || path == "/v1/filaments" || path == "/v1/filaments/identify" || path == "/v1/filaments/import" { return "projects:write" }
+            if is_("/v1/settings/(ai/test|fusion/setup|cad/setup)") || path == "/v1/filaments" || path == "/v1/filaments/identify" || path == "/v1/filaments/import" || path == "/v1/filaments/lab" { return "projects:write" }
             if is_("/v1/printers/mcp/[^/]+/update") { return "projects:write" }
             if is_("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/route") { return "printer-handoff:use" }
             if is_("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/(mcp|default|slot)") { return "projects:write" }
@@ -267,6 +267,19 @@ public final class CompanionClient: @unchecked Sendable {
         throw CompanionError.unreachable
     }
 
+    /// Request body byte budget aligned with the companion's HTTP & local-control limits.
+    static func jsonRequestLimit(_ method: String, _ path: String) -> Int {
+        if (method == "POST" || method == "DELETE") && path.hasSuffix("/capture-manifest") {
+            return 256 * 1024
+        }
+        guard method == "POST" else { return 16 * 1024 }
+        if path.hasSuffix("/start") { return 128 * 1024 }
+        if path == "/v1/filaments/lab" || path.hasSuffix("/estimate") || path.hasSuffix("/estimate/cached") || path.hasSuffix("/print") {
+            return 64 * 1024
+        }
+        return 16 * 1024
+    }
+
     /// A JSON request and its decoded reply, with the Mac's refusals in plain words.
     public func request<T: Decodable>(_ method: String, _ path: String, json: [String: Any]? = nil, as type: T.Type,
                                       timeout: TimeInterval = 90) async throws -> T {
@@ -275,8 +288,7 @@ public final class CompanionClient: @unchecked Sendable {
             guard JSONSerialization.isValidJSONObject(json), let data = try? JSONSerialization.data(withJSONObject: json) else {
                 throw CompanionError.transport("invalid-request")
             }
-            let start = method == "POST" && path.hasSuffix("/start")
-            guard data.count <= (start ? 128 * 1024 : 16 * 1024) else { throw CompanionError.transport("invalid-request") }
+            guard data.count <= Self.jsonRequestLimit(method, path) else { throw CompanionError.transport("invalid-request") }
             body = data
         }
         let reply = try await send(method, path, body: body, timeout: timeout)
@@ -299,7 +311,7 @@ public final class CompanionClient: @unchecked Sendable {
         let error = JSONValue.object(from: reply.body)?["error"]?.object
         let message = error?["message"]?.string, code = error?["code"]?.string
         let newer = path.hasPrefix("/v1/events") || path.hasPrefix("/v1/settings") || path.hasSuffix("/camera.jpg") || path.contains("/print/")
-            || path.hasSuffix("/estimate") || path.hasSuffix("/cancel-pass") || path.contains("/asks/") || path.hasPrefix("/v1/devices") || path.hasSuffix("/settings")
+            || path.hasSuffix("/estimate") || path.hasSuffix("/estimate/cached") || path.hasSuffix("/cancel-pass") || path.contains("/asks/") || path.hasPrefix("/v1/devices") || path.hasSuffix("/settings")
             || path.hasPrefix("/v1/printers/") || path == "/v1/filaments" || path.hasPrefix("/v1/filaments/") || path == "/v1/objects/plate"
             || (path.hasPrefix("/v1/objects/printers/") && (path.hasSuffix("/route") || path.hasSuffix("/mcp")))
         switch reply.status {
@@ -423,6 +435,9 @@ public final class CompanionClient: @unchecked Sendable {
     public func selectPlate(_ id: String, fileIndex: Int, plateIndex: Int) async throws -> Project {
         try await request("POST", "/v1/objects/\(id)/plate-selection", json: ["fileIndex": fileIndex, "plateIndex": plateIndex], as: One.self).object
     }
+    public func answerPreference(_ id: String, askId: String, text: String) async throws -> Project {
+        try await request("POST", "/v1/objects/\(id)/ask", json: ["askId": askId, "choices": [String](), "text": text], as: One.self).object
+    }
     public func choosePublishedPlate(_ id: String, askId: String, choice: String) async throws -> Project {
         try await request("POST", "/v1/objects/\(id)/ask", json: ["askId": askId, "choices": [choice]], as: One.self).object
     }
@@ -491,9 +506,17 @@ public final class CompanionClient: @unchecked Sendable {
             "destinationId": destinationId,
             "items": items.map { ["id": $0.id, "updatedAtMs": Int64($0.updatedAtMs.rounded()), "filament": $0.filament] as [String: Any] },
         ]
-        return try await request("POST", "/v1/objects/plate", json: body, as: One.self, timeout: 180).object
+        return try await request("POST", "/v1/objects/plate", json: body, as: One.self, timeout: 190).object
     }
     /// Slicer-backed filament library (`GET`/`POST`/`DELETE /v1/filaments`, `GET /v1/filaments/presets`, `POST /v1/filaments/import`).
+    public func materialLab(_ command: MaterialLabCommand) async throws -> MaterialLabReply {
+        let path = "/v1/filaments/lab"
+        let body = try JSONEncoder().encode(command)
+        guard body.count <= Self.jsonRequestLimit("POST", path) else { throw CompanionError.transport("invalid-request") }
+        let reply = try await send("POST", path, body: body, timeout: command.action == "ask" ? 255 : 130)
+        return try Self.decode(reply, path: path, as: MaterialLabReply.self)
+    }
+
     public func spareFilaments() async throws -> [SpareFilament] {
         try await request("GET", "/v1/filaments", as: SparesReply.self).spools
     }
@@ -519,14 +542,14 @@ public final class CompanionClient: @unchecked Sendable {
         if let query, !query.isEmpty { items.append(URLQueryItem(name: "query", value: query)) }
         if !items.isEmpty { components.queryItems = items }
         let path = components.percentEncodedQuery.map { "/v1/filaments/presets?\($0)" } ?? "/v1/filaments/presets"
-        return try await request("GET", path, as: FilamentPresetsCatalog.self)
+        return try await request("GET", path, as: FilamentPresetsCatalog.self, timeout: 130)
     }
     public func importFilamentPresets(destinationId: String? = nil, presetIds: [String]? = nil) async throws -> (spools: [SpareFilament], imported: Int) {
         struct ImportReply: Decodable { var spools: [SpareFilament]; var imported: Int }
         var body: [String: Any] = [:]
         if let destinationId, !destinationId.isEmpty { body["destinationId"] = destinationId }
         if let presetIds { body["presetIds"] = presetIds }
-        let reply = try await request("POST", "/v1/filaments/import", json: body, as: ImportReply.self)
+        let reply = try await request("POST", "/v1/filaments/import", json: body, as: ImportReply.self, timeout: 130)
         return (reply.spools, reply.imported)
     }
     public func saveSpareFilament(_ form: SpareFilamentForm) async throws -> [SpareFilament] {
@@ -542,7 +565,7 @@ public final class CompanionClient: @unchecked Sendable {
     /// Direct live spool read for a printer without needing a project (`GET /v1/objects/printers/<id>/filaments`).
     public func printerFilaments(destinationId: String) async throws -> LoadedSpools {
         guard Pattern("[A-Za-z0-9_-]{1,256}").matches(destinationId) else { throw CompanionError.transport("invalid-request") }
-        return try await request("GET", "/v1/objects/printers/\(destinationId)/filaments", as: LoadedSpools.self)
+        return try await request("GET", "/v1/objects/printers/\(destinationId)/filaments", as: LoadedSpools.self, timeout: 130)
     }
     /// Declare a non-RFID AMS or external slot from a Filament Library entry (`POST /v1/objects/printers/<id>/slot`).
     public func setPrinterSlot(destinationId: String, amsId: Int? = nil, trayId: Int? = nil, external: Bool = false,
@@ -556,12 +579,15 @@ public final class CompanionClient: @unchecked Sendable {
         if let nozzle { body["nozzle"] = nozzle }
         if let libraryFilamentId { body["libraryFilamentId"] = libraryFilamentId }
         if clear { body["clear"] = true }
-        return try await request("POST", "/v1/objects/printers/\(destinationId)/slot", json: body, as: SlotReply.self).spools
+        return try await request("POST", "/v1/objects/printers/\(destinationId)/slot", json: body, as: SlotReply.self, timeout: 130).spools
     }
     /// Asks the Mac where the scanned object sits in a fit part made before passes said (docs/protocols/seats.md):
     /// a short pass that changes no geometry. `POST /v1/objects/<id>/locate`.
-    public func locate(_ id: String) async throws -> Project {
-        try await request("POST", "/v1/objects/\(id)/locate", json: [:], as: One.self).object
+    public func locate(_ id: String, versionId: String? = nil, refresh: Bool = false) async throws -> Project {
+        var body: [String: Any] = [:]
+        if let versionId { body["versionId"] = versionId }
+        if refresh { body["refresh"] = true }
+        return try await request("POST", "/v1/objects/\(id)/locate", json: body, as: One.self).object
     }
     public func delete(_ id: String) async throws { _ = try await request("DELETE", "/v1/objects/\(id)", as: Deleted.self) }
     public func passActivity(_ id: String, index: Int) async throws -> [Project.Activity] {
@@ -609,11 +635,11 @@ public final class CompanionClient: @unchecked Sendable {
         try await request("PUT", Self.printerPath(destinationId, "mcp"), json: ["backend": backend], as: McpReply.self, timeout: 40).destinationId
     }
     public func filaments(_ id: String) async throws -> LoadedSpools {
-        try await request("GET", "/v1/objects/\(id)/filaments", as: LoadedSpools.self)
+        try await request("GET", "/v1/objects/\(id)/filaments", as: LoadedSpools.self, timeout: 100)
     }
     /// A multi-part model's filaments, the loaded spools, and the suggested spool for each colour.
     public func colourMapping(_ id: String) async throws -> ColourMapping {
-        try await request("GET", "/v1/objects/\(id)/colour-mapping", as: ColourMapping.self)
+        try await request("GET", "/v1/objects/\(id)/colour-mapping", as: ColourMapping.self, timeout: 100)
     }
     public func selectPrinter(_ id: String, destinationId: String) async throws -> Project {
         try await request("POST", "/v1/objects/\(id)/printer", json: ["destinationId": destinationId], as: One.self).object
@@ -645,7 +671,7 @@ public final class CompanionClient: @unchecked Sendable {
         if let expectedDestinationId { body["expectedDestinationId"] = expectedDestinationId }
         // Standard is an explicit choice when replacing a saved Fine/Strong project default.
         if overrideDefaults { body["quality"] = choice.quality.rawValue; body["strength"] = choice.strength.rawValue }
-        return try await request("POST", "/v1/objects/\(id)/print", json: body, as: One.self).object
+        return try await request("POST", "/v1/objects/\(id)/print", json: body, as: One.self, timeout: 140).object
     }
     public func answerPrintConfirmation(_ id: String, response: PrintConfirmationResponse) async throws -> Project {
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(response)) as? [String: Any]
@@ -655,7 +681,8 @@ public final class CompanionClient: @unchecked Sendable {
     /// Pause, resume or stop a running print (PR 2). The MCP's own confirmation, if it asks, arrives as
     /// `printConfirmation`. Older Macs answer `not-supported`.
     public func control(_ id: String, _ action: PrintControl) async throws -> Project {
-        try await request("POST", "/v1/objects/\(id)/print/\(action.rawValue)", json: [:], as: One.self).object
+        // The printer's confirmation question may stay open 10 min (730 s on the companion).
+        try await request("POST", "/v1/objects/\(id)/print/\(action.rawValue)", json: [:], as: One.self, timeout: 740).object
     }
 
     /// A watched camera frame. New companions use shared MCP streams and conditional responses;
@@ -742,7 +769,7 @@ public final class CompanionClient: @unchecked Sendable {
     }
 
     private func camera(path: String, fullScreen: Bool, previous: CameraFrame?) async throws -> CameraFrame {
-        let reply = try await send("GET", path + (fullScreen ? "?size=full" : ""), limit: Self.photoLimit, timeout: 20, ifNoneMatch: previous?.etag)
+        let reply = try await send("GET", path + (fullScreen ? "?size=full" : ""), limit: Self.photoLimit, timeout: 30, ifNoneMatch: previous?.etag)
         if reply.status == 304, let previous {
             return CameraFrame(jpeg: previous.jpeg, capturedAt: previous.capturedAt, etag: previous.etag, streaming: reply.header("X-Camera-Stream") == "1")
         }
@@ -808,16 +835,19 @@ public final class CompanionClient: @unchecked Sendable {
     /// The newest copy of this file the phone has, of any version: what a screen draws at once, before (and whether or
     /// not) the Mac answers. No network, no Keychain.
     public func stored(_ project: Project, _ name: String) -> URL? {
-        library.latest(project: project.id, name: name)?.url
+        if let file = project.assemblyFilename(for: name) {
+            return library.file(project: project.id, name: name, version: project.mediaVersionNumber, file: file)
+        }
+        return library.latest(project: project.id, name: name)?.url
     }
 
     private func downloadFile(_ project: Project, _ name: String, grid: Bool) async throws -> URL {
         // #691: a multi-part design's part meshes (`current/parts/…`, `versions/<id>/parts/…`), as the companion serves them.
-        let allowed = Pattern(#"original/[0-9]+|model\.stl|current/model\.stl|current/parts/[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.stl|versions/[a-f0-9-]{36}/parts/[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.stl|renders/[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.png|asks/[a-f0-9-]{36}\.(jpg|png)|prints/[a-f0-9-]{36}/frames/[a-f0-9-]{36}\.jpg|(?:photos|capture|scan)/[A-Za-z0-9][A-Za-z0-9._ -]{0,127}|pictures/[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.png|versions/[a-f0-9-]{36}/(?:(?:renders|pictures)/)?[A-Za-z0-9][A-Za-z0-9._-]{0,120}"#)
+        let allowed = Pattern(#"original/[0-9]+|model\.stl|current/(?:model\.stl|use\.stl|together\.usdz)|current/parts/[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.stl|versions/[a-f0-9-]{36}/parts/[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.stl|renders/[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.png|asks/[a-f0-9-]{36}\.(jpg|png)|prints/[a-f0-9-]{36}/frames/[a-f0-9-]{36}\.jpg|(?:photos|capture|scan)/[A-Za-z0-9][A-Za-z0-9._ -]{0,127}|pictures/[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.png|versions/[a-f0-9-]{36}/(?:(?:renders|pictures)/)?[A-Za-z0-9][A-Za-z0-9._-]{0,120}"#)
         guard Pattern(Self.uuid).matches(project.id), allowed.matches(name), !name.contains("..") else { throw CompanionError.transport("invalid-request") }
         let version = project.mediaVersionTag
         let folder = cache.appending(path: project.id, directoryHint: .isDirectory).appending(path: version, directoryHint: .isDirectory)
-        var filename = name.replacingOccurrences(of: "/", with: "_")
+        var filename = project.assemblyFilename(for: name) ?? name.replacingOccurrences(of: "/", with: "_")
         var resource = name
         // The historical route serves the current model, including a 3MF (published or designed multi-colour).
         if name == "model.stl", let model = project.current?.model,
@@ -841,11 +871,11 @@ public final class CompanionClient: @unchecked Sendable {
                                          name: preview ? "grid/" + name : name, grid: preview,
                                          version: version, filename: filename, resource: resource)
         return try await downloads.file(request) { [self] in
-            try await cachedOrFetched(request, folder: folder, mediaVersion: project.mediaVersionNumber)
+            try await cachedOrFetched(request, folder: folder, mediaVersion: project.mediaVersionNumber, digest: project.assemblyDigest(for: name))
         }
     }
 
-    private func cachedOrFetched(_ request: MediaDownloads.Key, folder: URL, mediaVersion: Int64) async throws -> URL {
+    private func cachedOrFetched(_ request: MediaDownloads.Key, folder: URL, mediaVersion: Int64, digest: String?) async throws -> URL {
         try Task.checkCancellation()
         let generation = request.generation
         guard library.transferGeneration == generation else { throw CancellationError() }
@@ -920,6 +950,9 @@ public final class CompanionClient: @unchecked Sendable {
             throw reply.status == 404 ? CompanionError(code: "not-found", message: "This is no longer on your Mac.")
                 : reply.status == 413 && Self.refusalCode(reply.body) == "file-too-large" ? CompanionError(code: "file-too-large", message: "This file is too large for this phone.")
                 : CompanionError(code: "http-\(reply.status)", message: "Your Mac couldn't send this file. Try again.")
+        }
+        if let digest, Hex.sha256(try Data(contentsOf: fetched, options: .mappedIfSafe)) != digest {
+            throw CompanionError(code: "download-failed", message: "The assembled view changed. Open this design again.")
         }
         let etag = reply.header("ETag")
         guard ((try? FileManager.default.attributesOfItem(atPath: fetched.path)[.size] as? Int) ?? 0) > 0 else {

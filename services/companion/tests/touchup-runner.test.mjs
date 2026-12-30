@@ -462,7 +462,7 @@ test('a code pass whose final run returned project_3mf() keeps that 3MF as its p
   const early = await cadRun(cadDir, 'cad-dad_sign-1', 'dad_sign', {at: t0, final: true});
   await writeFile(join(early, 'dad_sign.3mf'), 'an earlier run\'s parts');
   const run = join(cadDir, 'cad-dad_sign-2');
-  await cadRun(cadDir, 'cad-dad_sign-2', 'dad_sign', {at: t0 + 1000, final: true, extra: {three_mf: join(run, 'dad_sign.3mf')}});
+  await cadRun(cadDir, 'cad-dad_sign-2', 'dad_sign', {at: t0 + 1000, final: true, extra: {stl_preview_only:true,three_mf: join(run, 'dad_sign.3mf')}});
   await writeFile(join(run, 'dad_sign.3mf'), project);
   const result = await runTouchupWorker(codeInv(pass, codeWorker({status: 'done', summary: 'Made as the original is: black letters in a wood-colour base. Prints as one piece in two colours.',
     parts: [{name: 'bar', colour: '#B0855D'}, {name: 'letters', colour: '#111111'}]})), pass);
@@ -474,7 +474,7 @@ test('a code pass whose final run returned project_3mf() keeps that 3MF as its p
   // A receipt naming a 3MF outside its run folder (or missing) is never followed and fails instead of downgrading to STL.
   const plain = await prepareTouchupPass({root: join(root, 'b'), objectId: 'obj', scan: [join(fixtures, 'scan.obj')], photos: [join(fixtures, 'photo.jpg')]});
   await mkdir(join(plain.dir, 'cad'), {recursive: true});
-  await cadRun(join(plain.dir, 'cad'), 'cad-holder-1', 'holder', {final: true, extra: {three_mf: join(run, 'dad_sign.3mf')}});
+  await cadRun(join(plain.dir, 'cad'), 'cad-holder-1', 'holder', {final: true, extra: {stl_preview_only:true,three_mf: join(run, 'dad_sign.3mf')}});
   const escaped = await runTouchupWorker(codeInv(plain, codeWorker({status: 'done', summary: 'One colour.'})), plain);
   assert.equal(escaped.status, 'failed');
   assert.equal(escaped.parts, undefined);
@@ -533,6 +533,33 @@ test('a code pass stopped at a limit keeps its latest final run, as any capped p
   assert.equal(capped.model, join(pass.outDir, 'touched.stl'));
   assert.deepEqual(capped.checkpoints, [join(pass.checkpointsDir, '001.stl')]);
   assert.deepEqual(capped.design, {script: join(draft, 'holder.py'), parameters: join(draft, 'holder.parameters.json'), step: join(draft, 'holder.step'), result: join(draft, 'cad-result.json')});
+});
+
+test('a canonical receipt under an aliased pass root keeps the final 3MF, but a symlink escape cannot become a design',async()=>{
+  const {mkdir,realpath,symlink,unlink}=await import('node:fs/promises');
+  const {collectCodeRuns}=await import('../dist/touchup/code-engine.js');
+  const {isValidStl}=await import('../dist/touchup/runner.js');
+  const parent=await tempDir('touchup-alias-');
+  const root=join(parent,'state'),alias=join(parent,'current');
+  await mkdir(root);
+  await symlink(root,alias,'dir');
+  const pass=await prepareTouchupPass({root:alias,objectId:'obj',scan:[],photos:[],requirePhotos:false});
+  const cad=join(pass.dir,'cad');
+  await mkdir(cad,{recursive:true});
+  const dir=await realpath(cad);
+  const run=await cadRun(dir,'cad-casing','casing',{final:true,inputs:{a:'scan.obj'},
+    extra:{three_mf:join(dir,'cad-casing','casing.3mf')}});
+  await writeFile(join(run,'casing.3mf'),'project');
+  const found=await collectCodeRuns(pass,isValidStl);
+  assert.equal(found.final,true);
+  assert.equal(await readFile(join(pass.outDir,'touched.3mf'),'utf8'),'project');
+  assert.equal(await realpath(found.design.script),join(run,'casing.py'));
+  assert.equal(await realpath(found.design.inputs),join(run,'casing.inputs.json'));
+  await unlink(join(run,'casing.3mf'));
+  await writeFile(join(parent,'unrelated.3mf'),'outside');
+  await symlink(join(parent,'unrelated.3mf'),join(run,'casing.3mf'));
+  await assert.rejects(collectCodeRuns(pass,isValidStl),/missing or unreadable/);
+  await assert.rejects(readFile(join(pass.outDir,'touched.3mf')),{code:'ENOENT'});
 });
 
 test('the pass folder alone gives the selected run and its validation, without building (the receipt read from disk, nothing in memory)', async () => {
@@ -604,6 +631,8 @@ async function round4Receipt(fixture, dir) {
   // Every file at the path the receipt names, as the engine left it.
   for (const [view, path] of Object.entries(receipt.renders)) { await mkdir(dirname(path), {recursive: true}); await writeFile(path, view); }
   for (const key of ['script', 'parameters', 'step']) await writeFile(receipt[key], key);
+  // The fixture substitutes a tiny script for the original. Bind the fixture to those bytes too.
+  receipt.lineage_id=(await import('node:crypto')).createHash('sha256').update('script').digest('hex');
   await writeFile(receipt.stl, SOLID);
   await writeFile(receipt.input_manifest, '{}');
   await writeFile(receipt.result_manifest, JSON.stringify(receipt));
@@ -803,12 +832,291 @@ test('a broken multipart 3MF never downgrades to a printable single-colour STL o
     {name: 'capped', answer: undefined, extra: {stopReason: 'Stopped at the 120 tool-call limit'}, expected: 'failed'},
   ]) {
     const pass = await prepareTouchupPass({root, objectId: ending.name, scan: [], photos: [], requirePhotos: false});
-    await writeFile(join(pass.outDir, 'touched.stl'), stl);
-    // Corrupt 3MF beside a valid STL must fail closed and drop the STL model on every return path.
-    await writeFile(join(pass.outDir, 'touched.3mf'), Buffer.from('not-a-valid-zip-3mf'));
+    // The corrupt 3MF must belong to the selected receipt. Leftovers without
+    // a selected run are ignored before model inspection.
+    const parts = join(pass.dir, 'cad', 'cad-box-1', 'box.3mf');
+    await cadRun(join(pass.dir, 'cad'), 'cad-box-1', 'box', {final:true,stl,extra:{three_mf:parts}});
+    await writeFile(parts, Buffer.from('not-a-valid-zip-3mf'));
     const result = await runTouchupWorker(codeInv(pass, codeWorker(ending.answer, ending.extra)), pass);
     assert.equal(result.status, ending.expected, `${ending.name}: status`);
     assert.equal(result.model, undefined, `${ending.name}: must not leak fallback STL model`);
     assert.equal(result.parts, undefined, `${ending.name}: must not leak broken 3MF`);
   }
+});
+
+test("a draft's hash-checked installed frame can be viewed without approving the part",async()=>{
+  const {createHash}=await import('node:crypto');
+  const {collectCodeRuns}=await import('../dist/touchup/code-engine.js');
+  const {isValidStl}=await import('../dist/touchup/runner.js');
+  const root=await tempDir('draft-assembly-');
+  for(const intact of [true,false]){
+    const pass=await prepareTouchupPass({root,objectId:'obj-'+String(intact),scan:[],photos:[],requirePhotos:false});
+    const cad=join(pass.dir,'cad'),folder=join(cad,'cad-holder'),mesh=join(folder,'holder.use.stl');
+    const digest=createHash('sha256').update(SOLID).digest('hex');
+    await cadRun(cad,'cad-holder','holder',{extra:{ready:true,role:'design',three_mf:join(folder,'holder.3mf'),
+      use_stl:mesh,use_stl_sha256:intact?digest:'9'.repeat(64),draft_reasons:['Check the fit first.']}});
+    await writeFile(join(folder,'holder.3mf'),'project');
+    await writeFile(mesh,SOLID);
+    const saved=await collectCodeRuns(pass,isValidStl,{draft:true});
+    assert.deepEqual(saved.draft.reasons,['Check the fit first.']);
+    assert.equal(saved.final,undefined);
+    assert.equal(saved.assembly?.sha256,intact?digest:undefined);
+    assert.equal(await readFile(join(pass.outDir,'touched.3mf'),'utf8'),'project');
+  }
+});
+
+test('a long design stays active across 300 distinct operations and two hours by default',async t=>{
+  const {EventEmitter}=await import('node:events');
+  const {PassThrough}=await import('node:stream');
+  const {runClaudeWorker}=await import('../dist/touchup/runner.js');
+  const {inv}=await setup('hang');
+  const child=Object.assign(new EventEmitter(),{pid:99999999,stdout:new PassThrough(),stderr:new PassThrough()});
+  const kills=t.mock.method(process,'kill',()=>true);
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  const pending=runClaudeWorker(inv,{spawn:()=>child});
+  for(let i=0;i<300;i++){
+    child.stdout.write(JSON.stringify({type:'assistant',message:{content:[{type:'tool_use',name:'cad_run',input:{step:i}}]}})+'\n');
+    t.mock.timers.tick(30000);
+  }
+  child.stdout.write('{"type":"result","structured_output":{"status":"done"}}\n');
+  child.emit('close',0);
+  const result=await pending;
+  assert.equal(kills.mock.callCount(),0);
+  assert.equal(result.stopReason,undefined);
+  assert.equal(result.toolCalls,300);
+});
+
+test('a provider usage error after tool activity keeps the session resumable, but a complete answer does not',async()=>{
+  for(const finished of [false,true]){
+    const {pass,inv}=await setup('hang');
+    inv.worker=async()=>({resultEvent:finished?{structured_output:{status:'done'}}:{is_error:true,result:'usage limit'},
+      sessionId:'resume-project',exitCode:finished?0:1,toolCalls:112,seconds:1200,stderrTail:'',publicText:t=>t});
+    const result=await runTouchupWorker(inv,pass);
+    assert.equal(result.resumable,!finished);
+  }
+});
+
+
+async function watchStream(t) {
+  const {EventEmitter} = await import('node:events');
+  const {PassThrough} = await import('node:stream');
+  const {runClaudeWorker} = await import('../dist/touchup/runner.js');
+  const {inv} = await setup('hang');
+  const child = Object.assign(new EventEmitter(), {pid: 99999999, stdout: new PassThrough(), stderr: new PassThrough()});
+  const kills = t.mock.method(process, 'kill', () => true);
+  t.mock.timers.enable({apis: ['setTimeout','Date']});
+  const pending = runClaudeWorker(inv, {spawn: () => child});
+  const line = event => child.stdout.write(JSON.stringify(event)+'\n');
+  const send = (type, block) => line({type, message:{content:[block]}});
+  return {
+    start: (id,script) => send('assistant',{type:'tool_use',id,name:'mcp__printer__cad_run',input:{script}}),
+    finish: (id,content) => send('user',{type:'tool_result',tool_use_id:id,content}),
+    think: signature => send('assistant',{type:'thinking',signature,thinking:''}),
+    fragment: text => line({type:'stream_event',event:{type:'content_block_delta',delta:{type:'input_json_delta',partial_json:text}}}),
+    done: () => line({type:'result',structured_output:{status:'done'}}),
+    tick: minutes => t.mock.timers.tick(minutes*60_000),
+    signals: () => kills.mock.calls.map(c=>c.arguments[1]),
+    close: () => { child.emit('close',0); return pending; },
+  };
+}
+
+test('progress watchdog keeps the long tool timer while a sibling call finishes',async t=>{
+  const stream = await watchStream(t);
+  stream.start('slow','one');
+  stream.start('quick','two');
+  stream.finish('quick','ok');
+  stream.tick(15);
+  stream.finish('slow','built');
+  stream.done();
+  assert.equal((await stream.close()).stopReason,undefined);
+  assert.deepEqual(stream.signals(),[]);
+});
+
+test('progress watchdog grants a legitimate retry time to finish even with unchanged arguments',async t=>{
+  const stream = await watchStream(t);
+  stream.start('a','one');
+  stream.finish('a','queue failure');
+  stream.start('b','one');
+  stream.tick(12);
+  stream.finish('b','built');
+  stream.done();
+  assert.equal((await stream.close()).stopReason,undefined);
+});
+
+test('progress watchdog ignores run directory, clock, signature and ID churn in an identical loop',async t=>{
+  const stream = await watchStream(t);
+  for(let i=0; i<30 && !stream.signals().length; i++){
+    stream.start('request-'+i,'one');
+    stream.think('signature-'+i);
+    stream.finish('request-'+i,JSON.stringify({status:'completed',valid:false,
+      stl:'/p/cad/cad-box-'+String(i).padStart(6,'0')+'/part.stl',
+      completed_at:new Date().toISOString(),queue_wait_ms:i*3,seconds:1.2+i,message:'wall too thin'}));
+    stream.tick(1);
+  }
+  const result=await stream.close();
+  assert.equal(result.limit?.kind,'inactivity');
+  assert.equal(stream.signals()[0],'SIGTERM');
+});
+
+test('progress watchdog preserves a completed response even when the provider fails to exit',async t=>{
+  const stream = await watchStream(t);
+  stream.done();
+  stream.tick(11);
+  const result = await stream.close();
+  assert.equal(result.stopReason,undefined);
+  assert.equal(result.resultEvent?.structured_output?.status,'done');
+  assert.ok(stream.signals().includes('SIGTERM'));
+});
+
+
+test('progress watchdog allows extended model work while output is arriving',async t=>{
+  const stream=await watchStream(t);
+  stream.start('a','first');stream.finish('a','friction ready');
+  for(let i=0;i<3;i++){stream.tick(4);stream.think('signature-'+i);}
+  stream.start('b','second');stream.finish('b','loaded');
+  stream.done();
+  assert.equal((await stream.close()).stopReason,undefined);
+});
+test('streaming frames are activity but cannot disguise a repeated tool and identical result',async t=>{
+  const {WorkWatch}=await import('../dist/worker-progress.js');
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  let timedOut;
+  const watch=new WorkWatch(undefined,ms=>timedOut=ms);
+  for(let turn=0; turn<30&&!timedOut; turn++){
+    watch.tool('start','api-response','waiting for model');
+    for(let i=0; i<5; i++){
+      t.mock.timers.tick(10_000);
+      watch.tool('progress','api-response',turn*50+i);
+      watch.message();
+    }
+    watch.tool('finish','api-response',[['cad_run',{script:'same'}]]);
+    watch.tool('start','tool-'+turn,['cad_run',{script:'same'}]);
+    t.mock.timers.tick(10_000);
+    watch.tool('finish','tool-'+turn,['cad_run','same broken face']);
+  }
+  assert.ok(timedOut);
+  watch.close();
+});
+
+
+test('two repeated inspections around a long generation are not a stalled design',async t=>{
+  const stream=await watchStream(t);
+  for (let i=0;i<3;i++) {
+    stream.start(String(i),'front view');
+    stream.finish(String(i),'same image');
+    if(i===1)for(let j=0;j<4;j++){stream.tick(4);stream.think('sig-'+j);}
+  }
+  stream.start('new','reworked cover');stream.finish('new','ready');
+  stream.done();
+  assert.equal((await stream.close()).stopReason,undefined);
+  assert.deepEqual(stream.signals(),[]);
+});
+
+test('silent generation gets the same allowance as API turns, partial input is activity only',async t=>{
+  const stream=await watchStream(t);
+  stream.start('a','prior');stream.finish('a','done');
+  stream.tick(21);
+  stream.fragment('{"script":"function ');
+  stream.tick(20);
+  stream.fragment('build(){ }"}');
+  stream.start('b','next');stream.finish('b','done');
+  stream.done();
+  const run=await stream.close();
+  assert.equal(run.stopReason,undefined);
+  assert.equal(run.toolCalls,2);
+  assert.deepEqual(stream.signals(),[]);
+});
+
+test('a truly silent model still surfaces the elapsed inactivity to the operator',async t=>{
+  const stream=await watchStream(t);
+  stream.tick(31);
+  const run=await stream.close();
+  assert.equal(run.limit?.kind,'inactivity');
+  assert.match(run.stopReason,/30 minutes without worker activity/);
+});
+
+test('conflicting engine results cannot promote a refused or invalid check to final',async()=>{
+  const {collectCodeRuns,codeStanding}=await import('../dist/touchup/code-engine.js');
+  const {isValidStl}=await import('../dist/touchup/runner.js');
+  for(const extra of [{ready:false},{ready:true,purpose:{ready:false}},{final_refused:['Fix the load.']},
+    {purpose:{blocked:['Missing the desk.']}},{purpose:{requirements:[{requirement:'hold',status:'fail'}]}},
+    {ready:true,purpose:{ready:true,requirements:[{requirement:'hold',status:'not_modelled'}]}}]){
+    const pass=await prepareTouchupPass({root:await tempDir('conflict-'),objectId:'cup',scan:[],photos:[],requirePhotos:false});
+    await cadRun(join(pass.dir,'cad'),'cad-cup','cup',{final:true,extra});
+    const found=await collectCodeRuns(pass,isValidStl,{draft:true});
+    assert.ok(found.draft);
+    assert.equal(found.final,undefined);
+    assert.equal((await codeStanding(found.design)).refused,true);
+  }
+});
+
+test('a changed STL, STEP or 3MF cannot be passed off as checked, even as a draft',async()=>{
+  const {collectCodeRuns}=await import('../dist/touchup/code-engine.js');
+  const {isValidStl}=await import('../dist/touchup/runner.js');
+  const pass=await prepareTouchupPass({root:await tempDir('changed-'),objectId:'cup',scan:[],photos:[],requirePhotos:false});
+  const cad=join(pass.dir,'cad');
+  await cadRun(cad,'cad-open','cup',{final:true,extra:{checks:{watertight:false}}});
+  await cadRun(cad,'cad-script','cup',{final:true,extra:{lineage_id:'0'.repeat(64)}});
+  await cadRun(cad,'cad-inputs','cup',{final:true,extra:{parameters_sha256:'0'.repeat(64)}});
+  await cadRun(cad,'cad-mesh','cup',{final:true,extra:{stl_sha256:'0'.repeat(64)}});
+  await cadRun(cad,'cad-wrong-step','cup',{final:true,extra:{step_sha256:'0'.repeat(64)}});
+  await cadRun(cad,'cad-no-step','cup',{final:true,step:false,extra:{step_sha256:'0'.repeat(64)}});
+  assert.deepEqual(await collectCodeRuns(pass,isValidStl,{draft:true}),{});
+  const project=join(cad,'cad-project','cup.3mf');
+  await cadRun(cad,'cad-project','cup',{final:true,extra:{three_mf:project,three_mf_sha256:'0'.repeat(64)}});
+  await writeFile(project,'another file');
+  await assert.rejects(collectCodeRuns(pass,isValidStl),/match/);
+  for(const ext of ['stl','3mf'])await assert.rejects(readFile(join(pass.outDir,'touched.'+ext)),{code:'ENOENT'});
+});
+
+
+test('advisories cannot displace blocking requirements in stored draft reasons',async()=>{
+  const {draftReasons}=await import('../dist/touchup/code-engine.js');
+  const requirements=[{requirement:'capacity',status:'not_checked',says:'Capacity is unknown.'},
+    {requirement:'rest',status:'not_modelled',fix:'Use coplanar feet.'}];
+  assert.deepEqual(draftReasons({purpose:{requirements}}),['Use coplanar feet.']);
+});
+
+test('a withheld project or a display-only STL cannot become a printable draft, even on resume',async()=>{
+  const {latestCodeCheckpoint,codeStanding}=await import('../dist/touchup/code-engine.js');
+  const {isValidStl}=await import('../dist/touchup/runner.js');
+  for (const extra of [{three_mf_withheld:true},{stl_preview_only:true}]) {
+    const root=await tempDir('display-only-');
+    const pass=await prepareTouchupPass({root:join(root,"passes"),objectId:'cup',scan:[],photos:[],requirePhotos:false});
+    await cadRun(join(pass.dir,'cad'),'cad-holder-1','holder',{final:true,extra});
+    await writeFile(join(pass.outDir,'touched.stl'),SOLID);
+    const result=await runTouchupWorker(codeInv(pass,codeWorker({status:'done',summary:'Done.'})),pass);
+    assert.equal(result.status,'failed');
+    assert.match(result.reason,/preview/);
+    assert.equal(result.model,undefined);
+    assert.equal(result.parts,undefined);
+    assert.deepEqual(result.checkpoints,[]);
+    const editable=await latestCodeCheckpoint(root,pass.dir,isValidStl);
+    assert.ok(editable?.script);
+    assert.equal((await codeStanding(editable)).refused,true);
+  }
+});
+
+test('resuming a code pass never reuses a previous attempt’s model, plates, views or extra checkpoints',async()=>{
+  const root=await tempDir('resume-leftovers-');
+  const pass=await prepareTouchupPass({root,objectId:'cup',scan:[],photos:[],requirePhotos:false});
+  const worker=codeInv(pass,codeWorker({status:'done',summary:'Done.'}));
+  await writeFile(join(pass.outDir,'touched.stl'),SOLID);
+  await writeFile(join(pass.outDir,'touched.3mf'),'stale bytes');
+  await writeFile(join(pass.outDir,'8-previous.png'),'stale view');
+  await writeFile(join(pass.checkpointsDir,'008.stl'),SOLID);
+  const noReceipt=await runTouchupWorker(worker,pass);
+  assert.equal(noReceipt.status,'failed');
+  assert.equal(noReceipt.model,undefined);
+  assert.deepEqual(noReceipt.checkpoints,[]);
+  assert.deepEqual(noReceipt.renders,[]);
+  const run=join(pass.dir,'cad','cad-stand-1');
+  const front=join(run,'stand.renders','front.png');
+  await cadRun(join(pass.dir,'cad'),'cad-stand-1','stand',{final:true,renders:['front'],
+    extra:{renders:{front, 'extra/view':front, metadata:join(run,'stand.parameters.json')}}});
+  const current=await runTouchupWorker(worker,pass);
+  assert.equal(current.status,'done',current.reason);
+  assert.equal(current.parts,undefined);
+  assert.deepEqual(current.checkpoints,[join(pass.checkpointsDir,'001.stl')]);
+  assert.deepEqual(current.renders,[join(pass.outDir,'1-front.png')]);
 });

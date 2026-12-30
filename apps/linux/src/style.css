@@ -1729,3 +1729,38 @@ fieldset.waits:disabled { opacity: 0.6; }
     background: rgba(0, 0, 0, 0.65);
   }
 }
+
+.material-lab {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.material-lab :is(select, input, textarea) { min-width: 0; max-width: 100%; }
+.material-lab .lab-enable { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.material-lab .lab-enable input { width: 1.1rem; height: 1.1rem; }
+.material-lab small, .material-lab p { line-height: 1.45; }
+.material-lab summary { cursor: pointer; padding: 7px 0; }
+.material-lab pre { max-height: 12rem; overflow: auto; }
+
+.lab-question { min-width: 0; padding-block: 12px; border-block: 1px solid currentColor; }
+.lab-question p, .lab-question pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.lab-question pre { max-height: 20rem; overflow: auto; font-size: 12px; }
+.lab-question button { margin: 4px 6px 4px 0; }
+.lab-spool-controls { display: grid; gap: 8px; }
+.lab-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.lab-feed-picker { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.lab-feed-picker p { flex-basis: 100%; margin: 0; }
+.lab-setup { display: grid; gap: 8px; }
+.lab-setup-list { margin: 4px 0; padding-left: 18px; display: grid; gap: 2px; }
+
+.print-inserts { margin-block: 12px; border: 1px solid currentColor; border-color: color-mix(in srgb, currentColor 18%, transparent); border-radius: 14px; padding: 14px; }
+.print-inserts summary, .manual-stops summary { cursor: pointer; }
+.print-inserts small { display: block; margin: 4px 0 0 16px; }
+.print-inserts > div { border-top: 1px solid color-mix(in srgb, currentColor 13%, transparent); padding-top: 12px; margin-top: 12px; }
+.print-inserts p { white-space: pre-line; font-variant-numeric: tabular-nums; line-height: 1.5; margin: 5px 0; overflow-wrap: anywhere; }
+.manual-stops { margin-block: 12px; }
+.manual-stops[open] summary { margin-bottom: 10px; }

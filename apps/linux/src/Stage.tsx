@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { artifact } from "./bridge";
 import type { FilamentOpacity, Project } from "./types";
-import { canLocate, filePath, gallery, drawnColour, photoPicture, still, sizeText, stageStill, pictureClock, type GalleryKind, type Still } from "./gallery";
+import { canLocate, isPlacementSurface, supportsPlacement, filePath, gallery, drawnColour, photoPicture, still, sizeText, stageStill, pictureClock, type GalleryKind, type Still } from "./gallery";
 const PICTURE_CACHE_MAX = 128;
 const pictureCache = new Map<string, string>();
 /** Only generated pictures have a content-specific path. The same
@@ -486,7 +486,7 @@ export function StagePicture({ project, still: shown, label, unavailableLine, ro
  * scanned, a designer's plates), one at a time, chosen by a row of labels under the stage; none for one entry. The
  * part turns in 3D in its spool; the others show the pictures the computer drew of them.
  */
-export function Stage({ project, locate }: { project: Project; locate?: () => void }) {
+export function Stage({ project, locate }: { project: Project; locate?: (refresh: boolean) => void }) {
   const entries = gallery(project);
   const [chosen, setChosen] = useState<string>();
   const entry = entries.find((e) => e.id === chosen) ?? entries[0];
@@ -585,7 +585,10 @@ export function Stage({ project, locate }: { project: Project; locate?: () => vo
         <button aria-pressed={mode === "3d"} disabled={!canTurn} onClick={() => setMode("3d")}>
           Explore in 3D
         </button>
-        {entry?.kind === "part" && locate && canLocate(project) && <button onClick={locate}>See it together</button>}
+        {isPlacementSurface(entry?.kind) && project.current?.togetherNotice && <span role="status">{project.current.togetherNotice}</span>}
+        {isPlacementSurface(entry?.kind) && locate && canLocate(project) && <button onClick={()=>locate(false)}>See it together</button>}
+        {entry?.kind === "together" && locate && supportsPlacement(project) && project.kind === "fit" && project.current?.assembly &&
+          <button onClick={()=>locate(true)}>Recheck placement</button>}
       </div>
       {mode === "still" && showRenders && (
         <div className="render-picker">

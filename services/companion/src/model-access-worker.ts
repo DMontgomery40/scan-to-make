@@ -1,5 +1,5 @@
 import {reapWorkerGroup} from './worker-group.js';
-import {StringDecoder} from 'node:string_decoder';
+import {WorkerLines} from './worker-lines.js';
 import {spawn} from 'node:child_process';
 import {isAbsolute} from 'node:path';
 import {ModelAccessChoiceSchema,type ModelAccessChoice} from './model-access-protocol.js';
@@ -44,19 +44,31 @@ export function createModelWorker(executable:string|undefined):ModelWorker {
         child.stdin.destroy(); child.stdout.destroy(); settle(1);
       },10000);
     };
-    const timer = setTimeout(() => { exceeded = true; terminate(); },options.timeoutMs ?? 3900000);
+    // Project workers supervise inactivity inside the helper. A parent lifetime
+    // would silently kill them even as new validated models are still arriving.
+    const deadline = options.timeoutMs ?? (args[0] === 'check' ? 150000 : undefined);
+    const timer = deadline === undefined ? undefined : setTimeout(() => { exceeded = true; terminate(); },deadline);
     options.signal?.addEventListener('abort',terminate,{once:true});
-    let partial='';const decoder=new StringDecoder('utf8');
-    child.stdout.on('data',(chunk:Buffer) => {
+    const maxReply = 1024 * 1024;
+    const records = new WorkerLines(maxReply);
+    const keep = (chunk:Buffer) => {
+      if (terminating) return;
       bytes += chunk.length;
-      if (bytes > 1024*1024) { exceeded = true; terminate(); }
-      else if(args[0]==='project') {
-        partial+=decoder.write(chunk);const lines=partial.split('\n');partial=lines.pop()!;
-        for(const line of lines){
-          try{const event=JSON.parse(line);if(event.type==='progress'){options.onProgress?.(event.progress);continue;}}catch{}
-          chunks.push(Buffer.from(line+'\n'));
-        }
-      } else chunks.push(chunk);
+      if (bytes > maxReply) { exceeded = true; terminate(); }
+      else chunks.push(chunk);
+    };
+    const accept = (line:Buffer, terminated=true) => {
+      if (terminating) return;
+      let event;
+      try { event = JSON.parse(line.toString('utf8')); } catch { /* Let the response parser report malformed JSON. */ }
+      if (event?.type === 'progress') { options.onProgress?.(event.progress); return; }
+      keep(line);
+      if (terminated) keep(Buffer.from('\n'));
+    };
+    child.stdout.on('data',(chunk:Buffer) => {
+      if (terminating) return;
+      if (args[0] !== 'project') { keep(chunk); return; }
+      if (!records.push(chunk, accept)) { exceeded = true; terminate(); }
     });
     child.stdin.on('error',() => {});
     const completion = new Promise<number>((resolve,reject) => {
@@ -69,8 +81,10 @@ export function createModelWorker(executable:string|undefined):ModelWorker {
     try {
       const exitCode = await completion;
       options.signal?.throwIfAborted();
+      const last = records.finish();
+      if (last.length) accept(last,false);
       if (exceeded) throw new Error('Model worker limit exceeded');
-      return {exitCode,stdout:Buffer.concat(chunks).toString('utf8')+partial};
+      return {exitCode,stdout:Buffer.concat(chunks).toString('utf8')};
     } finally {
       clearTimeout(timer); if (killTimer) clearTimeout(killTimer);
       options.signal?.removeEventListener('abort',terminate);

@@ -8,6 +8,8 @@ import {filamentNozzleSchema, filamentOpacitySchema, nozzleDiameterSchema} from 
  */
 const colour = z.string().regex(/^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/);
 export const ProposalTraySchema = z.object({
+  nameSource:z.enum(['manual','rfid']).optional(),
+  profileSource:z.literal('rfid').optional(),
   slot: z.number().int().min(0).max(4095),
   label: z.string().min(1).max(64),
   name: z.string().min(1).max(256),
@@ -44,6 +46,7 @@ export type SpoolDecision = Pick<z.infer<typeof singleSpool>, 'proposedSlot' | '
 export const FilamentProposalSchema = z.object({
   mixedFeeds: z.boolean().optional(),
   sliceDiameter: nozzleDiameterSchema.optional(),
+  processDiameter: nozzleDiameterSchema.optional(),
   single: singleSpool.optional(),
   contract: z.literal('counterpart/1'),
   trays: z.array(ProposalTraySchema).max(256),
@@ -59,8 +62,8 @@ export const FilamentProposalSchema = z.object({
   mapping: z.array(z.object({index: z.number().int().min(1).max(64), slot: z.number().int().min(0).max(4095)})).max(64).optional(),
   problems: z.array(z.object({code: z.string().max(64), message: z.string().min(1).max(1024), index: z.number().int().optional()})).max(64),
 });
-export type FilamentProposal = z.infer<typeof FilamentProposalSchema>;
-export type ProposalTray = z.infer<typeof ProposalTraySchema>;
+export type FilamentProposal = Omit<z.infer<typeof FilamentProposalSchema>, 'trays'> & {trays: ProposalTray[]};
+export type ProposalTray = z.infer<typeof ProposalTraySchema> & import('./filament-library.js').CompatibleProfiles;
 export type UnavailableTray = z.infer<typeof UnavailableTraySchema>;
 
 /** The MCP's result, or undefined when it isn't a `counterpart/1` proposal. */

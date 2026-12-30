@@ -10,6 +10,8 @@ export interface SlicerReport {
   message?: string;
   /** The slicer's own words, verbatim (`slicer_message`, bambu-printer-mcp 1.1.69+): for the log, never shown. */
   slicerMessage?: string;
+  /** Informational changes and reminders that need no confirmation. */
+  advice?: string;
   /** Number of distinct output plates the slicer identified. */
   plateCount?: number;
 }
@@ -24,14 +26,30 @@ export function slicerReport(structuredContent: unknown): SlicerReport | undefin
   const message = typeof report.message === 'string' && report.message.trim() ? report.message.slice(0, 2000) : undefined;
   const words = report['slicer_message'];
   const slicerMessage = typeof words === 'string' && words.trim() ? words.slice(0, 4000) : undefined;
+  const advice = typeof report.advice === 'string' ? report.advice.trim().slice(0, 2000) : undefined;
   const plates = report['plate_count'];
-  return {failed: report.failed, ...(message ? {message} : {}), ...(slicerMessage ? {slicerMessage} : {}),
+  return {failed: report.failed, ...(advice ? {advice} : {}), ...(message ? {message} : {}), ...(slicerMessage ? {slicerMessage} : {}),
     ...(typeof plates === 'number' && Number.isSafeInteger(plates) && plates > 0 ? {plateCount: plates} : {})};
 }
 
-/** A slicing result from an MCP that passes the slicer's result.json but not yet its verdict: Update. */
+/** Bare paths remain supported. A supplied verdict must be usable, even
+ * when a proxy has stripped the original native result. */
 export function lacksSlicerReport(structuredContent: unknown): boolean {
-  return record(structuredContent) && structuredContent['slicer_result'] !== undefined && structuredContent['slicer_report'] === undefined;
+  if (!record(structuredContent)) return false;
+  const verdict = structuredContent['slicer_report'];
+  if (verdict === undefined) return structuredContent['slicer_result'] !== undefined;
+  if (!record(verdict) || typeof verdict.failed !== 'boolean') return true;
+  // Even a refusal with incomplete diagnostics is conclusive.
+  if (verdict.failed) return false;
+  const plates = verdict['plate_count'];
+  return (verdict.message !== undefined && typeof verdict.message !== 'string')
+    || (verdict['slicer_message'] !== undefined && typeof verdict['slicer_message'] !== 'string')
+    || (plates !== undefined && (typeof plates !== 'number' || !Number.isSafeInteger(plates) || plates < 1));
+}
+
+export function refusalMessage(report: SlicerReport): string {
+  logSlicerRefusal(report);
+  return report.message ?? 'The slicer refused this plate. Review the model and printer profile before slicing again.';
 }
 
 /**

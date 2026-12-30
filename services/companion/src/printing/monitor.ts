@@ -134,7 +134,7 @@ const activeStates = new Set(['preparing', 'printing', 'paused']);
 const realId = (id: string | undefined) => id !== undefined && id !== '' && id !== '0' ? id : undefined;
 
 /** Does this report describe our print, someone else's, or nothing identifiable? */
-export function matchJob(target: Pick<MonitorTarget, 'taskId' | 'jobName' | 'fileBase'>, report: PrintReport): 'ours' | 'other' | 'none' {
+export function matchJob(target: Pick<MonitorTarget, 'taskId' | 'jobName' | 'fileBase'>, report: Pick<PrintReport, 'job'>): 'ours' | 'other' | 'none' {
   const job = report.job;
   if (!job?.name && !realId(job?.id)) return 'none';
   // No identity from the dispatch: only a job named after our file counts, and nothing else is "other".
@@ -215,14 +215,20 @@ export class PrintMonitorRunner {
   #tries = new Map<string, number>();
   #evidence?: {frameId: string; jpeg: Buffer};
 
-  constructor(target: MonitorTarget, deps: MonitorDeps, state?: PrintMonitor) {
+  constructor(target: MonitorTarget, deps: MonitorDeps, state?: PrintMonitor, live?: PrintLive) {
     this.target = target;
     this.#deps = deps;
     this.#clock = deps.clock ?? systemMonitorClock;
     this.#state = state ? structuredClone(state) : {phase: 'starting', startedAt: new Date(target.dispatchedAtMs).toISOString(), milestonesSent: [], firstLayerSent: false};
     // Resuming after a restart: the last report this print saw is the reference for "no back-fill".
     if (this.#state.lastReportAt) this.#lastGoodAt = Date.parse(this.#state.lastReportAt);
-    if (this.#state.phase === 'watching') this.#lastState = 'printing';
+    if (this.#state.phase === 'watching') {
+      // A restart during an insert stop or printer fault is still the same pause.
+      // Use only the observation saved with this job, never an earlier job's telemetry.
+      const paused = live?.state === 'paused' && live.observedAt === state?.lastReportAt
+        && Date.parse(live.observedAt) >= target.dispatchedAtMs && matchJob(target, live) === 'ours';
+      this.#lastState = paused ? 'paused' : 'printing';
+    }
   }
 
   get state(): PrintMonitor { return structuredClone(this.#state); }
@@ -359,6 +365,7 @@ export class PrintMonitorRunner {
         ...(this.target.estimate?.seconds !== undefined ? {estimateSec: Math.round(this.target.estimate.seconds)} : {}),
         ...(this.target.estimate?.grams !== undefined ? {grams: this.target.estimate.grams} : {}),
       }});
+      if (report.state === 'paused') await this.#emit('print.paused', report, {frame: true, signal});
       this.#lastState = report.state;
       this.#lastStatus = {at: now, ...(report.job?.progress !== undefined ? {progress: report.job.progress} : {}), state: report.state,
         ...(report.job?.layer !== undefined ? {layer: report.job.layer} : {}), ...(report.job?.stage !== undefined ? {stage: report.job.stage} : {}), problems: problemsKey(report)};
@@ -391,7 +398,8 @@ export class PrintMonitorRunner {
       || (status.progress !== undefined && (last.progress === undefined || Math.abs(status.progress - last.progress) >= 1))
       || now - last.at >= MONITOR.statusEveryMs;
     const colourChanged = this.#live?.activeFilament?.color !== this.#lastPersistedColour;
-    const shouldPersist = recovered || colourChanged || this.#lastPersistedAt === undefined
+    const pauseChanged = (previous === 'paused') !== (report.state === 'paused');
+    const shouldPersist = pauseChanged || recovered || colourChanged || this.#lastPersistedAt === undefined
       || now - this.#lastPersistedAt >= MONITOR.statusEveryMs;
     await this.#save(shouldPersist);
     if (changed) {

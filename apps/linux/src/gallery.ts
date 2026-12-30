@@ -7,7 +7,7 @@ import type { Project } from "./types";
  * app reads.
  */
 export type GalleryKind = "part" | "plate" | "together" | "scan";
-export type Seat = { name?: string; translationMm: number[]; rotationDeg: number[] };
+export type Seat = import("./types").ScanSeat;
 export type Drawing =
   | { model: string }
   | { picture: string }
@@ -148,18 +148,25 @@ export function gallery(p: Project, parts: PrintablePart[] = printableParts(p)):
     measures: part.plate ? "Plate" : "Part", ...(part.sizeMm ? { sizeMm: part.sizeMm } : {}),
   }));
   const scans = scanModels(p);
-  const seats = p.current?.seats ?? [];
+  const pose = p.current?.assembly;
+  const seats: Seat[] = (pose ? pose.seats : p.current?.seats) ?? [];
   // Only where it is drawn right today: a USDZ scan. A handheld STL scan gets no Together until the project carries its frame.
   const only = parts.length === 1 ? parts[0]! : undefined;
   const seated = seats.length > 0 && !!scans[0]?.toLowerCase().endsWith(".usdz");
-  if (seated && parts.length > 1 && parts.every((part) => part.plate) && p.kind !== "copy") {
+  if (pose && seated && p.kind === "fit" && pose.mesh === p.current!.model.replace(/\/[^/]+$/, "/use.stl")) {
+    entries.push({id:"together",kind:"together",label:"Together",colour:"neutral",measures:"Together",
+      drawing: seats.length === 1 && seats[0]?.replacesScan
+        ? {model: pose.mesh}
+        : {assembly:{part:pose.mesh,object:scans[0]!,seats}}});
+  }
+  if (!pose && seated && parts.length > 1 && parts.every((part) => part.plate) && p.kind !== "copy") {
     // A fit laid out on plates is still one fit: its merged mesh, the frame its seats are in, never the plates' parts,
     // which lie where they print. An imported file has no such mesh (`model.stl` is only the chosen one of several STLs).
     const whole = partMesh(p);
     if (whole && whole !== "model.stl") entries.push({ id: "together", kind: "together", label: "Together",
       drawing: { assembly: { part: whole, object: scans[0]!, seats } }, colour: "neutral", measures: "Together" });
   }
-  if (only && seated) {
+  if (!pose && only && seated) {
     const turns = "model" in only.drawing || "parts" in only.drawing;
     // A copy's Together is the part in the scan's place (#691, CounterpartKit): the part as it is drawn, never the scan
     // drawn over it. A fit's is the part (its merged mesh, when drawn part by part) with the object in each seat.
@@ -237,10 +244,18 @@ export function filePath(p: Project, path: string): string {
   return path;
 }
 
+export function isPlacementSurface(kind?: GalleryKind): boolean {
+  return kind === "part" || kind === "plate";
+}
+export function supportsPlacement(p: Project): boolean {
+  return !p.current?.model.startsWith("versions/") || p.current.versionPlacement === true;
+}
+
 /** A fit part made before passes said where the scanned object sits: the computer can find it. */
 export function canLocate(p: Project): boolean {
   // Only for a USDZ scan, the one frame Together is drawn in today.
-  return p.kind === "fit" && !!p.scan?.toLowerCase().endsWith(".usdz") && !!p.current && p.current.model.toLowerCase().endsWith(".stl") && !p.current.seats?.length
+  return supportsPlacement(p) && p.kind === "fit" && !!p.scan?.toLowerCase().endsWith(".usdz") && !!p.current && !p.current.togetherNotice && (p.current.model.toLowerCase().endsWith(".stl") || !!p.current.assembly || p.current.placementLayout === true)
+    && !(p.current.assembly ? p.current.assembly.seats : p.current.seats)?.length
     && p.state !== "printing" && p.state !== "touching-up";
 }
 

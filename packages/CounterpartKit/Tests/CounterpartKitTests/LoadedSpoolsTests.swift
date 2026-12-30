@@ -408,4 +408,201 @@ final class LoadedSpoolsTests: XCTestCase {
         XCTAssertEqual(mapped.notice, notice)
         XCTAssertEqual(mapped.report.notice, notice)
     }
+
+    func testResumeDecodesOnFilamentMenuAndColourMappingPreservesCheckedAndGuardsUserEditsAndCapabilities() async throws {
+        let single = try await client([
+            "filaments": [spool(3).merging(["colour": "#EE5500", "suggested": true]) { $1 }],
+            "resume": [
+                "quality": "fine",
+                "strength": "strong",
+                "copies": 3,
+                "pauseBeforeLayers": [155, 42, 155, 1],
+                "libraryFilamentId": "lib-matte-orange",
+            ],
+        ]).0.filaments(id)
+        let resume = try XCTUnwrap(single.resume)
+        XCTAssertEqual(resume.quality, .fine)
+        XCTAssertEqual(resume.strength, .strong)
+        XCTAssertEqual(resume.copies, 3)
+        XCTAssertEqual(resume.pauseBeforeLayers, [42, 155], "deduped, sorted, layers < 2 dropped")
+        XCTAssertEqual(resume.libraryFilamentId, "lib-matte-orange")
+        XCTAssertEqual(try single.checked(for: "h3c").resume, resume)
+
+        // Older companion without `resume` decodes cleanly with nil.
+        let older = try await client(["filaments": [spool(0)]]).0.filaments(id)
+        XCTAssertNil(older.resume)
+
+        // Out-of-range copies or unknown enum values degrade field-by-field instead of failing the whole menu.
+        let malformed = try await client([
+            "filaments": [spool(0)],
+            "resume": ["quality": "ultra", "strength": "max", "copies": 999, "libraryFilamentId": "   "],
+        ]).0.filaments(id)
+        XCTAssertNil(malformed.resume?.quality)
+        XCTAssertEqual(malformed.resume?.strength, .max)
+        XCTAssertNil(malformed.resume?.copies)
+        XCTAssertNil(malformed.resume?.libraryFilamentId)
+
+        // Multi-part ColourMapping preserves positional libraryFilamentIds (including nil gaps).
+        let mapped = try await client([
+            "filaments": [["index": 1, "name": "shell", "slot": 0], ["index": 2, "name": "pad", "slot": 1]],
+            "trays": [spool(0), spool(1)],
+            "resume": [
+                "quality": "draft",
+                "strength": "standard",
+                "copies": 2,
+                "libraryFilamentIds": [NSNull(), "lib-tpu-90a"],
+            ],
+        ]).0.colourMapping(id)
+        XCTAssertEqual(mapped.resume?.libraryFilamentIds, [nil, "lib-tpu-90a"])
+        XCTAssertEqual(mapped.report.resume, mapped.resume)
+
+        // Initial apply wins over stale defaults when user hasn't edited and capabilities allow it.
+        let applied = try XCTUnwrap(PrintPreviewPresentation.resumeUpdate(
+            from: resume,
+            slicedOriginal: false,
+            offersQuality: true, offersStrength: true, offersCopies: true, offersPauses: true, offersCustomFilaments: true,
+            qualityPicked: false, strengthPicked: false, userEditedCopies: false, userEditedPauses: false, userEditedProfile: false
+        ))
+        XCTAssertEqual(applied.quality, .fine)
+        XCTAssertEqual(applied.strength, .strong)
+        XCTAssertEqual(applied.copies, 3)
+        XCTAssertEqual(applied.pauseBeforeLayers, [42, 155])
+        XCTAssertEqual(applied.libraryFilamentId, .some("lib-matte-orange"))
+
+        // User edits and capability restrictions are never clobbered.
+        let guarded = try XCTUnwrap(PrintPreviewPresentation.resumeUpdate(
+            from: resume,
+            slicedOriginal: false,
+            offersQuality: true, offersStrength: false, offersCopies: false, offersPauses: true, offersCustomFilaments: true,
+            qualityPicked: true, strengthPicked: false, userEditedCopies: false, userEditedPauses: true, userEditedProfile: true
+        ))
+        XCTAssertNil(guarded.quality, "user picked quality")
+        XCTAssertNil(guarded.strength, "printer does not offer strength")
+        XCTAssertNil(guarded.copies, "printer does not offer copies")
+        XCTAssertNil(guarded.pauseBeforeLayers, "user edited pauses")
+        XCTAssertTrue(guarded.libraryFilamentId == nil, "user picked profile")
+
+        // Already-sliced original ignores resume completely.
+        XCTAssertNil(PrintPreviewPresentation.resumeUpdate(
+            from: resume, slicedOriginal: true,
+            offersQuality: true, offersStrength: true, offersCopies: true, offersPauses: true, offersCustomFilaments: true,
+            qualityPicked: false, strengthPicked: false, userEditedCopies: false, userEditedPauses: false, userEditedProfile: false
+        ))
+
+        // Positional multi-part libraryFilamentIds maps by filament index and skips user-edited parts.
+        let multiUpdate = try XCTUnwrap(PrintPreviewPresentation.resumeUpdate(
+            from: mapped.resume, slicedOriginal: false,
+            offersQuality: true, offersStrength: true, offersCopies: true, offersPauses: true, offersCustomFilaments: true,
+            qualityPicked: false, strengthPicked: false, userEditedCopies: false, userEditedPauses: false, userEditedProfile: false,
+            userEditedPartProfiles: [1], filamentIndices: [1, 2]
+        ))
+        XCTAssertTrue(multiUpdate.partLibraryFilamentIds?[1] == nil, "part 1 was edited by user")
+        XCTAssertEqual(multiUpdate.partLibraryFilamentIds?[2], .some("lib-tpu-90a"))
+        // Resumed preview without manual stops (omitted or explicit `[]`) must clear stale last-print stops,
+        // unless the user edited stops or the printer doesn't offer layer pauses.
+        XCTAssertEqual(multiUpdate.pauseBeforeLayers, [], "omitted pauseBeforeLayers on resume clears old manual stops")
+        let explicitEmpty = try XCTUnwrap(PrintPreviewPresentation.resumeUpdate(
+            from: PrintResumeSettings(quality: .standard, strength: .standard, copies: 1, pauseBeforeLayers: []),
+            slicedOriginal: false,
+            offersQuality: true, offersStrength: true, offersCopies: true, offersPauses: true, offersCustomFilaments: true,
+            qualityPicked: false, strengthPicked: false, userEditedCopies: false, userEditedPauses: false, userEditedProfile: false
+        ))
+        XCTAssertEqual(explicitEmpty.pauseBeforeLayers, [], "empty pauseBeforeLayers on resume clears old manual stops")
+        let noPauseCap = try XCTUnwrap(PrintPreviewPresentation.resumeUpdate(
+            from: PrintResumeSettings(quality: .standard, strength: .standard, copies: 1, pauseBeforeLayers: [5]),
+            slicedOriginal: false,
+            offersQuality: true, offersStrength: true, offersCopies: true, offersPauses: false, offersCustomFilaments: true,
+            qualityPicked: false, strengthPicked: false, userEditedCopies: false, userEditedPauses: false, userEditedProfile: false
+        ))
+        XCTAssertNil(noPauseCap.pauseBeforeLayers, "must not restore manual stops when printer does not offer them")
+    }
+
+    func testDesignRevisionSpoolReplacementNoticeClearMultiFeedAliasesAndUnrelatedBlockedExternal() async throws {
+        // 1. Two PLA Matte spools with identical filamentId GFA01 in slots 2 & 4 (different colours),
+        //    plus an unrelated blocked 8-Ext spool (slot 248) and another printer/alias spool mixed in.
+        let ams2: [String: Any] = ["slot": 2, "label": "AMS-3H 3", "feed": "ams", "destinationId": "h3c",
+                                   "name": "Charcoal PLA Matte", "material": "PLA Matte", "colour": "#112233", "filamentId": "GFA01"]
+        let ams4: [String: Any] = ["slot": 4, "label": "AMS-3H 5", "feed": "ams", "destinationId": "h3c",
+                                   "name": "Terracotta PLA Matte", "material": "PLA Matte", "colour": "#EE5500", "filamentId": "GFA01", "suggested": true]
+        let otherAlias: [String: Any] = ["slot": 0, "label": "A1", "feed": "ams", "destinationId": "h3c-lan",
+                                         "name": "Other Alias Spool", "material": "PLA", "colour": "#FFFFFF", "filamentId": "GFA00"]
+        let blocked8Ext: [String: Any] = ["slot": 248, "label": "8-Ext", "feed": "external", "destinationId": "h3c",
+                                          "reason": "TPU 90A requires 0.6 mm or TPU285 dock", "name": "TPU 90A", "material": "TPU 90A", "colour": "#66C7FF"]
+        let initialMenu = try await client([
+            "filaments": [ams2, ams4, otherAlias],
+            "unavailable": [blocked8Ext],
+            "resume": ["quality": "fine", "strength": "strong", "copies": 2, "libraryFilamentId": "lib-terracotta"],
+        ]).0.filaments(id)
+
+        // Filtering for canonical "h3c" excludes alias "h3c-lan", keeps AMS 2 & 4 and unrelated blocked 8-Ext,
+        // preserves resume, and is NOT stuck because usable AMS spools exist.
+        let checked = try initialMenu.checked(for: "h3c")
+        XCTAssertEqual(checked.filaments.map(\.slot), [2, 4])
+        XCTAssertEqual(checked.unavailable.map(\.slot), [248])
+        XCTAssertNil(checked.stuck, "unrelated blocked 8-Ext must not block usable AMS slots")
+        XCTAssertEqual(checked.resume?.libraryFilamentId, "lib-terracotta")
+        XCTAssertThrowsError(try initialMenu.checked(for: "p1s")) { XCTAssertEqual($0 as? SpoolReportError, .otherPrinter) }
+
+        // Initial suggestion picks AMS 4 (not AMS 2).
+        let pickedSlot = PrintPreviewPresentation.initialSingleSpoolSlot(menu: checked, for: "h3c")
+        XCTAssertEqual(pickedSlot, 4)
+        let pickedSpool = try XCTUnwrap(checked.filaments.first { $0.slot == 4 })
+
+        // 2. Spool replaced in slot 4 with a different colour: keeping previous returns nil (never silently reuses slot 4).
+        let ams4Replaced: [String: Any] = ["slot": 4, "label": "AMS-3H 5", "feed": "ams", "destinationId": "h3c",
+                                           "name": "Black PLA Matte", "material": "PLA Matte", "colour": "#000000", "filamentId": "GFA01"]
+        let afterReplace = try await client(["filaments": [ams2, ams4Replaced], "unavailable": [blocked8Ext]]).0.filaments(id).checked(for: "h3c")
+        XCTAssertNil(PrintPreviewPresentation.initialSingleSpoolSlot(menu: afterReplace, for: "h3c", keeping: pickedSpool, userPicked: true))
+
+        // 3. Design revision introduces a notice with no suggestion: drops both automatic and earlier manual choice.
+        let notice = "This design calls for PETG Translucent, which isn't loaded."
+        let withNotice = try await client([
+            "filaments": [ams2, ams4.merging(["suggested": false]) { $1 }],
+            "unavailable": [blocked8Ext],
+            "notice": notice,
+        ]).0.filaments(id).checked(for: "h3c")
+        XCTAssertNil(PrintPreviewPresentation.initialSingleSpoolSlot(menu: withNotice, for: "h3c", keeping: pickedSpool, userPicked: false))
+        XCTAssertNil(PrintPreviewPresentation.initialSingleSpoolSlot(menu: withNotice, for: "h3c", keeping: pickedSpool, userPicked: true, previousNotice: nil))
+        // Manual override chosen *under* that notice survives Read Again with the same notice.
+        XCTAssertEqual(PrintPreviewPresentation.initialSingleSpoolSlot(menu: withNotice, for: "h3c", keeping: pickedSpool, userPicked: true, previousNotice: notice), 4)
+        // Once user loads PETG and refreshes (notice clears, new suggested slot 7), stale notice clears and slot 7 wins.
+        let petg7: [String: Any] = ["slot": 7, "label": "AMS-3H 8", "feed": "ams", "destinationId": "h3c",
+                                    "name": "Teal PETG Translucent", "material": "PETG Translucent", "colour": "#77EDD780", "filamentId": "GFG01", "suggested": true]
+        let refreshed = try await client(["filaments": [ams2, ams4.merging(["suggested": false]) { $1 }, petg7], "unavailable": [blocked8Ext]]).0.filaments(id).checked(for: "h3c")
+        XCTAssertNil(refreshed.notice)
+        XCTAssertEqual(PrintPreviewPresentation.initialSingleSpoolSlot(menu: refreshed, for: "h3c", keeping: pickedSpool, userPicked: true, previousNotice: notice), 7)
+
+        // 4. Multi-feed ColourMapping: mixedFeeds=true allows AMS + External even with unrelated blocked 8-Ext;
+        //    mixedFeeds=false blocks mixing feeds; signature changes on spool replacement so stale sliceSha256 cannot stick.
+        let extTpu: [String: Any] = ["slot": 254, "label": "TPU Dock", "feed": "external", "destinationId": "h3c",
+                                     "name": "TPU 90A", "material": "TPU 90A", "colour": "#66C7FF", "filamentId": "GFU03"]
+        let mixedMap = try await client([
+            "filaments": [["index": 1, "name": "shell", "slot": 4], ["index": 2, "name": "pad", "slot": 254]],
+            "trays": [ams2, ams4, extTpu],
+            "unavailable": [blocked8Ext],
+            "modelVersion": "v2",
+            "mixedFeeds": true,
+        ]).0.colourMapping(id)
+        try mixedMap.check(for: "h3c")
+        let slotsV2 = mixedMap.suggestedSlots
+        XCTAssertEqual(slotsV2, [1: 4, 2: 254])
+        XCTAssertFalse(mixedMap.mixesFeeds(slots: slotsV2))
+        XCTAssertTrue(mixedMap.ready(slots: slotsV2))
+
+        // Same spools on a printer with mixedFeeds=false refuses mixing AMS + External.
+        let singleFeedMap = ColourMapping(filaments: mixedMap.filaments, trays: mixedMap.trays, modelVersion: "v2",
+                                          unavailable: mixedMap.unavailable, mixedFeeds: false)
+        XCTAssertTrue(singleFeedMap.mixesFeeds(slots: slotsV2))
+        XCTAssertFalse(singleFeedMap.ready(slots: slotsV2))
+
+        // Design revision (modelVersion v2 -> v3) resets prior mapping choices and signature changes when slot changes.
+        let sigV2 = mixedMap.signature(slots: slotsV2)
+        let sigAlt = mixedMap.signature(slots: [1: 2, 2: 254])
+        XCTAssertNotEqual(sigV2, sigAlt, "changing spool must change preview signature so stale sliceSha256 cannot be reused")
+        let v3Map = ColourMapping(
+            filaments: [ModelColourFilament(index: 1, name: "shell", slot: 2), ModelColourFilament(index: 2, name: "pad", slot: 254)],
+            trays: mixedMap.trays, modelVersion: "v3", unavailable: mixedMap.unavailable, mixedFeeds: true
+        )
+        XCTAssertEqual(v3Map.slots(keeping: mixedMap, chosen: [1: 4, 2: 254]), [1: 2, 2: 254], "new modelVersion adopts new suggested slots")
+    }
 }

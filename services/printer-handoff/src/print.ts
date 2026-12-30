@@ -1,23 +1,34 @@
-import {copyFile, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {basename, dirname, extname, isAbsolute, join} from 'node:path';
 import type {ElicitResult, Tool} from '@modelcontextprotocol/sdk/types.js';
 import {z} from 'zod';
 import {
-  printerHandoffConfigSchema,
+  printerHandoffConfigSchema, nozzleDiameterSchema,
   type FilamentOpacity, type PrinterHandoffConfig, type PrinterSelection, type PrinterSlicer, type PrinterPrintOptions,
 } from './config.js';
 import type {ElicitationContext, ElicitationRelay} from './elicitation.js';
-import {slicedFacts, type SliceEstimate, type SliceSettings} from './slice-estimate.js';
+import {slicedFacts, constructionNote, type SliceEstimate, type SliceSettings} from './slice-estimate.js';
 import {arrangedParts, modelPlatesFrom, type McpModelPlates} from './model-plates.js';
 import {PART_MESHES_TOOL, confinedParts, modelPartsFrom, type McpModelPart} from './model-parts.js';
-import {lacksSlicerReport, logSlicerRefusal, slicerReport} from './slicer-report.js';
+import {lacksSlicerReport, refusalMessage, slicerReport} from './slicer-report.js';
 import {slicePreview, type SlicePreview} from './slice-preview.js';
 import {createHash} from 'node:crypto';
 import type {HandoffBundleStore} from './bundle.js';
 import {PrinterMcpError, toolResultJson, toolResultText, type McpProgress, type PrinterToolCatalog} from './mcp-client.js';
 import {PrinterSession} from './session.js';
 import {packageLabel, readPrinterInfo, routeArgs, statusOnlyPrinter} from './counterpart.js';
+
+/** Optional schema metadata from the running server, never evidence of installed hardware. */
+export function advertisedSliceDiameter(session?: Pick<PrinterSession,'hasTool'|'getTool'>):PrinterSelection['nozzleDiameterMm'] {
+  if (!session?.hasTool('slice_stl')) return undefined;
+  const property=session.getTool('slice_stl').inputSchema.properties?.nozzle_diameter;
+  if (!property || typeof property!=='object' || !('default' in property)) return undefined;
+  const raw=property.default;
+  if (typeof raw!=='number' && (typeof raw!=='string' || !/^\d+(?:\.\d+)?$/.test(raw.trim()))) return undefined;
+  const parsed=nozzleDiameterSchema.safeParse(Number(raw));
+  return parsed.success ? parsed.data : undefined;
+}
 
 export const STATUS_ONLY_MESSAGE = 'This connection shows printer status only. Choose another printer to preview or print this model.';
 
@@ -32,7 +43,7 @@ export interface PrintRunInput {
   /** Spools verified by the proposal, indexed by project filament, for the printer's final live check. */
   expectedSpools?: {index: number; slot: number; colour: string; material: string; filamentId: string; manualFeed?: boolean}[];
   /** Save backend scratch outputs while the MCP is alive; dispatch uses the returned durable paths. */
-  persistOutput?: (output: {slicedPath: string; orientedStlPath: string}) => Promise<{slicedPath: string; orientedStlPath: string}>;
+  persistOutput?: (output: {slicedPath: string; orientedStlPath: string; constructionNote?: (sha256:string)=>string|undefined}) => Promise<{slicedPath: string; orientedStlPath: string}>;
   stlPath: string;
   selection?: PrinterSelection;
   slicer?: PrinterSlicer;
@@ -70,7 +81,44 @@ export interface DispatchIdentity {
   /** The sliced file's name without its extension: a job the printer names after it can be adopted. */
   fileBase?: string;
 }
-export interface PrintRunResult {
+// The printer server verifies the toolpaths. The companion transports only
+// presentation fields bound to this estimate and never schedules a pause itself.
+function smallDiagram(value:string) {
+  const bytes=Buffer.from(value, 'base64');
+  return bytes.length>=33 && bytes.subarray(0,8).toString('hex')==='89504e470d0a1a0a'
+      && bytes.toString('ascii',12,16)==='IHDR' && bytes.readUInt32BE(16)<=640 && bytes.readUInt32BE(20)<=640;
+}
+const insertPlanSchema=z.object({
+  version:z.literal(1),verified:z.literal(true),plate:z.number().int().positive(),
+  title:z.string().trim().min(1).max(256),
+  steps:z.array(z.object({layer:z.number().int().min(2).optional(),
+    mapPng:z.string().max(65536).refine(smallDiagram).optional().catch(undefined),title:z.string().trim().min(1).max(512),
+    detail:z.string().trim().min(1).max(131072)})).min(1).max(192)
+});
+type InsertPlan=z.infer<typeof insertPlanSchema>;
+
+// Portable Counterpart markers, independent of the slicer or firmware. Only
+// the printer service interprets the records and verifies the native stops.
+function hasAssemblyGuide(bytes:Uint8Array) {
+  const contents=Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  return contents.includes('Metadata/counterpart_inserts.config') ||
+    contents.includes('Metadata/counterpart_assembly.config') || contents.includes(';CP-INSERT-V1 ');
+}
+function verifiedAssembly(value:unknown,plate:number) {
+  if (value===undefined) return undefined;
+  const plan=insertPlanSchema.safeParse(value).data;
+  if (!plan || plan.plate!==plate)
+    throw new PrinterMcpError('slicer-error',undefined,"The hardware instructions are incomplete or for a different plate. Slice this plate again before printing.");
+  return plan;
+}
+function stepsForComparison(plan:InsertPlan) {
+  return JSON.stringify([plan.title,plan.steps.map(s=>[s.layer,s.title,s.detail])]);
+}
+const sliceRecipeSchema = z.object({sha256:z.string().regex(/^[a-f0-9]{64}$/), scope:z.enum(['local','session'])});
+type SliceRecipe = z.infer<typeof sliceRecipeSchema>;
+type ResolvedRecipe = {sliceRecipe?: SliceRecipe};
+
+export interface PrintRunResult extends ResolvedRecipe {
   backend: PrinterHandoffConfig['backend'];
   dispatch?: DispatchIdentity;
   catalog: PrinterToolCatalog;
@@ -80,6 +128,9 @@ export interface PrintRunResult {
   inspection?: {tool: string; result: unknown};
   /** Bambu Studio's warning on this slice, word for word (slice_stl's `slicer_result`); printing it needed the user's go. */
   slicerWarning?: string;
+  /** Informational process evidence or limits from the printer MCP. */
+  processNote?: string;
+  insertPlan?: InsertPlan;
   print?: unknown;
   steps: PrintStep[];
 }
@@ -102,6 +153,9 @@ export interface FilamentPresetMatch {
 
 /** `counterpart_propose_filaments` arguments (docs/protocols/mcp-contract.md). */
 export interface FilamentProposalInput {
+  /** Local product labels only. Let the MCP match them to live feeds for an unsliced proposal. */
+  libraryLabels?: {material:string; colour:string; name?:string; vendor?:string; opacity?:string; finish?:string;
+    source?:string; basePreset?:string; filamentId?:string; strandMm?:number}[];
   /** One unsliced model. A preference can be overridden. An explicit material or spool cannot. */
   single?: {preferredMaterial?: string; material?: string; feed?: 'ams' | 'external'; slot?: number};
   filaments: {index: number; name?: string; colour?: string; material?: string}[];
@@ -210,7 +264,7 @@ export function dispatchIdentity(printed: unknown, slicedPath: string): Dispatch
 function runSlicer(configured: PrinterSlicer | undefined, requested: PrinterSlicer | undefined, threeMf: boolean): PrinterSlicer {
   const slicer: PrinterSlicer = {...configured, ...requested};
   if (threeMf) {
-    for (const key of ['loadFilaments', 'customFilaments', 'filamentProfile', 'filamentColours', 'filamentNozzles', 'templateName', 'quality', 'strength', 'layerHeightMm', 'wallLoops', 'sparseInfillDensity', 'enableSupport', 'supportType'] as const) {
+    for (const key of ['loadFilaments', 'customFilaments', 'filamentProfile', 'filamentColours', 'filamentNozzles', 'templateName', 'quality', 'strength', 'layerHeightMm', 'wallLoops', 'sparseInfillDensity', 'designMinimums', 'processIntent', 'enableSupport', 'supportType'] as const) {
       if (requested?.[key] === undefined) delete slicer[key];
     }
   }
@@ -220,6 +274,8 @@ function runSlicer(configured: PrinterSlicer | undefined, requested: PrinterSlic
 type BundleRunOptions = {print?: boolean; signal?: AbortSignal; slicer?: PrinterSlicer; onProgress?: PrintRunInput['onProgress']; beforePrint?: PrintRunInput['beforePrint']; ask?: PrintAsk;
     presliced?: PrintRunInput['presliced']; expectedSha256?: string; expectedSpools?: PrintRunInput['expectedSpools']};
 
+class NoSavedSlice extends Error {}
+type EstimateRequest = {stlPath: string; selection?: PrinterSelection; slicer?: PrinterSlicer; signal?: AbortSignal};
 export class PrinterHandoffRunner {
   static readonly #runningBundles = new Set<string>();
 
@@ -258,11 +314,40 @@ export class PrinterHandoffRunner {
     try { return await work(session, false); } finally { await session.close(); }
   }
 
+  /** Connecting refreshes an idle session's schema. No tool call or printer traffic. */
+  async defaultSliceDiameter(signal?:AbortSignal):Promise<PrinterSelection['nozzleDiameterMm']> {
+    return this.#use(async session=>{
+      await session.connect({signal,failFast:true});
+      return advertisedSliceDiameter(session);
+    });
+  }
+
   /**
    * Slices the model exactly as a print would, then reads the
    * time, grams and settings from the sliced file. Never prints.
    */
-  async estimate(input: {stlPath: string; selection?: PrinterSelection; slicer?: PrinterSlicer; signal?: AbortSignal}): Promise<{estimate?: SliceEstimate; settings: SliceSettings; slicerWarning?: string;
+  async estimate(input: EstimateRequest) {
+    return this.#estimate(input, false);
+  }
+
+  /** Ask the selected backend to resolve exactly the same profiles and inspect a
+   * saved result. A missing capability or an empty cache never starts a slice. */
+  async lookupEstimate(input: EstimateRequest) {
+    try { return await this.#estimate(input, true); }
+    catch (error) { if (error instanceof NoSavedSlice) return undefined; throw error; }
+  }
+
+  /** Resolve the backend's effective profiles, executable and post-processing.
+   * No slicer launch, cache restore, file inspection or dispatch. Older services
+   * do not advertise this operation and fall back to their existing lookup. */
+  async resolveRecipe(input: EstimateRequest): Promise<SliceRecipe|undefined> {
+    if (!isAbsolute(input.stlPath)) fail('invalid-stl-path');
+    const result = await this.#use((session, shared) =>
+      this.#run(session, shared, {...input,print:false,preview:true}, undefined, 'recipe'));
+    return result.sliceRecipe;
+  }
+
+  async #estimate(input: EstimateRequest, lookupOnly:boolean): Promise<ResolvedRecipe & {estimate?: SliceEstimate; settings: SliceSettings; slicerWarning?: string; processNote?: string; insertPlan?: InsertPlan; engineeringNote?: string;
     /** The exact sliced file this estimate describes, to be printed as it is (`PrintRunInput.presliced`). */
     sliced: {bytes: Buffer; extension: string; sha256: string; slicerWarning?: string};
     /** The MCP's picture of that file's G-code (inspect_print_file `preview`), when it draws one. */
@@ -270,17 +355,31 @@ export class PrinterHandoffRunner {
     /** False when the installed MCP's inspect_print_file can't draw previews at all (an update would). */
     previewSupported: boolean}> {
     let sliced: Buffer | undefined, extension = '.3mf';
-    const {slicerWarning, inspection} = await this.run({stlPath: input.stlPath, print: false, preview: true, ...(input.selection ? {selection: input.selection} : {}), ...(input.slicer ? {slicer: input.slicer} : {}),
+    let fromProject:((sha:string)=>string|undefined)|undefined;
+    const run = lookupOnly ? (args: PrintRunInput) => {
+      if (!isAbsolute(args.stlPath)) fail('invalid-stl-path');
+      return this.#use((session, shared) => this.#run(session, shared, args, undefined, true));
+    } : (args: PrintRunInput) => this.run(args);
+    const {slicerWarning, processNote, insertPlan, inspection, sliceRecipe} = await run({stlPath: input.stlPath, print: false, preview: true, ...(input.selection ? {selection: input.selection} : {}), ...(input.slicer ? {slicer: input.slicer} : {}),
       ...(input.signal ? {signal: input.signal} : {}),
       // Read the output while the MCP is alive: a one-shot backend may delete it when it closes.
-      persistOutput: async output => { sliced = await readFile(output.slicedPath); extension = extname(output.slicedPath) || '.3mf'; return output; }});
+      persistOutput: async output => {
+        sliced = await readFile(output.slicedPath);
+        extension = extname(output.slicedPath) || '.3mf';
+        fromProject=output.constructionNote;
+        return output;
+      }});
     if (!sliced) fail('invalid-output-path');
     const sha256 = createHash('sha256').update(sliced).digest('hex');
     const preview = slicePreview(inspection?.result, sha256);
     const previewSupported = (inspection as {previewAsked?: boolean} | undefined)?.previewAsked === true;
     // The MCP's reading of that exact file (inspect_print_file `sliced`).
     const {estimate, settings} = slicedFacts(inspection?.result);
-    return {...(estimate ? {estimate} : {}), settings, ...(slicerWarning ? {slicerWarning} : {}),
+    // The slicer knows about per-part overrides that cannot be recovered
+    // from exported G-code. A pre-sliced file has only its own inspection.
+    const plate={...this.#config.selection,...input.selection}.plateIndex??0;
+    const engineeringNote=fromProject?.(sha256)??constructionNote(inspection?.result,sha256,plate);
+    return {...(sliceRecipe ? {sliceRecipe} : {}),...(insertPlan ? {insertPlan} : {}),...(engineeringNote ? {engineeringNote} : {}),...(estimate ? {estimate} : {}), settings, ...(slicerWarning ? {slicerWarning} : {}), ...(processNote ? {processNote} : {}),
       sliced: {bytes: sliced, extension, sha256, ...(slicerWarning ? {slicerWarning} : {})}, ...(preview ? {preview} : {}), previewSupported};
   }
 
@@ -291,8 +390,9 @@ export class PrinterHandoffRunner {
    * get_slice_settings, no own_process, or one of those arguments missing): an older MCP the person updates. A
    * failed call throws; nothing here reads an MCP's errors.
    */
-  async ownProcess(input: {modelPath: string; selection?: PrinterSelection; slicer?: Pick<PrinterSlicer, 'enableSupport' | 'supportType'>; signal?: AbortSignal}): Promise<boolean | 'unsupported'> {
-    // Print's slicer for this file, with the design's own supports as Print sends them (`input.slicer`).
+  async ownProcess(input: {modelPath: string; selection?: PrinterSelection;
+    slicer?: Pick<PrinterSlicer, 'enableSupport' | 'supportType' | 'processIntent' | 'quality' | 'strength' | 'layerHeightMm' | 'wallLoops' | 'sparseInfillDensity'>; signal?: AbortSignal}): Promise<boolean | 'unsupported'> {
+    // Print's slicer for this file, with the design's settings as Print sends them (`input.slicer`).
     const slicer = runSlicer(this.#config.slicer, input.slicer, extname(input.modelPath).toLowerCase() === '.3mf');
     const selection: PrinterSelection = {...this.#config.selection, ...input.selection};
     // The config's own values, under the names slice_stl takes (as sliceArgs in run), passed through as they are.
@@ -300,6 +400,7 @@ export class PrinterHandoffRunner {
       nozzle_diameter: selection.nozzleDiameterMm === undefined ? undefined : String(selection.nozzleDiameterMm),
       slicer_profile: slicer.profile, template_name: slicer.templateName, layer_height: slicer.layerHeightMm, wall_loops: slicer.wallLoops,
       sparse_infill_density: slicer.sparseInfillDensity, quality: slicer.quality, strength: slicer.strength,
+      process_intent: slicer.processIntent,
       enable_support: slicer.enableSupport, support_type: slicer.supportType}).filter(([, value]) => value !== undefined));
     return this.#use(async (session, shared) => {
       const options = {...(input.signal ? {signal: input.signal} : {}), failFast: shared};
@@ -394,12 +495,105 @@ export class PrinterHandoffRunner {
       const {server} = await session.connect(options);
       if (!session.hasTool(PART_MESHES_TOOL)) return undefined;
       const result = await call(session, PART_MESHES_TOOL, {three_mf_path: input.modelPath, out_dir: input.outputDir}, options);
-      const read = modelPartsFrom(result.structuredContent, input.outputDir);
+      // The MCP resolves macOS /var -> /private/var and /tmp -> /private/tmp. Accept only that same
+      // canonical directory as a second spelling. confinedParts still verifies each file against the caller's root.
+      const read = modelPartsFrom(result.structuredContent, input.outputDir)
+        ?? modelPartsFrom(result.structuredContent, await realpath(input.outputDir).catch(()=>input.outputDir));
       // Every mesh really inside the folder the MCP made in outputDir: a symlink never reaches the project (#874 P2-3).
       const parts = read && await confinedParts(read.parts, read.folder, input.outputDir);
       if (!read || !parts) throw new PrinterMcpError('parts-unreadable', undefined, `Update ${packageLabel(this.#config.backend)} in Settings → Printers to show this design's parts in their colours.`);
       return {parts, skipped: read.skipped, server: server.version};
     });
+  }
+
+  /** Cheap feature discovery before converting a scan or retrying a missing
+   * display option. A failed connection still throws and can be retried. */
+  async previewCapabilities(signal?:AbortSignal) {
+    return this.#use(async (session,shared)=>{
+      await session.connect({...(signal?{signal}:{}),failFast:shared});
+      const props=session.hasTool('cad_view')?session.getTool('cad_view').inputSchema.properties??{}:{};
+      return {support:Object.hasOwn(props,'capture_frame'),components:Object.hasOwn(props,'component_poses'),
+        assembly:Object.hasOwn(props,'assembly_preview')};
+    });
+  }
+
+  /** A measured display window in the capture frame. Null is an
+   * affirmative "no support". Undefined means the server has no reader. */
+  async captureSupport(input: {modelPath:string; metersPerUnit:number; upAxis:string; signal?:AbortSignal}) {
+    return this.#use(async (session,shared) => {
+      const options={...(input.signal ? {signal:input.signal} : {}),failFast:shared};
+      await session.connect(options);
+      if(!session.hasTool('cad_view') || !Object.hasOwn(session.getTool('cad_view').inputSchema.properties ?? {},'capture_frame'))return;
+      const result=await session.display.withFiles([input.modelPath],(_dir,[model])=>
+        call(session,'cad_view',{model,views:['perspective'],
+          capture_frame:{meters_per_unit:input.metersPerUnit,up_axis:input.upAxis},timeout_ms:45000},options));
+      const n=z.number().finite(),vec=z.tuple([n,n,n]);
+      const parsed=z.object({capture_support:z.object({normal:vec,above_mm:n,boundary:z.array(vec).length(16)}).nullable()})
+        .safeParse(result.structuredContent);
+      if(!parsed.success)return;
+      const plane=parsed.data.capture_support;
+      if(plane && (Math.abs(Math.hypot(...plane.normal)-1)>.00001 || plane.normal[2]<.9 ||
+        plane.boundary.some(([x,y])=>Math.abs(Math.hypot(x,y)-1)>.00001)))return;
+      return plane;
+    });
+  }
+
+  /** Local, read-only reconstruction of an older use STEP. No slicing,
+   * model generation, design execution or printer commands. A pre-upgrade
+   * MCP may have cad_view without the assembly option. */
+  async assemblyDisplay(input: {stepPath:string; modelPath:string; signal?:AbortSignal}) {
+    return this.#use(async (session,shared) => {
+      const options = {...(input.signal ? {signal:input.signal} : {}),failFast:shared};
+      await session.connect(options);
+      if (!session.hasTool('cad_view') || !Object.hasOwn(session.getTool('cad_view').inputSchema.properties ?? {},'assembly_preview')) return;
+      return session.display.withFiles([input.stepPath,input.modelPath],async (directory,[model,compare])=>{
+        const result=await call(session,'cad_view',{model,compare,assembly_preview:true,
+          views:['perspective'],output_dir:directory,timeout_ms:90000},options);
+        return this.#displayReceipt(result.structuredContent,directory);
+      });
+    });
+  }
+
+  /** Identify every connected piece in one old STL, or apply the
+   * installation transforms provided by a locate pass. */
+  async componentDisplay(input:{modelPath:string;poses?:{rotationDeg:number[];translationMm:number[]}[];signal?:AbortSignal}) {
+    return this.#use(async(session,shared)=>{
+      const options={...(input.signal?{signal:input.signal}:{}),failFast:shared};
+      await session.connect(options);
+      if(!session.hasTool('cad_view') || !Object.hasOwn(session.getTool('cad_view').inputSchema.properties??{},'component_poses'))return;
+      const moves=input.poses?.map(({translationMm,rotationDeg})=>({translationMm,rotationDeg}))??[];
+      return session.display.withFiles([input.modelPath],async (directory,[model])=>{
+        const result=await call(session,'cad_view',{model,component_poses:moves,
+          views:['perspective'],...(moves.length?{output_dir:directory}:{}),timeout_ms:60000},options);
+        const data=result.structuredContent;
+        const point=z.tuple([z.number().finite(),z.number().finite(),z.number().finite()]);
+        const overflow=z.object({source_sha256:z.string().regex(/^[a-f0-9]{64}$/),components:z.array(z.unknown()).length(0),
+          component_limit:z.number().int().positive(),component_count:z.number().int().positive()}).safeParse(data);
+        if(!moves.length && overflow.success && overflow.data.component_count>overflow.data.component_limit)
+          return {source:overflow.data.source_sha256,parts:[],exceedsLimit:true as const,display:undefined};
+        const parsed=z.object({source_sha256:z.string().regex(/^[a-f0-9]{64}$/),components:z.array(z.object({
+          index:z.number().int().min(0),faces:z.number().int().positive(),bounds_mm:z.tuple([point,point])})).min(1).max(32)}).safeParse(data);
+        if(!parsed.success || parsed.data.components.some((piece,i)=>piece.index!==i))return;
+        return {source:parsed.data.source_sha256,parts:parsed.data.components,
+          display:moves.length?await this.#displayReceipt(data,directory):undefined};
+      });
+    });
+  }
+
+  async #displayReceipt(data:unknown,outputDir:string){
+    const receipt = z.object({use_stl:z.string(), use_stl_sha256:z.string().regex(/^[a-f0-9]{64}$/),
+      use_subjects:z.array(z.unknown()).max(128),use_groups:z.array(z.unknown()).max(256)}).safeParse(data);
+    if (!receipt.success) return;
+    const {use_stl:mesh,use_stl_sha256:sha256} = receipt.data;
+    const root = await realpath(outputDir), sub = basename(dirname(mesh));
+    if (!/^view-[a-z0-9_-]+$/i.test(sub) || !isAbsolute(mesh) ||
+        ![root,outputDir].some(path => mesh === join(path,sub,'use.stl')) ||
+        await realpath(mesh) !== join(root,sub,'use.stl')) return;
+    const st = await lstat(mesh);
+    if (!st.isFile() || st.size < 134 || st.size > 64*1024*1024) return;
+    const bytes = await readFile(mesh);
+    if (bytes.length !== st.size || createHash('sha256').update(bytes).digest('hex') !== sha256) return;
+    return {bytes,sha256,groups:receipt.data.use_groups,subjects:receipt.data.use_subjects};
   }
 
   /** Connects and lists the server's tools without calling one (a one-shot session then disconnects). */
@@ -429,6 +623,27 @@ export class PrinterHandoffRunner {
       await session.connect({...(signal ? {signal} : {}), failFast: shared});
       const args = this.#filamentArgs(session, 'get_printer_filaments');
       return resultValue(await call(session, 'get_printer_filaments', args, {...(signal ? {signal} : {}), failFast: shared}));
+    });
+  }
+
+  /** Engine result indexes the supplied library. This stays local to the
+   * printer service and never adds a catalog to the model's prompt. */
+  async feedCompatibility(compatibility: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+    return this.#use(async (session, shared) => {
+      await session.connect({...(signal ? {signal} : {}), failFast:shared});
+      if (!session.hasTool('cad_materials') || !Object.hasOwn(session.getTool('cad_materials').inputSchema.properties ?? {}, 'compatibility'))
+        return undefined;
+      return resultValue(await call(session, 'cad_materials', {compatibility}, {...(signal ? {signal} : {}), failFast:shared, largeResult:true}));
+    });
+  }
+
+  /** Offline design query only. Never sends printer credentials, tool routes or live print commands. */
+  async materialLab(lab: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+    return this.#use(async (session, shared) => {
+      await session.connect({...(signal ? {signal} : {}), failFast: shared});
+      if (!session.hasTool('cad_materials') || !Object.hasOwn(session.getTool('cad_materials').inputSchema.properties ?? {}, 'lab'))
+        fail('filament-presets-unavailable');
+      return resultValue(await call(session, 'cad_materials', {lab}, {...(signal ? {signal} : {}), failFast:shared, largeResult:lab.action === 'model'}));
     });
   }
 
@@ -477,13 +692,18 @@ export class PrinterHandoffRunner {
   async proposeFilaments(input: FilamentProposalInput, signal?: AbortSignal): Promise<unknown> {
     return this.#use(async (session, shared) => {
       await session.connect({...(signal ? {signal} : {}), failFast: shared});
-      const {slicedProject, ...wire} = input;
+      const {slicedProject, libraryLabels, ...wire} = input;
       const name = 'counterpart_propose_filaments';
       const args = this.#filamentArgs(session, name, wire);
+      // This hint may be omitted on older servers. A destination, a chosen spool
+      // and the actual slicing profile must still pass the strict capability checks.
+      const hints = !wire.sliced && !slicedProject && libraryLabels?.length &&
+        Object.hasOwn(session.getTool(name).inputSchema.properties ?? {}, 'library_labels')
+        ? {library_labels:libraryLabels} : {};
       const propose = async (fields: Record<string, unknown>) =>
         resultValue(await call(session, name, fields, {...(signal ? {signal} : {}), failFast: shared}));
       if (!slicedProject || !wire.sliced || !Object.hasOwn(session.getTool(name).inputSchema.properties ?? {}, 'sliced_project'))
-        return propose(args);
+        return propose({...args,...hints});
       signal?.throwIfAborted();
       const work = await mkdtemp(join(tmpdir(), 'counterpart-plate-'));
       try {
@@ -586,7 +806,9 @@ export class PrinterHandoffRunner {
     return this.#use((session, shared) => this.#run(session, shared, input));
   }
 
-  async #run(session: PrinterSession, shared: boolean, input: PrintRunInput, accepted?: () => void): Promise<PrintRunResult> {
+  async #run(session: PrinterSession, shared: boolean, input: PrintRunInput, accepted: undefined, lookupOnly:'recipe'): Promise<ResolvedRecipe>;
+  async #run(session: PrinterSession, shared: boolean, input: PrintRunInput, accepted?: () => void, lookupOnly?:boolean): Promise<PrintRunResult>;
+  async #run(session: PrinterSession, shared: boolean, input: PrintRunInput, accepted?: () => void, lookupOnly:boolean|'recipe'=false): Promise<PrintRunResult|ResolvedRecipe> {
     const selection: PrinterSelection = {...this.#config.selection, ...input.selection};
     // A bundle round trip drops undefined values. Keep the job's explicit route exclusive
     // even if the printer config still has the other kind of mapping from a previous print.
@@ -620,11 +842,17 @@ export class PrinterHandoffRunner {
     // already sliced decides what may still change.
     const plate = threeMf ? (await listPlates(session, input.stlPath, this.#config.backend, local)).plates.find(item => item.index === (selection.plateIndex ?? 0)) : undefined;
     if (threeMf && !plate) throw new PrinterMcpError('invalid-plate', undefined, 'Choose a plate contained in this model.');
-    const modelSha256 = threeMf ? createHash('sha256').update(await readFile(input.stlPath)).digest('hex') : undefined;
+    const sourceModel=threeMf?await readFile(input.stlPath):undefined;
+    const modelSha256=sourceModel?createHash('sha256').update(sourceModel).digest('hex'):undefined;
+    const guideRequired=sourceModel!==undefined&&hasAssemblyGuide(sourceModel);
     const alreadySliced = plate?.sliced === true;
+    if (lookupOnly==='recipe' && (alreadySliced || !session.hasTool('slice_stl') ||
+        !Object.hasOwn(session.getTool('slice_stl').inputSchema.properties ?? {}, 'recipe_only'))) return {};
+    if (lookupOnly===true && !alreadySliced && !Object.hasOwn(session.getTool('slice_stl').inputSchema.properties ?? {}, 'cache_only'))
+      throw new NoSavedSlice();
     if (alreadySliced && slicer.pauseAtLayers?.length)
       throw new PrinterMcpError('published-sliced-settings', undefined, 'This file is already sliced, so its layer pauses are the ones it was sliced with. Share the designer’s editable 3MF to add a pause.');
-    if (alreadySliced && ((slicer.repetitions ?? 1) !== 1 || ['quality', 'strength', 'layerHeightMm', 'wallLoops', 'sparseInfillDensity', 'enableSupport', 'supportType', 'loadFilaments', 'customFilaments', 'filamentProfile', 'filamentColours', 'filamentNozzles', 'templateName'].some(key => Object.hasOwn(input.slicer ?? {}, key))))
+    if (alreadySliced && ((slicer.repetitions ?? 1) !== 1 || ['quality', 'strength', 'layerHeightMm', 'wallLoops', 'sparseInfillDensity', 'designMinimums', 'processIntent', 'enableSupport', 'supportType', 'loadFilaments', 'customFilaments', 'filamentProfile', 'filamentColours', 'filamentNozzles', 'templateName'].some(key => Object.hasOwn(input.slicer ?? {}, key))))
       throw new PrinterMcpError('published-sliced-settings', undefined, 'This file is already sliced. Share the designer’s editable 3MF to change its slicing settings or copies.');
     if (slicer.filamentNozzles && (alreadySliced || !Object.hasOwn(session.getTool('slice_stl').inputSchema.properties ?? {}, 'filament_nozzles')))
       fail('filament-selection-unsupported');
@@ -650,7 +878,9 @@ export class PrinterHandoffRunner {
           || (slicer.strength !== undefined && slicer.strength !== 'standard' && !Object.hasOwn(sliceProperties, 'strength'))
           || (slicer.layerHeightMm !== undefined && !Object.hasOwn(sliceProperties, 'layer_height'))
           || (slicer.wallLoops !== undefined && !Object.hasOwn(sliceProperties, 'wall_loops'))
+          || (slicer.designMinimums !== undefined && !Object.hasOwn(sliceProperties, 'design_minimums'))
           || (slicer.sparseInfillDensity !== undefined && !Object.hasOwn(sliceProperties, 'sparse_infill_density'))
+          || (slicer.processIntent !== undefined && !Object.hasOwn(sliceProperties, 'process_intent'))
           || (slicer.pauseAtLayers?.length && !Object.hasOwn(sliceProperties, 'pause_at_layers'))
           // Supports and copies only where the MCP says its slice applies them (capabilities.slicing).
           || ((slicer.enableSupport !== undefined || slicer.supportType !== undefined) && !slicing?.supports)
@@ -660,6 +890,8 @@ export class PrinterHandoffRunner {
     }
     // Every slice_stl argument but the model's path.
     const sliceArgs = {
+      ...(input.preview === true && !alreadySliced && Object.hasOwn(session.getTool('slice_stl').inputSchema.properties ?? {}, 'include_insert_diagrams')
+        ? {include_insert_diagrams: true} : {}),
       slice_plate: threeMf ? (selection.plateIndex ?? 0) + 1 : undefined,
       // The printer's configured model, as the person set it; the MCP decides what its slicer does with it.
       bambu_model: selection.model,
@@ -679,7 +911,9 @@ export class PrinterHandoffRunner {
       strength: slicer.strength === 'standard' ? undefined : slicer.strength,
       layer_height: slicer.layerHeightMm,
       wall_loops: slicer.wallLoops,
+      design_minimums: slicer.designMinimums,
       sparse_infill_density: slicer.sparseInfillDensity,
+      process_intent: slicer.processIntent,
       enable_support: slicer.enableSupport,
       support_type: slicer.supportType,
       pause_at_layers: slicer.pauseAtLayers?.length ? slicer.pauseAtLayers : undefined,
@@ -702,25 +936,48 @@ export class PrinterHandoffRunner {
     if (!alreadySliced && !reused) await progress('slicing');
     const sliced = alreadySliced || reused ? undefined : await call(session, 'slice_stl', {
       stl_path: orientedStlPath,
+      ...(lookupOnly==='recipe' ? {recipe_only:true} : lookupOnly ? {cache_only:true} : {}),
       ...sliceArgs,
     }, {...local, onProgress: mcpProgress('slicing')});
+    const receipt=sliced?.structuredContent as {slice_recipe?:unknown; recipe_only?:unknown; cache_miss?:unknown}|undefined;
+    const sliceRecipe=sliceRecipeSchema.safeParse(receipt?.slice_recipe).data;
+    if (lookupOnly==='recipe') {
+      if (receipt?.recipe_only!==true || !sliceRecipe)
+        throw new PrinterMcpError('slicer-error',undefined,'Could not verify the saved slice against the current slicer settings. Try checking again.');
+      return {sliceRecipe};
+    }
+    if (lookupOnly && receipt?.cache_miss === true)
+      throw new NoSavedSlice();
+    if (sliced) step('slice_stl');
+    // The slicer's own verdict on this slice (absent from an MCP that returns only the path): an error is
+    // never printed, and a warning is printed only on the user's explicit go, as in Studio.
+    // An MCP that passes the slicer's result.json but not its verdict could hide a slicer warning: Update.
+    if (sliced && lacksSlicerReport(sliced.structuredContent))
+      throw new PrinterMcpError('slicer-report-unavailable', undefined, `Update ${packageLabel(this.#config.backend)} in Settings → Printers to print from Counterpart.`);
+    const report = reused ? undefined : slicerReport(sliced?.structuredContent);
+    if (report?.failed) throw new PrinterMcpError('slicer-error', undefined, refusalMessage(report));
     let slicedPath = sliced ? absolutePath(sliced) : input.stlPath;
     if (reused) {
       // Named as a fresh slice of this input would be: the printer's job is named after the file.
       slicedPath = join(dirname(input.stlPath), `${basename(input.stlPath, extname(input.stlPath))}_sliced${reused.extension}`);
       await writeFile(slicedPath, reused.bytes, {mode: 0o600});
     }
-    if (sliced) step('slice_stl');
-    // Studio's own verdict on this slice (absent from an MCP that returns only the path): an error is
-    // never printed, and a warning is printed only on the user's explicit go, as in Studio.
-    // An MCP that passes the slicer's result.json but not its verdict could hide a slicer warning: Update.
-    if (sliced && lacksSlicerReport(sliced.structuredContent))
-      throw new PrinterMcpError('slicer-report-unavailable', undefined, `Update ${packageLabel(this.#config.backend)} in Settings → Printers to print from Counterpart.`);
-    const report = reused ? undefined : slicerReport(sliced?.structuredContent);
-    if (report?.failed) { logSlicerRefusal(report); throw new PrinterMcpError('slicer-error', undefined, report.message); }
-    let slicerWarning = reused ? reused.slicerWarning : report?.message;
+    // Process observations inform the preview without adding a print approval.
+    const plateNumber=(selection.plateIndex??0)+1;
+    const freshPlan=verifiedAssembly((sliced?.structuredContent as {insert_plan?:unknown}|undefined)?.insert_plan,plateNumber);
+    const note=(sliced?.structuredContent as {process_plan?: {note?: unknown}} | undefined)?.process_plan?.note;
+    const processNote = [report?.advice, typeof note === 'string' ? note.trim() : undefined]
+      .filter(Boolean).join(' ').slice(0, 1000);
+    let slicerWarning = reused ? reused.slicerWarning : report?.message ?? report?.slicerMessage?.slice(0, 2000);
     await progress('inspecting');
     const inspection = await this.inspect(session, slicedPath, selection, local, input.preview === true, info?.capabilities.print3mf);
+    const inspectedPlan=verifiedAssembly((inspection?.result as {insert_plan?:unknown}|undefined)?.insert_plan,plateNumber);
+    const needsGuide=guideRequired || freshPlan!==undefined || Boolean(reused && hasAssemblyGuide(reused.bytes));
+    if (needsGuide && !inspectedPlan)
+      throw new PrinterMcpError('slicer-error',undefined,"This assembly needs hardware instructions. Update the printer service and reslice the original project so the verified steps travel with this plate.");
+    if (freshPlan && inspectedPlan && stepsForComparison(freshPlan)!==stepsForComparison(inspectedPlan))
+      throw new PrinterMcpError('slicer-error',undefined,"The checked file has different assembly instructions. Reslice the original project before printing.");
+    const insertPlan=inspectedPlan&&freshPlan?.steps.some(s=>s.mapPng)&&!inspectedPlan.steps.some(s=>s.mapPng)?freshPlan:inspectedPlan;
     // Exact-artifact manufacturing report from inspect_print_file or confirm_temperatures covers reused/pre-sliced & G-code-only files too.
     type MfgReportShape = {verdict?: string; summary?: string; findings?: {severity?: string; detail?: string; action?: string}[]};
     const inspectedMfg =
@@ -766,13 +1023,15 @@ export class PrinterHandoffRunner {
         throw new PrinterMcpError('published-inspection-required', undefined, 'This sliced file needs a compatible printer and a current printer service that can check it.');
     }
     if (inspection) step('inspect');
-    if (input.persistOutput) ({slicedPath, orientedStlPath} = await input.persistOutput({slicedPath, orientedStlPath}));
+    if (input.persistOutput) ({slicedPath, orientedStlPath} = await input.persistOutput({slicedPath, orientedStlPath,
+      ...(sliced?.structuredContent ? {constructionNote:(sha:string)=>constructionNote(sliced.structuredContent,sha,selection.plateIndex??0)} : {})}));
     // The file the printer is sent is the saved copy: it too must be the one previewed.
     if (input.expectedSha256 !== undefined && createHash('sha256').update(await readFile(slicedPath)).digest('hex') !== input.expectedSha256)
       throw new PrinterMcpError('preview-mismatch', undefined, 'What would print is not the file you were shown. Open Print again to see it before printing.');
     await progress('slice-ready', estimate);
     const common = {backend: this.#config.backend, catalog, stlPath: input.stlPath, orientedStlPath, slicedPath, inspection, steps,
-      ...(slicerWarning ? {slicerWarning} : {})};
+      ...(sliceRecipe?{sliceRecipe}:{}),
+      ...(insertPlan ? {insertPlan} : {}), ...(processNote ? {processNote} : {}), ...(slicerWarning ? {slicerWarning} : {})};
     if (input.print === false) return common;
     if (slicerWarning) await this.#slicerGo(slicerWarning, tag, signal);
 

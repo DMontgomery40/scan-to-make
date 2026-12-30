@@ -91,6 +91,7 @@ import com.scantomake.counterpart.net.TransportException
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -1666,6 +1667,7 @@ class HomeLayoutTests {
         multiColourSheet(model = "current/card.3MF") { id ->
             FakeTransport { request, _ -> when {
                 request.url.endsWith("/$id/colour-mapping") -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                request.url.endsWith("/$id/estimate/cached") -> json(200, mapOf("status" to "miss", "estimate" to null))
                 request.url.endsWith("/$id/estimate") -> json(200, mapOf("destinationId" to "p1s", "seconds" to 60))
                 else -> json(503, mapOf("error" to "unexpected request"))
             } }.also { transport = it }
@@ -2315,7 +2317,7 @@ class HomeLayoutTests {
 
         // Add a spool: checked before Save, sent trimmed with an upper-case hex.
         compose.onNodeWithTag("add-spare-filament").performClick()
-        compose.onNodeWithText("Add Spare Spool").assertExists()
+        compose.onNodeWithText("Add Profile").assertExists()
         compose.onNodeWithTag("save-spare-filament").assertIsNotEnabled()
         compose.onNodeWithTag("spare-material").performTextInput("PLA Silk ")
         compose.onNodeWithTag("spare-colour").performTextClearance()
@@ -2327,7 +2329,7 @@ class HomeLayoutTests {
 
         // Edit it: its id goes with the change.
         compose.onNode(hasContentDescription("Edit Silver")).performScrollTo().performClick()
-        compose.onNodeWithText("Edit Spare Spool").assertExists()
+        compose.onNodeWithText("Edit Profile").assertExists()
         compose.onNodeWithTag("spare-name").performTextClearance()
         compose.onNodeWithTag("spare-name").performTextInput("Bright Silver")
         compose.onNodeWithTag("save-spare-filament").performClick()
@@ -2336,7 +2338,7 @@ class HomeLayoutTests {
 
         // Remove it, after confirming.
         compose.onNode(hasContentDescription("Remove Bright Silver")).performScrollTo().performClick()
-        compose.onNodeWithText("Remove this spare?").assertExists()
+        compose.onNodeWithText("Remove this profile?").assertExists()
         compose.onNodeWithText("Bright Silver (#C0C0C0) will be removed from the library. Your printer settings stay the same.").assertExists()
         compose.onNodeWithTag("confirm-remove-spare-filament").performClick()
         compose.waitUntil(5_000) { compose.onAllNodes(hasText("Bright Silver")).fetchSemanticsNodes().isEmpty() }
@@ -2368,7 +2370,7 @@ class HomeLayoutTests {
         compose.setContent { WithApp { PrintersScreen(back = {}) } }
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("filament-library").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("filament-library").performScrollTo().performClick()
-        compose.waitUntil(5_000) { compose.onAllNodes(hasText("No spare spools yet")).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("No saved profiles yet")).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("add-spare-filament").performClick()
         compose.onNodeWithTag("spare-material").performTextInput("PLA")
         compose.onNodeWithTag("save-spare-filament").performClick()
@@ -2377,8 +2379,86 @@ class HomeLayoutTests {
         compose.onAllNodesWithTag("add-spare-filament").assertCountEquals(0)
         assertEquals(1, posts)
         compose.onNodeWithTag("reload-filament-library").performClick()
-        compose.waitUntil(5_000) { compose.onAllNodes(hasText("No spare spools yet")).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("No saved profiles yet")).fetchSemanticsNodes().isNotEmpty() }
         assertEquals(1, posts)
+    }
+
+    /** Library shows actual loaded printer slots (including duplicate physical slots & blocked slots), labels unique saved matches, scopes to one printer, and handles offline/empty/stale states without writing to the printer. */
+    @Test fun theFilamentLibraryShowsLoadedSlotsDuplicatePhysicalSpoolsMatchesAndPrinterStates() {
+        val printerReads = mutableListOf<String>()
+        var slotWrites = 0
+        var h3cReads = 0
+        val saved = listOf(
+            mapOf("id" to "saved-matte-black", "material" to "PLA Matte", "colour" to "#111111", "name" to "Matte Charcoal", "filamentId" to "GFA01"),
+            mapOf("id" to "saved-petg", "material" to "PETG", "colour" to "#00AA88", "name" to "Workshop Green"),
+        )
+        val transport = FakeTransport { request, _ ->
+            val path = request.url.substringAfter(":9077")
+            when {
+                path == "/v1/filaments" && request.method == "GET" -> json(200, mapOf("spools" to saved))
+                path == "/v1/objects/printers/h3c/filaments" -> {
+                    printerReads += path
+                    h3cReads++
+                    if (h3cReads == 1) {
+                        json(200, mapOf(
+                            "filaments" to listOf(
+                                mapOf("slot" to 2, "destinationId" to "h3c", "label" to "AMS-3H 2", "name" to "PLA Matte Black", "material" to "PLA Matte", "colour" to "#111111", "filamentId" to "GFA01", "feed" to "ams", "libraryFilamentId" to "saved-matte-black"),
+                                mapOf("slot" to 4, "destinationId" to "h3c", "label" to "AMS-3H 4", "name" to "PLA Matte Ivory", "material" to "PLA Matte", "colour" to "#EEEEEE", "filamentId" to "GFA01", "feed" to "ams"),
+                            ),
+                            "unavailable" to listOf(
+                                mapOf("slot" to 8, "destinationId" to "h3c", "label" to "AMS-3H 8", "feed" to "ams", "material" to "TPU 75A", "colour" to "#FF5500", "name" to "TPU 75A Orange", "reason" to "Needs 2.85 mm toolhead"),
+                            ),
+                        ))
+                    } else {
+                        throw TransportException("printer busy")
+                    }
+                }
+                path == "/v1/objects/printers/empty/filaments" -> {
+                    printerReads += path
+                    json(200, mapOf("filaments" to emptyList<Any>(), "unavailable" to emptyList<Any>()))
+                }
+                path.endsWith("/slot") -> {
+                    slotWrites++
+                    json(200, mapOf("status" to "applied"))
+                }
+                else -> json(404, mapOf("error" to "not-found"))
+            }
+        }
+        useCompanion(transport)
+        state.capabilities.value = setOf("filamentLibrary")
+        state.capabilitiesLoaded.value = true
+        state.catalog.value = PrinterCatalog(listOf(
+            PrinterDestination("h3c", "H3C", backend = "bambu-printer-mcp", state = "ready"),
+            PrinterDestination("empty", "Empty Printer", backend = "bambu-printer-mcp", state = "ready"),
+            PrinterDestination("off", "Offline Printer", backend = "bambu-printer-mcp", state = "offline"),
+        ), "h3c")
+        compose.setContent { WithApp { com.scantomake.counterpart.ui.FilamentLibraryScreen(back = {}) } }
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("loaded-slot-h3c-ams-2").fetchSemanticsNodes().isNotEmpty() }
+
+        // Scoped strictly to default printer (never queried empty or offline printers, never wrote to printer)
+        assertEquals(listOf("/v1/objects/printers/h3c/filaments"), printerReads)
+        assertEquals(0, slotWrites)
+
+        // Independent duplicate physical slots (same GFA01, slots 2 & 4) and blocked slot 8 all render
+        compose.onNodeWithTag("loaded-slot-h3c-ams-2").assertExists()
+        compose.onNodeWithTag("loaded-slot-h3c-ams-4").assertExists()
+        compose.onNodeWithTag("unavailable-spool-8").assertExists()
+        compose.onNodeWithText("Loaded in AMS-3H 2", substring = true).assertExists()
+        compose.onNodeWithText("Workshop Green").assertExists()
+
+        // Failed refresh keeps prior slots and marks them stale
+        compose.onNodeWithTag("reload-loaded-spools").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("loaded-spools-stale").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("loaded-slot-h3c-ams-2").assertExists()
+
+        // Switch to empty printer -> empty state
+        compose.onNodeWithTag("library-printer-empty").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("No spools reported on Empty Printer.")).fetchSemanticsNodes().isNotEmpty() }
+
+        // Switch to offline printer -> offline notice without blocking saved profiles
+        compose.onNodeWithTag("library-printer-off").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("loaded-spools-offline").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Workshop Green").assertExists()
     }
 
     /** An older computer without the library says to update it; the library isn't offered. */
@@ -3258,7 +3338,7 @@ class HomeLayoutTests {
     }
     private val printButton = hasTestTag("print-submit")
 
-    @Test fun anotherDesignOfTheSamePlateIsPreviewedAgainAndTheChosenSpoolStaysWithProjectsPresent() {
+    @Test fun anotherDesignOfTheSamePlateIsPreviewedAgainWithNewRevisionsSuggestedSpoolWithProjectsPresent() {
         val computer = DesignComputer("one").openPrint()
         computer.waitForPreview(1)
         computer.chooseDock5()
@@ -3266,18 +3346,20 @@ class HomeLayoutTests {
         val held = kotlinx.coroutines.CompletableDeferred<Unit>()
         computer.beforeSlicing = { held.await() }
         computer.become("two")
-        compose.onNodeWithTag("slice-to-print").assertIsEnabled().performClick()
+        compose.waitUntil(10_000) { computer.asked("filaments") == 2 }
+        compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("slice-to-print") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("slice-to-print").performClick()
         compose.waitUntil(10_000) { computer.asked("estimate") == 3 }
         compose.onNodeWithTag("slice-to-print").assertIsNotEnabled()
         held.complete(Unit)
         compose.waitUntil(10_000) { compose.onAllNodes(printButton and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
-        assertEquals("the loaded spools aren't about a design", 1, computer.asked("filaments"))
-        assertEquals(32, computer.sent("estimate").last()["filament"]!!.jsonObject.slot)
+        assertEquals("a new design revision re-reads filaments for its own suggested spool", 2, computer.asked("filaments"))
+        assertEquals(28, computer.sent("estimate").last()["filament"]!!.jsonObject.slot)
         assertTrue(computer.sent("estimate").none { "designId" in it })
         val print = computer.print()
         assertEquals("two", print["designId"]!!.jsonPrimitive.content)
         assertEquals(printerSelection("print", "estimate")["sliceSha256"], print["sliceSha256"])
-        assertEquals(32, print["filament"]!!.jsonObject.slot)
+        assertEquals(28, print["filament"]!!.jsonObject.slot)
     }
 
     /** The computer refuses part spools chosen for the design before: they are proposed again, with the new design's version. */
@@ -3338,6 +3420,449 @@ class HomeLayoutTests {
         val print = computer.print()
         assertEquals("one", print["designId"]!!.jsonPrimitive.content)
         assertEquals(32, print["filament"]!!.jsonObject.slot)
+    }
+
+    @Test fun cachedEstimateReopensOnChangedDesignWithLighterSpoolAndReadAgainAndPrintsWithoutSlicing() {
+        val previewJson = parseObject(contractFixture("print-estimate-preview.json").readBytes())!!
+        val cachedSha = previewJson["sliceSha256"]!!.jsonPrimitive.content
+        var spoolReads = 0
+        val cachedEstimatePayload = JsonObject(
+            previewJson + mapOf(
+                "destinationId" to JsonPrimitive(H3C),
+                "designId" to JsonPrimitive("revision-two"),
+                "seconds" to JsonPrimitive(3180),
+                "grams" to JsonPrimitive(28),
+                "layers" to JsonPrimitive(222),
+                "wallLoops" to JsonPrimitive(4),
+                "layerHeightMm" to JsonPrimitive(0.2),
+            ),
+        )
+        val lighterSpool = mapOf(
+            "slot" to 5,
+            "colour" to "#E8E8E8",
+            "material" to "PLA",
+            "name" to "Light PLA",
+            "filamentId" to "GFA00",
+            "destinationId" to H3C,
+            "label" to "AMS-3H 5 · 0.4 mm Standard",
+            "suggested" to true,
+        )
+        val transport = SuspendingTransport { request ->
+            when (request.url.substringAfter(":9077")) {
+                "/v1/objects/$PROJECT/filaments" -> {
+                    spoolReads++
+                    json(
+                        200,
+                        mapOf(
+                            "filaments" to listOf(lighterSpool),
+                            "notice" to if (spoolReads == 1) "Spool is lighter than earlier run; tap Read Again to refresh." else null,
+                        ),
+                    )
+                }
+                "/v1/objects/$PROJECT/colour-mapping" -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                "/v1/objects/$PROJECT/estimate/cached" -> json(200, mapOf("status" to "hit", "estimate" to cachedEstimatePayload))
+                "/v1/objects/$PROJECT/estimate" -> error("cached hit must not call POST /estimate")
+                "/v1/objects/$PROJECT/print" -> objectReply(stl(PROJECT, "Phone holder", state = "printing"))
+                else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unexpected request")))
+            }
+        }
+        useCompanion(transport)
+        val raw = stl(PROJECT, "Phone holder", ",\"printerDestinationId\":\"$H3C\"", model = "current/part.stl").raw
+        val revised = requireNotNull(
+            Project.decode(JsonObject(raw + ("current" to JsonObject(raw["current"]!!.jsonObject + ("designId" to JsonPrimitive("revision-two")))))),
+        )
+        state.projects.value = listOf(revised, stl(T_CLIP, "Cable clip"))
+        state.loaded.value = true
+        state.catalog.value = WireJson.decodeFromJsonElement<PrinterCatalog>(printerSelection("defaultPrinter", "saved"))
+        compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
+
+        // Verified cached hit immediately populates estimate metrics and enables Print with 0 POST /estimate calls.
+        compose.waitUntil(10_000) { compose.onAllNodes(printButton and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("222 layers", substring = true).assertExists()
+        assertEquals(1, transport.paths.count { it.endsWith("/$PROJECT/estimate/cached") })
+        assertEquals(0, transport.paths.count { it.endsWith("/$PROJECT/estimate") })
+
+        // Tapping Read Again refreshes spools and re-verifies /estimate/cached without slicing.
+        compose.onNodeWithText("Read Again").performScrollTo().performClick()
+        compose.waitUntil(10_000) { transport.paths.count { it.endsWith("/$PROJECT/estimate/cached") } >= 2 }
+        compose.waitUntil(10_000) { compose.onAllNodes(printButton and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(0, transport.paths.count { it.endsWith("/$PROJECT/estimate") })
+
+        // Print sends the exact cached sliceSha256 and designId with 0 POST /estimate calls.
+        compose.onNode(printButton).performClick()
+        compose.waitUntil(5_000) { transport.paths.any { it.endsWith("/$PROJECT/print") } }
+        val printBody = WireJson.parseToJsonElement(
+            String(synchronized(transport.calls) { transport.calls.single { it.url.endsWith("/$PROJECT/print") } }.body!!),
+        ).jsonObject
+        assertEquals(cachedSha, printBody["sliceSha256"]!!.jsonPrimitive.content)
+        assertEquals("revision-two", printBody["designId"]!!.jsonPrimitive.content)
+        assertEquals(5, printBody["filament"]!!.jsonObject.slot)
+        assertEquals(0, transport.paths.count { it.endsWith("/$PROJECT/estimate") })
+    }
+
+    @Test fun cachedEstimateIgnoresWrongPrinterStaleDesignUnverifiedPreviewAndMiss() {
+        val previewJson = parseObject(contractFixture("print-estimate-preview.json").readBytes())!!
+        val spool = mapOf(
+            "slot" to 5,
+            "colour" to "#E8E8E8",
+            "material" to "PLA",
+            "name" to "Light PLA",
+            "filamentId" to "GFA00",
+            "destinationId" to H3C,
+            "label" to "AMS-3H 5 · 0.4 mm Standard",
+            "suggested" to true,
+        )
+        val cases = listOf(
+            "wrong-printer" to mapOf(
+                "status" to "hit",
+                "estimate" to JsonObject(previewJson + mapOf("destinationId" to JsonPrimitive("other-printer"), "designId" to JsonPrimitive("revision-two"))),
+            ),
+            "stale-design" to mapOf(
+                "status" to "hit",
+                "estimate" to JsonObject(previewJson + mapOf("destinationId" to JsonPrimitive(H3C), "designId" to JsonPrimitive("revision-one"))),
+            ),
+            "unverified-preview" to mapOf(
+                "status" to "hit",
+                "estimate" to JsonObject(previewJson - "preview" + mapOf("destinationId" to JsonPrimitive(H3C), "designId" to JsonPrimitive("revision-two"))),
+            ),
+            "miss" to mapOf("status" to "miss", "estimate" to null),
+        )
+        val raw = stl(PROJECT, "Phone holder", ",\"printerDestinationId\":\"$H3C\"", model = "current/part.stl").raw
+        val revised = requireNotNull(
+            Project.decode(JsonObject(raw + ("current" to JsonObject(raw["current"]!!.jsonObject + ("designId" to JsonPrimitive("revision-two")))))),
+        )
+        var currentCase = 0
+        val transport = SuspendingTransport { request ->
+            when (request.url.substringAfter(":9077")) {
+                "/v1/objects/$PROJECT" -> objectReply(revised)
+                "/v1/objects/$PROJECT/filaments" -> json(200, mapOf("filaments" to listOf(spool), "notice" to "Check spool."))
+                "/v1/objects/$PROJECT/colour-mapping" -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                "/v1/objects/$PROJECT/estimate/cached" -> json(200, cases[currentCase].second)
+                "/v1/objects/$PROJECT/estimate" -> error("idle sheet must not auto-slice on ${cases[currentCase].first}")
+                else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unexpected request")))
+            }
+        }
+        useCompanion(transport)
+        state.projects.value = listOf(revised, stl(T_CLIP, "Cable clip"))
+        state.loaded.value = true
+        state.catalog.value = WireJson.decodeFromJsonElement<PrinterCatalog>(printerSelection("defaultPrinter", "saved"))
+        compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
+
+        for (index in cases.indices) {
+            currentCase = index
+            if (index > 0) {
+                compose.onNodeWithText("Read Again").performScrollTo().performClick()
+            }
+            val expectedCalls = index + 1
+            compose.waitUntil(10_000) { transport.paths.count { it.endsWith("/$PROJECT/estimate/cached") } >= expectedCalls }
+            compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("slice-to-print") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+            compose.onAllNodes(printButton).assertCountEquals(0)
+            assertEquals("0 auto-slices for ${cases[index].first}", 0, transport.paths.count { it.endsWith("/$PROJECT/estimate") })
+        }
+    }
+
+    @Test fun manualSliceWhileCheckingCacheClearsSpinnerAndShowsAuthoritativeWarningAfterLateLookup() {
+        val previewJson = parseObject(contractFixture("print-estimate-preview.json").readBytes())!!
+        val releaseLookup = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val spool = mapOf(
+            "slot" to 5,
+            "colour" to "#E8E8E8",
+            "material" to "PLA",
+            "name" to "Light PLA",
+            "filamentId" to "GFA00",
+            "destinationId" to H3C,
+            "label" to "AMS-3H 5 · 0.4 mm Standard",
+            "suggested" to true,
+        )
+        val warnedEstimate = JsonObject(
+            previewJson + mapOf(
+                "destinationId" to JsonPrimitive(H3C),
+                "designId" to JsonPrimitive("revision-two"),
+                "seconds" to JsonPrimitive(3180),
+                "grams" to JsonPrimitive(28),
+                "layers" to JsonPrimitive(222),
+                "slicerWarning" to JsonPrimitive("Large overhang on plate 1; add supports."),
+                "processNote" to JsonPrimitive("4 walls · 0.20 mm"),
+            ),
+        )
+        val transport = SuspendingTransport { request ->
+            when (request.url.substringAfter(":9077")) {
+                "/v1/objects/$PROJECT/filaments" -> json(200, mapOf("filaments" to listOf(spool)))
+                "/v1/objects/$PROJECT/colour-mapping" -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                "/v1/objects/$PROJECT/estimate/cached" -> {
+                    releaseLookup.await()
+                    json(200, mapOf("status" to "miss", "estimate" to null))
+                }
+                "/v1/objects/$PROJECT/estimate" -> json(200, warnedEstimate)
+                else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unexpected request")))
+            }
+        }
+        useCompanion(transport)
+        val raw = stl(PROJECT, "Phone holder", ",\"printerDestinationId\":\"$H3C\"", model = "current/part.stl").raw
+        val revised = requireNotNull(
+            Project.decode(JsonObject(raw + ("current" to JsonObject(raw["current"]!!.jsonObject + ("designId" to JsonPrimitive("revision-two")))))),
+        )
+        state.projects.value = listOf(revised, stl(T_CLIP, "Cable clip"))
+        state.loaded.value = true
+        state.catalog.value = WireJson.decodeFromJsonElement<PrinterCatalog>(printerSelection("defaultPrinter", "saved"))
+        compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
+
+        // Lookup is held in flight: spinner shows "Checking for an existing slice…" and manual Slice is still clickable.
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Checking for an existing slice…", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("slice-to-print").performClick()
+
+        // Manual slice completes and wins: Print enables, spinner clears, authoritative warning & metrics appear.
+        compose.waitUntil(10_000) { compose.onAllNodes(printButton and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        releaseLookup.complete(Unit)
+        compose.waitForIdle()
+
+        compose.onAllNodesWithText("Checking for an existing slice…", substring = true).assertCountEquals(0)
+        compose.onNodeWithText("Large overhang on plate 1; add supports.").assertExists()
+        compose.onNodeWithText("222 layers", substring = true).assertExists()
+        assertEquals(1, transport.paths.count { it.endsWith("/$PROJECT/estimate") })
+    }
+
+    @Test fun reconnectingAfterChangingSettingWhileAwayChecksCacheWithoutReSlicingSettledResult() {
+        val previewJson = parseObject(contractFixture("print-estimate-preview.json").readBytes())!!
+        val spool = mapOf(
+            "slot" to 5,
+            "colour" to "#E8E8E8",
+            "material" to "PLA",
+            "name" to "Light PLA",
+            "filamentId" to "GFA00",
+            "destinationId" to H3C,
+            "label" to "AMS-3H 5 · 0.4 mm Standard",
+            "suggested" to true,
+        )
+        val cachedRequests = mutableListOf<JsonObject>()
+        val transport = SuspendingTransport { request ->
+            when (request.url.substringAfter(":9077")) {
+                "/v1/objects/$PROJECT/filaments" -> json(200, mapOf("filaments" to listOf(spool)))
+                "/v1/objects/$PROJECT/colour-mapping" -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                "/v1/objects/$PROJECT/estimate/cached" -> {
+                    val body = WireJson.parseToJsonElement(String(request.body!!)).jsonObject
+                    synchronized(cachedRequests) { cachedRequests.add(body) }
+                    val strength = body["strength"]?.jsonPrimitive?.content ?: "standard"
+                    val walls = if (strength == "strong") 4 else 2
+                    val hit = JsonObject(
+                        previewJson + mapOf(
+                            "destinationId" to JsonPrimitive(H3C),
+                            "designId" to JsonPrimitive("revision-two"),
+                            "seconds" to JsonPrimitive(if (strength == "strong") 4200 else 3180),
+                            "grams" to JsonPrimitive(if (strength == "strong") 36 else 28),
+                            "layers" to JsonPrimitive(222),
+                            "wallLoops" to JsonPrimitive(walls),
+                        ),
+                    )
+                    json(200, mapOf("status" to "hit", "estimate" to hit))
+                }
+                "/v1/objects/$PROJECT/estimate" -> error("cached hits must not trigger POST /estimate")
+                else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unexpected request")))
+            }
+        }
+        useCompanion(transport)
+        val raw = stl(PROJECT, "Phone holder", ",\"printerDestinationId\":\"$H3C\"", model = "current/part.stl").raw
+        val revised = requireNotNull(
+            Project.decode(JsonObject(raw + ("current" to JsonObject(raw["current"]!!.jsonObject + ("designId" to JsonPrimitive("revision-two")))))),
+        )
+        state.projects.value = listOf(revised, stl(T_CLIP, "Cable clip"))
+        state.loaded.value = true
+        state.catalog.value = WireJson.decodeFromJsonElement<PrinterCatalog>(
+            JsonObject(
+                printerSelection("defaultPrinter", "saved") + (
+                    "destinations" to JsonArray(
+                        printerSelection("defaultPrinter", "saved")["destinations"]!!.jsonArray.map { d ->
+                            val obj = d.jsonObject
+                            JsonObject(
+                                obj + (
+                                    "capabilities" to JsonObject(
+                                        (obj["capabilities"]?.jsonObject ?: JsonObject(emptyMap())) + mapOf(
+                                            "strength" to JsonPrimitive(true),
+                                        ),
+                                    )
+                                ),
+                            )
+                        },
+                    )
+                ),
+            ),
+        )
+        compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
+
+        // Initial cached hit settles for Standard (2 walls).
+        compose.waitUntil(10_000) { compose.onAllNodes(printButton and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("2 walls", substring = true).assertExists()
+        assertEquals(1, transport.paths.count { it.endsWith("/$PROJECT/estimate/cached") })
+
+        // Brief away flicker with no setting change: must NOT trigger redundant lookup or slice.
+        compose.runOnUiThread { state.link.value = com.scantomake.counterpart.api.MacLink.NotAnswering }
+        compose.waitForIdle()
+        compose.runOnUiThread { state.link.value = com.scantomake.counterpart.api.MacLink.Connected }
+        compose.waitForIdle()
+        assertEquals(1, transport.paths.count { it.endsWith("/$PROJECT/estimate/cached") })
+        assertEquals(0, transport.paths.count { it.endsWith("/$PROJECT/estimate") })
+
+        // Go away, change Strength to Strong while away: nothing sent while away.
+        compose.runOnUiThread { state.link.value = com.scantomake.counterpart.api.MacLink.NotAnswering }
+        compose.waitForIdle()
+        compose.onNodeWithText("Strong").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(1, transport.paths.count { it.endsWith("/$PROJECT/estimate/cached") })
+        assertEquals(0, transport.paths.count { it.endsWith("/$PROJECT/estimate") })
+
+        // Reconnect: immediately checks /estimate/cached for Strong and restores 4-wall hit with 0 POST /estimate.
+        compose.runOnUiThread { state.link.value = com.scantomake.counterpart.api.MacLink.Connected }
+        compose.waitUntil(10_000) { transport.paths.count { it.endsWith("/$PROJECT/estimate/cached") } >= 2 }
+        compose.waitUntil(10_000) { compose.onAllNodes(printButton and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("4 walls", substring = true).assertExists()
+        assertEquals("strong", synchronized(cachedRequests) { cachedRequests.last() }["strength"]?.jsonPrimitive?.content)
+        assertEquals(0, transport.paths.count { it.endsWith("/$PROJECT/estimate") })
+    }
+
+    @Test fun singleSpoolUpdatedRevisionSameFileAdoptsNewSpoolAndRecipeWithoutSendingEarlierRecipe() {
+        val previewJson = parseObject(contractFixture("print-estimate-preview.json").readBytes())!!
+        val shaRev1 = "1".repeat(64)
+        val shaRev2 = "2".repeat(64)
+        fun previewFor(sha: String) = JsonObject(
+            previewJson["preview"]!!.jsonObject + ("sha256" to JsonPrimitive(sha)),
+        )
+        fun spoolMap(slot: Int, colour: String, name: String, label: String, suggested: Boolean) = mapOf(
+            "slot" to slot,
+            "colour" to colour,
+            "material" to "PLA",
+            "name" to name,
+            "filamentId" to "GFA00",
+            "destinationId" to H3C,
+            "label" to label,
+            "suggested" to suggested,
+        )
+        var revision = "rev-1"
+        val cachedAfterRev2 = mutableListOf<JsonObject>()
+        var filamentReads = 0
+        val transport = SuspendingTransport { request ->
+            when (request.url.substringAfter(":9077")) {
+                "/v1/objects/$PROJECT/filaments" -> {
+                    filamentReads++
+                    val isRev2 = revision == "rev-2"
+                    json(
+                        200,
+                        mapOf(
+                            "filaments" to listOf(
+                                spoolMap(1, "#222222", "Dark PLA", "AMS-3H 1 · 0.4 mm Standard", suggested = !isRev2),
+                                spoolMap(5, "#E8E8E8", "Light PLA", "AMS-3H 5 · 0.4 mm Standard", suggested = isRev2),
+                            ),
+                            "notice" to "Verify loaded spool.",
+                            "resume" to if (isRev2) {
+                                mapOf("quality" to "standard", "strength" to "standard", "copies" to 1)
+                            } else {
+                                mapOf("quality" to "fine", "strength" to "strong", "copies" to 1)
+                            },
+                        ),
+                    )
+                }
+                "/v1/objects/$PROJECT/colour-mapping" -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                "/v1/objects/$PROJECT/estimate/cached" -> {
+                    val body = WireJson.parseToJsonElement(String(request.body!!)).jsonObject
+                    if (revision == "rev-2") synchronized(cachedAfterRev2) { cachedAfterRev2.add(body) }
+                    val slot = body["filament"]?.jsonObject?.slot
+                    val hit = when {
+                        revision == "rev-1" && slot == 1 -> JsonObject(
+                            previewJson + mapOf(
+                                "destinationId" to JsonPrimitive(H3C),
+                                "designId" to JsonPrimitive("rev-1"),
+                                "sliceSha256" to JsonPrimitive(shaRev1),
+                                "preview" to previewFor(shaRev1),
+                                "wallLoops" to JsonPrimitive(4),
+                            ),
+                        )
+                        revision == "rev-2" && slot == 5 -> JsonObject(
+                            previewJson + mapOf(
+                                "destinationId" to JsonPrimitive(H3C),
+                                "designId" to JsonPrimitive("rev-2"),
+                                "sliceSha256" to JsonPrimitive(shaRev2),
+                                "preview" to previewFor(shaRev2),
+                                "wallLoops" to JsonPrimitive(2),
+                            ),
+                        )
+                        else -> null
+                    }
+                    json(200, if (hit != null) mapOf("status" to "hit", "estimate" to hit) else mapOf("status" to "miss", "estimate" to null))
+                }
+                "/v1/objects/$PROJECT/estimate" -> error("verified cached hits must not call POST /estimate")
+                "/v1/objects/$PROJECT/print" -> objectReply(stl(PROJECT, "Phone holder", state = "printing"))
+                else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unexpected request")))
+            }
+        }
+        useCompanion(transport)
+        fun projectFor(designId: String): Project {
+            val raw = stl(PROJECT, "Phone holder", ",\"printerDestinationId\":\"$H3C\"", model = "current/part.stl").raw
+            return requireNotNull(
+                Project.decode(
+                    JsonObject(
+                        raw + ("current" to JsonObject(
+                            raw["current"]!!.jsonObject + mapOf(
+                                "designId" to JsonPrimitive(designId),
+                                "material" to JsonPrimitive("PLA"),
+                            ),
+                        )),
+                    ),
+                ),
+            )
+        }
+        state.projects.value = listOf(projectFor("rev-1"), stl(T_CLIP, "Cable clip"))
+        state.loaded.value = true
+        state.catalog.value = WireJson.decodeFromJsonElement<PrinterCatalog>(
+            JsonObject(
+                printerSelection("defaultPrinter", "saved") + (
+                    "destinations" to JsonArray(
+                        printerSelection("defaultPrinter", "saved")["destinations"]!!.jsonArray.map { d ->
+                            val obj = d.jsonObject
+                            JsonObject(
+                                obj + (
+                                    "capabilities" to JsonObject(
+                                        (obj["capabilities"]?.jsonObject ?: JsonObject(emptyMap())) + mapOf(
+                                            "quality" to JsonPrimitive(true),
+                                            "strength" to JsonPrimitive(true),
+                                        ),
+                                    )
+                                ),
+                            )
+                        },
+                    )
+                ),
+            ),
+        )
+        compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
+
+        // Initial rev-1 loads slot 1 (Dark PLA) with fine/strong resume and hits cache; user also explicitly taps slot 1.
+        compose.waitUntil(10_000) { compose.onAllNodes(printButton and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("spool-chip-1").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(1, filamentReads)
+
+        // Update in place to rev-2 (same model path, same PLA material; slot 1 still physically in AMS).
+        revision = "rev-2"
+        compose.runOnUiThread { state.show(projectFor("rev-2")) }
+        compose.waitUntil(10_000) { filamentReads >= 2 }
+        compose.waitUntil(10_000) { synchronized(cachedAfterRev2) { cachedAfterRev2.isNotEmpty() } }
+        compose.waitUntil(10_000) { compose.onAllNodes(printButton and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+
+        // Never momentarily sent rev-1's slot 1 or rev-1's fine/strong recipe after switching to rev-2.
+        val rev2Calls = synchronized(cachedAfterRev2) { cachedAfterRev2.toList() }
+        assertTrue("rev-2 never sent earlier slot 1: $rev2Calls", rev2Calls.all { it["filament"]?.jsonObject?.slot == 5 })
+        assertTrue("rev-2 adopted new standard/standard recipe: $rev2Calls",
+            rev2Calls.all { it["quality"]?.jsonPrimitive?.content == "standard" && it["strength"]?.jsonPrimitive?.content == "standard" })
+
+        // Print sends rev-2's exact sliceSha256, designId, and lighter spool slot 5 with 0 POST /estimate.
+        compose.onNode(printButton).performClick()
+        compose.waitUntil(5_000) { transport.paths.any { it.endsWith("/$PROJECT/print") } }
+        val printBody = WireJson.parseToJsonElement(
+            String(synchronized(transport.calls) { transport.calls.single { it.url.endsWith("/$PROJECT/print") } }.body!!),
+        ).jsonObject
+        assertEquals(shaRev2, printBody["sliceSha256"]!!.jsonPrimitive.content)
+        assertEquals("rev-2", printBody["designId"]!!.jsonPrimitive.content)
+        assertEquals(5, printBody["filament"]!!.jsonObject.slot)
+        assertEquals(0, transport.paths.count { it.endsWith("/$PROJECT/estimate") })
     }
 
     /** The computer sliced a design this phone hasn't heard of: the sheet reads the project, then previews that design. */

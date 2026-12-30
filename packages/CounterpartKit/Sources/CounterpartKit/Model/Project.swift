@@ -335,6 +335,27 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
         return v.isFinite && abs(v) < 9e18 ? Int64(v) : 0
     }
 
+    /// A recovered assembly can arrive long after a pass ends. A locate
+    /// can also replace it without changing any of the other media. Give
+    /// only that file a new identity, including in an earlier design.
+    public func assemblyDigest(for path: String) -> String? {
+        guard path.hasSuffix("/use.stl") || path.hasSuffix("/together.usdz") else { return nil }
+        let pose: Result.Assembly?
+        if path.hasPrefix("versions/") {
+            pose = versions?.first { path.hasPrefix("versions/\($0.id)/") }?.result.assembly
+                ?? (current?.model.hasPrefix("versions/") == true ? current?.assembly : nil)
+        } else { pose = current?.assembly }
+        guard let pose else { return nil }
+        let digest = path == pose.mesh ? pose.sha256 : path == pose.scene ? pose.sceneSha256 : nil
+        guard let digest, digest.utf8.count == 64, digest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        return digest
+    }
+
+    public func assemblyFilename(for path: String) -> String? {
+        guard let digest = assemblyDigest(for: path) else { return nil }
+        return digest + "-" + (path as NSString).lastPathComponent
+    }
+
     /// The pass in progress, if the Mac is working.
     public var runningPass: Pass? { state == .touchingUp ? passes.last(where: { $0.endedAtMs == nil }) : nil }
 
@@ -552,6 +573,28 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
         public var filaments: [DeclaredFilament]?
         /// A fit's places for the scanned object, as the pass that made it said (docs/protocols/seats.md).
         public var seats: [Seat]?
+        /// The installed printed bodies and placements share one coordinate
+        /// system. The optional USDZ already contains the aligned scan.
+        public struct Assembly: Codable, Equatable, Sendable {
+            public var mesh: String
+            public var sha256: String?
+            public var seats: [Seat]?
+            public var scene: String?
+            public var sceneBytes: Double?
+            public var sceneSha256: String?
+            public var scanScale: Double?
+            public init(mesh: String, seats: [Seat]?, scene: String? = nil, sceneBytes: Double? = nil) {
+                self.mesh = mesh
+                self.seats = seats
+                self.scene = scene
+                self.sceneBytes = sceneBytes
+            }
+        }
+        public var assembly: Assembly?
+        public var togetherNotice: String?
+        /// Old companions ignore a revision ID and would place the wrong design.
+        public var versionPlacement: Bool?
+        public var placementLayout: Bool?
         /// The merged mesh beside a multi-part design's 3MF (`current/model.stl`, `versions/<id>/model.stl`), listed by the Mac
         /// only while that file is there (#769, review of #770). Absent: no mesh to turn, so the design is its picture.
         public var mergedMesh: String?
@@ -572,7 +615,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
             self.filaments = filaments; self.seats = seats; self.mergedMesh = mergedMesh; self.draft = draft; self.parts = parts; self.plateFile = plateFile
             self.designChecks = designChecks
         }
-        private enum CodingKeys: String, CodingKey { case designId, model, renders, sizeMm, summary, changes, engine, ownSettings, filaments, seats, mergedMesh, draft, parts, plateFile, designChecks }
+        private enum CodingKeys: String, CodingKey { case designId, model, renders, sizeMm, summary, changes, engine, ownSettings, filaments, seats, assembly, togetherNotice, versionPlacement, placementLayout, mergedMesh, draft, parts, plateFile, designChecks }
         /// A malformed optional (say, `changes`) is left out; the model and renders still show.
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -586,6 +629,10 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
             ownSettings = (try? c.decodeIfPresent(Bool.self, forKey: .ownSettings)) ?? nil
             filaments = (try? c.decodeIfPresent([DeclaredFilament].self, forKey: .filaments)) ?? nil
             seats = (try? c.decodeIfPresent([Seat].self, forKey: .seats)) ?? nil
+            assembly = (try? c.decodeIfPresent(Assembly.self, forKey: .assembly)) ?? nil
+            placementLayout = try? c.decodeIfPresent(Bool.self, forKey: .placementLayout)
+            versionPlacement = try? c.decodeIfPresent(Bool.self, forKey: .versionPlacement)
+            togetherNotice = try? c.decodeIfPresent(String.self, forKey: .togetherNotice)
             mergedMesh = (try? c.decodeIfPresent(String.self, forKey: .mergedMesh)) ?? nil
             draft = (try? c.decodeIfPresent(DesignDraft.self, forKey: .draft)) ?? nil
             plateFile = (try? c.decodeIfPresent(PlateFile.self, forKey: .plateFile)) ?? nil
@@ -752,6 +799,13 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
         public var translationMm: [Double]
         public var rotationDeg: [Double]
         public var check: Check?
+        public var replacesScan: Bool?
+        public struct SizeReference: Codable, Equatable, Sendable {
+            public var label: String
+            public var scanMm: Double
+            public var measuredMm: Double
+        }
+        public var sizeReference: SizeReference?
         public struct Check: Codable, Equatable, Sendable { public var minimumGapMm: Double?; public var interferenceMm3: Double?; public var clear: Bool? }
         public init(name: String? = nil, translationMm: [Double], rotationDeg: [Double]) { self.name = name; self.translationMm = translationMm; self.rotationDeg = rotationDeg }
         /// Row-major 4×4: Rz·Ry·Rx, then the translation (the printer MCP's `cad_check_fit`).
@@ -760,9 +814,17 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
             let a = rotationDeg.map { $0 * .pi / 180 }
             let (cx, sx, cy, sy, cz, sz) = (cos(a[0]), sin(a[0]), cos(a[1]), sin(a[1]), cos(a[2]), sin(a[2]))
             let t = translationMm
-            return [cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx, t[0],
-                    sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx, t[1],
-                    -sy, cy * sx, cy * cx, t[2],
+            // The translation already uses physical mm. Only the capture
+            // coordinates have the independent scale calibration.
+            let k: Double
+            if let q = sizeReference, q.scanMm > 0, (0.5...2).contains(q.measuredMm / q.scanMm) {
+                k = q.measuredMm / q.scanMm
+            } else {
+                k = 1
+            }
+            return [k * cz * cy, k * (cz * sy * sx - sz * cx), k * (cz * sy * cx + sz * sx), t[0],
+                    k * sz * cy, k * (sz * sy * sx + cz * cx), k * (sz * sy * cx - cz * sx), t[1],
+                    -k * sy, k * cy * sx, k * cy * cx, t[2],
                     0, 0, 0, 1]
         }
     }
@@ -881,6 +943,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
         public var uncertain: Bool?
         public var destination: PrintDestination?
         public var printerStatus: PrinterStatus?
+        public var insertPlan: PrintInsertPlan?
         public var sliced: Bool?
         public var estimate: PrintEstimate?
         public var events: [PrintEvent]?
@@ -1166,6 +1229,17 @@ public struct PrintSettings: Codable, Equatable, Sendable {
 }
 
 /// `POST /v1/objects/<id>/estimate`: the slice with exactly the settings Print would use (PR 2).
+public struct PrintInsertPlan: Codable, Equatable, Sendable {
+    public struct Step: Codable, Equatable, Sendable {
+        public let title: String
+        public let detail: String
+        public let layer: Int?
+        public let mapPng: String?
+    }
+    public let title: String
+    public let steps: [Step]
+}
+
 public struct SliceEstimate: Codable, Equatable, Sendable {
     public var destinationId: String
     public var quality: String
@@ -1189,6 +1263,8 @@ public struct SliceEstimate: Codable, Equatable, Sendable {
     /// The printer's reason for the selection and the slicer's warning belong to the preview.
     public var spoolNote: String?
     public var slicerWarning: String?
+    public var processNote: String?
+    public var insertPlan: PrintInsertPlan?
 }
 
 /// What will print, drawn by the printer MCP from the exact sliced G-code (never a thumbnail or a design render).

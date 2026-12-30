@@ -4,6 +4,17 @@ import Foundation
 import func CounterpartKit.obtainSetupValue
 
 final class PrinterSetupTests: XCTestCase {
+    func testLibraryMatchesAreDisplayOnlyAndAbsenceIsDistinctFromEmpty() throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<6 { root.deleteLastPathComponent() }
+        let data = try Data(contentsOf: root.appending(path: "packages/contracts/fixtures/filament-profile-ids.json"))
+        let feeds = try JSONDecoder().decode([PrinterFilament].self, from: data)
+        XCTAssertEqual(feeds[0].compatibleLibraryIds, ["6e205402-96f2-4492-89b8-aa05603b5913"])
+        XCTAssertEqual(feeds[1].compatibleLibraryIds, [])
+        XCTAssertNil(feeds[2].compatibleLibraryIds)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(feeds), as: UTF8.self).contains("compatibleLibraryIds"))
+    }
+
     func testPrintAdvisoryDecodesOnlyOnTheSelectedDestination() throws {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<6 { root.deleteLastPathComponent() }

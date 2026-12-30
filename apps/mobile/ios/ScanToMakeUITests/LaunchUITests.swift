@@ -426,6 +426,10 @@ final class PrintScreensUITests: XCTestCase {
         let add = app.buttons["add-pause"]
         XCTAssertTrue(app.buttons["print-now"].waitForExistence(timeout: 20))
         for _ in 0..<3 { app.swipeUp() }
+        XCTAssertFalse(add.isHittable)
+        let advanced = app.buttons["advanced-stops"]
+        XCTAssertTrue(advanced.waitForExistence(timeout: 10))
+        advanced.tap()
         XCTAssertTrue(add.waitForExistence(timeout: 10))
         XCTAssertTrue(add.isEnabled)
         add.tap()

@@ -44,6 +44,7 @@ public struct PublishedExtras: Decodable, Sendable, Equatable {
         public let type: String?
         public let options: [Option]?
         public let multiple: Bool?
+        public let answers: [String]?
         /// The model page, for a `file` Ask.
         public let url: String?
         public let modelName: String?
@@ -213,6 +214,11 @@ public extension ControlClient {
     func answerAsk(_ id: String, askId: String, choices: [String]) async throws -> Project {
         struct Reply: Decodable { let object: Project }
         let reply: Reply = try await call("objects.answerAsk", ["id": .string(id), "askId": .string(askId), "choices": .array(choices.map(JSONValue.string))])
+        return reply.object
+    }
+    func answerPreference(_ id: String, askId: String, text: String) async throws -> Project {
+        struct Reply: Decodable { let object: Project }
+        let reply: Reply = try await call("objects.answerAsk", ["id": .string(id), "askId": .string(askId), "choices": .array([]), "text": .string(text)])
         return reply.object
     }
     /// A project for a published model: the page's link, and the person's words beside it.

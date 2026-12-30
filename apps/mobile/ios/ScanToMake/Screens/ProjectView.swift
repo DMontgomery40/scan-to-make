@@ -656,6 +656,13 @@ struct ProjectView: View {
     // MARK: Answering a card
 
     @ViewBuilder private func projectCommands(_ object: Project, _ words: ProjectWords) -> some View {
+        if object.showingDesign(viewingDesign).canRefreshPlacement, object.state != .printing, object.state != .touchingUp {
+            Button("Recheck Placement", systemImage: "arrow.clockwise") {
+                let version = viewingDesign
+                act { try await store.mac.client.locate(object.id, versionId: version, refresh: true) }
+            }.disabled(away || working).accessibilityIdentifier("gallery-relocate")
+                .accessibilityHint("Ask the design model to check this view again. Your printable file stays the same.")
+        }
         if store.macCapabilities.contains("projectPreferences") {
             Button("Project Settings", systemImage: "slider.horizontal.3") { showingSettings = true }.disabled(away)
         }
@@ -852,7 +859,9 @@ struct ProjectView: View {
             ProjectGalleryView(store: store, project: object, words: words,
                                height: ProjectGalleryView.nothingToShow(object, localScan: scanURL) ? Self.emptyStage : stage,
                                arFile: $arFile, localScan: scanURL, working: working || away,
-                               locate: { act { try await store.mac.client.locate(object.id) } })
+                               locate: { let version = viewingDesign
+                                   act { try await store.mac.client.locate(object.id, versionId: version) }
+                               })
             .task(id: scanKey) {
                 _ = scanKick.claim(scanKey); scanURL = object.current == nil ? store.mac.localScan(object.id) : nil
             }
@@ -864,6 +873,9 @@ struct ProjectView: View {
     // MARK: State cards
 
     @ViewBuilder private func stateCard(_ object: Project, _ words: ProjectWords) -> some View {
+        if let plan = object.print?.insertPlan, words.phase == .printed || words.phase == .sent || words.phase == .printing {
+            PrintAssemblyGuide(plan, paused: object.print?.live?.state == "paused", layer: object.print?.live?.job?.layer)
+        }
         switch words.phase {
         // A scan stopped before the fix, sent by itself to the project asking for it (#825): said before the question.
         case _ where store.recovering(object.id) != nil: workingCard(object, words)
@@ -1129,7 +1141,15 @@ struct ProjectView: View {
         askWorking = true; askProblem = nil
         Task {
             defer { askWorking = false }
-            do { let ticket = store.startRequest(); store.replace(try await store.mac.client.answerAsk(object.id, text: String(text.prefix(2000)), sizes: sizes), ticket: ticket); askText = "" }
+            do {
+                let ticket = store.startRequest()
+                if let ask = object.openAsk, ask.type == "choice" {
+                    store.replace(try await store.mac.client.answerPreference(object.id, askId: ask.id, text: text), ticket: ticket)
+                } else {
+                    store.replace(try await store.mac.client.answerAsk(object.id, text: String(text.prefix(2000)), sizes: sizes), ticket: ticket)
+                }
+                askText = ""
+            }
             catch let failure as CompanionError { askProblem = failure.message }
             catch { askProblem = CompanionError.unreachable.message }
         }

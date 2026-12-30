@@ -509,7 +509,8 @@ struct PrintersSettings: View {
         .sheet(isPresented: $showingFilaments) {
             let able = printers.filter { $0.capabilities?.filamentPresets == true }
             let presetPrinter = (able.first { $0.id == objects.savedDefaultPrinter } ?? able.first)?.id
-            SpareFilamentLibrary(socketPath: ModelAccessModel.socketPath(for: Installation(bundle: .main)), presetPrinter: presetPrinter)
+            SpareFilamentLibrary(socketPath: ModelAccessModel.socketPath(for: Installation(bundle: .main)), presetPrinter: presetPrinter,
+                                 printers: printers, defaultPrinter: objects.savedDefaultPrinter)
         }
         .onChange(of:updates.status) { _, status in
             // A download that finished: read the packages (and printers) again.

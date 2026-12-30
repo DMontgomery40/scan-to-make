@@ -244,10 +244,13 @@ async function upgraded(t, designs, seed) {
   const f = {service: open()};
   const {id} = await f.service.create('A phone holder', 'fit');
   await f.service.start(id); await f.service.settled(id);
+  // An older installation is stopped before the new one reads its file. In particular its background
+  // part-mesh writer must not race a fixture using another store's independent write queue.
+  await f.service.close();
   await store.update(id, o => ({...o, pageDesign: undefined, ...seed(o)}));
-  await f.service.close(); f.service = open();
+  f.service = open();
   f.get = () => f.service.get(id);
-  f.update = async change => { await store.update(id, change); await f.reopen(); };
+  f.update = async change => { await f.service.close(); await store.update(id, change); f.service = open(); };
   f.statuses = async () => publicObject(await f.get()).plates.map(plate => plate.status);
   f.select = plate => f.service.selectPlate(id, 0, plate);
   f.say = status => f.service.setStatus(id, status);

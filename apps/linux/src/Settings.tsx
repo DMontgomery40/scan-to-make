@@ -742,7 +742,11 @@ function Printers({
           one.
         </p>
       )}
-      <FilamentLibrary settingsVersion={settingsVersion} />
+      <FilamentLibrary
+        settingsVersion={settingsVersion}
+        printers={printers}
+        defaultDestinationId={defaultPrinter?.id}
+      />
       <h3>Printer software</h3>
       {autoUpdate.shown && (
         <>

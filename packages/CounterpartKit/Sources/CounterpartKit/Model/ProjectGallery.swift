@@ -11,6 +11,8 @@ public struct ProjectGallery: Equatable, Sendable {
         public enum Kind: String, Sendable { case part, plate, together, scan }
         public var id: String
         public var kind: Kind
+        /// Multi-plate designs have plate entries in place of the single part.
+        public var isPlacementSurface: Bool { kind == .part || kind == .plate }
         /// What a person calls it: "Your part", "Screws", "Together", "What you scanned".
         public var label: String
         public var drawing: Drawing
@@ -79,10 +81,29 @@ public struct ProjectGallery: Equatable, Sendable {
                   measures: part.isPlate ? "Plate" : "Part", sizeMm: part.sizeMm, photos: [])
         }
         let scans = project.scanModels(onThisDevice: scanOnThisDevice)
+        if let pose = project.current?.assembly, let model = project.current?.model, project.kind == "fit",
+           let scan = scans.first, scan.lowercased().hasSuffix(".usdz"),
+           let seats = pose.seats, !seats.isEmpty {
+            let prefix = (model as NSString).deletingLastPathComponent + "/"
+            // Never select a current mesh for an earlier design.
+            if pose.mesh == prefix + "use.stl" && (prefix == "current/" || prefix.hasPrefix("versions/")) {
+                let drawing: Drawing
+                if let scene = pose.scene, scene == prefix + "together.usdz",
+                   let bytes = pose.sceneBytes, bytes > 0, bytes <= scanLimit {
+                    drawing = .model(scene)
+                } else if seats.count == 1, seats[0].replacesScan == true {
+                    drawing = .model(pose.mesh)
+                } else {
+                    drawing = .assembly(part: pose.mesh, object: scan, seats: seats)
+                }
+                entries.append(Entry(id: "together", kind: .together, label: "Together", drawing: drawing,
+                                     colour: .neutral, measures: "Together", sizeMm: nil, photos: []))
+            }
+        }
         // Together: the one result with the scanned object in every seat, only where the pass said where it sits.
         // Only where it is drawn right today: a USDZ scan, whose frame (metres, Y up) the stages and the Mac's picture
         // assume. A scan in another frame (a handheld STL) gets no Together until the project carries its frame.
-        if let part = parts.first, parts.count == 1, let seats = project.current?.seats, !seats.isEmpty,
+        if project.current?.assembly == nil, let part = parts.first, parts.count == 1, let seats = project.current?.seats, !seats.isEmpty,
            let scan = scans.first, scan.lowercased().hasSuffix(".usdz") {
             let turns: Bool = switch part.drawing { case .model, .parts: true; default: false }
             if turns && project.usesCopyWorkflow {
@@ -98,7 +119,7 @@ public struct ProjectGallery: Equatable, Sendable {
         }
         // A fit laid out on plates is still one fit: its merged mesh, the frame its seats are in, never the plates' parts,
         // which lie where they print. An imported file has no such mesh (`model.stl` is only the chosen one of several STLs).
-        if parts.count > 1, parts.allSatisfy(\.isPlate), !project.usesCopyWorkflow, let seats = project.current?.seats, !seats.isEmpty,
+        if project.current?.assembly == nil, parts.count > 1, parts.allSatisfy(\.isPlate), !project.usesCopyWorkflow, let seats = project.current?.seats, !seats.isEmpty,
            let scan = scans.first, scan.lowercased().hasSuffix(".usdz"), let whole = project.partMesh, whole != "model.stl" {
             entries.append(Entry(id: "together", kind: .together, label: "Together", drawing: .assembly(part: whole, object: scan, seats: seats),
                                  colour: .neutral, measures: "Together", sizeMm: nil, photos: []))
@@ -281,9 +302,17 @@ extension Project {
 
     /// See it together: a part made to fit a scanned object, made before passes said where the object sits; the Mac
     /// can find it, changing nothing. Only for a USDZ scan, the one frame Together is drawn in today (§6.1).
+    private var supportsPlacement: Bool {
+        current?.model.hasPrefix("versions/") != true || current?.versionPlacement == true
+    }
+    public var canRefreshPlacement: Bool {
+        supportsPlacement && kind == "fit" && current?.assembly?.seats?.isEmpty == false && state != .printing && state != .touchingUp
+    }
+
     public var canLocate: Bool {
-        kind == "fit" && (scan?.lowercased().hasSuffix(".usdz") ?? false) && current != nil && !preservesPublishedFilaments
-            && (current?.seats ?? []).isEmpty && state != .printing && state != .touchingUp
+        supportsPlacement && current?.togetherNotice == nil && kind == "fit" && (scan?.lowercased().hasSuffix(".usdz") ?? false) && current != nil
+            && (current?.model.lowercased().hasSuffix(".stl") == true || current?.assembly != nil || current?.placementLayout == true)
+            && (current?.assembly == nil ? current?.seats : current?.assembly?.seats)?.isEmpty != false && state != .printing && state != .touchingUp
     }
 
     /// What a stage fetches to draw a scan: falls back to a preview when the full rebuild exceeds the transfer limit.

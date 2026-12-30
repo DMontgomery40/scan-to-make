@@ -50,6 +50,10 @@ struct SpoolPhotoMenu: View {
 struct FilamentLibraryView: View {
     let store: ProjectsStore
     @State private var spools: [SpareFilament]?
+    @State private var selectedPrinterId: String?
+    @State private var live = LiveSpoolsState()
+    @State private var liveTask: Task<Void, Never>?
+    @State private var showLab = false
     @State private var search = ""
     @State private var editing: SpareFilamentForm?
     @State private var scanning = false
@@ -68,14 +72,24 @@ struct FilamentLibraryView: View {
     private enum Operation { case read, save(SpareFilamentForm), remove(String), bringIn }
 
     private var offersPresets: Bool { store.macCapabilities.contains("filamentPresets") }
-    /// The printer whose slicer presets to list: the default one when its MCP can, else any that can.
+    private var supportsPrinterFilaments: Bool { store.macCapabilities.contains("printerFilaments") }
+    private var destinations: [PrinterDestination] { store.catalog?.destinations ?? [] }
+    private var selectedPrinter: PrinterDestination? {
+        FilamentLibraryInventory.scopedPrinter(from: destinations, preferred: selectedPrinterId, savedDefault: store.savedDefaultPrinter)
+    }
+    /// The printer whose slicer presets to list: the selected/default one when its MCP can, else any that can.
     private var presetPrinter: String? {
-        let able = (store.catalog?.destinations ?? []).filter { $0.capabilities?.filamentPresets == true }
-        return (able.first { $0.id == store.savedDefaultPrinter } ?? able.first)?.id
+        let able = destinations.filter { $0.capabilities?.filamentPresets == true }
+        return (able.first { $0.id == selectedPrinter?.id } ?? able.first { $0.id == store.savedDefaultPrinter } ?? able.first)?.id
     }
 
     var body: some View {
         List {
+            if store.macCapabilities.contains("materialLab") {
+                Button { showLab = true } label: {
+                    Label("Material Lab", systemImage: "ruler")
+                }.accessibilityIdentifier("material-lab")
+            }
             if store.macCapabilities.contains("filamentPhotoScan") {
                 SpoolPhotoMenu(store: store, printer: presetPrinter, title: "Scan Spool Photo",
                                scanning: $scanning, problem: $problem) { result in
@@ -107,20 +121,24 @@ struct FilamentLibraryView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            if supportsPrinterFilaments, let printer = selectedPrinter {
+                loadedPrinterSection(printer)
+            }
             Section {
                 if let spools {
+                    let loadedMatches = FilamentLibraryInventory.loadedSlotLabelsByLibraryId(in: live.printerId == selectedPrinter?.id ? live.report : nil, saved: spools)
                     let filtered = spools.filter { FilamentWords.matches($0, search) }
                     if spools.isEmpty {
-                        ContentUnavailableView("No filaments yet", systemImage: "swatchpalette",
+                        ContentUnavailableView("No saved profiles yet", systemImage: "swatchpalette",
                                                description: Text("Add one from its label or from a slicer preset."))
                             .listRowBackground(Color.clear)
                     } else if filtered.isEmpty {
-                        Text("No matching filaments.").foregroundStyle(.secondary)
+                        Text("No matching saved profiles.").foregroundStyle(.secondary)
                     } else {
                         ForEach(filtered) { spool in
                             Button { openEditor(spool) } label: {
                                 HStack(spacing: 8) {
-                                    FilamentSummaryRow(spool: spool)
+                                    FilamentSummaryRow(spool: spool, loadedBadge: FilamentLibraryInventory.loadedBadge(for: spool.id, matches: loadedMatches))
                                     Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
                                 }
                                 .contentShape(.rect)
@@ -142,17 +160,24 @@ struct FilamentLibraryView: View {
                 } else if busy {
                     HStack(spacing: 10) { ProgressView(); Text("Reading filament library…").foregroundStyle(.secondary) }
                 } else {
-                    Button("Reload Library") { Task { await perform(.read) } }
+                    Button("Reload Library") { Task { await perform(.read); refreshLiveSpools() } }
                         .accessibilityIdentifier("reload-spare-filaments")
                 }
+            } header: {
+                Text("Saved Profiles")
             } footer: {
                 Text(store.macCapabilities.contains("filamentProfiles")
-                     ? "Choose one of these when you print to use its settings. Load it into your printer first."
-                     : "Counterpart can suggest these when designing a project. To print with one, load it into your printer first.")
+                     ? "Saved profiles keep slicer settings for reuse across prints or printer slots. Profiles already on the selected printer are marked Loaded."
+                     : "Saved profiles can be suggested when designing a project.")
             }
         }
         .disabled(scanning)
         .navigationTitle("Filament Library")
+        .sheet(isPresented: $showLab) {
+            MaterialLabView(destination: store.savedDefaultPrinter) { command in
+                try await store.mac.client.materialLab(command)
+            }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "Name, brand, material or color")
         .toolbar {
@@ -177,23 +202,140 @@ struct FilamentLibraryView: View {
         } message: { spool in
             Text("\(FilamentWords.title(spool)) and its settings will be removed from the library. Your printer and slicer stay the same.")
         }
-        .task { await perform(.read) }
+        .task {
+            if selectedPrinterId == nil { selectedPrinterId = selectedPrinter?.id }
+            refreshLiveSpools()
+            await perform(.read)
+        }
+        .onDisappear { liveTask?.cancel(); liveTask = nil }
+        .onChange(of: selectedPrinter?.id) { refreshLiveSpools() }
+        .onChange(of: selectedPrinter?.isOffline) { refreshLiveSpools() }
         .onChange(of: store.settingsChanges) {
             if busy || scanning || editing != nil || removing != nil { pendingReload = true; return }
             pendingReload = false
             Task { await perform(.read) }
+            refreshLiveSpools()
         }
         .onChange(of: editing != nil) { reloadIfPending() }
         .onChange(of: removing != nil) { reloadIfPending() }
         .onChange(of: busy) { reloadIfPending() }
         .onChange(of: scanning) { reloadIfPending() }
-        .refreshable { await perform(.read) }
+        .refreshable {
+            refreshLiveSpools()
+            await perform(.read)
+        }
+    }
+
+    @ViewBuilder private func loadedPrinterSection(_ printer: PrinterDestination) -> some View {
+        Section {
+            if destinations.count > 1 {
+                Picker("Printer", selection: Binding(get: { selectedPrinter?.id ?? printer.id }, set: { selectedPrinterId = $0 })) {
+                    ForEach(destinations) { dest in
+                        Text(dest.isOffline ? "\(dest.name) (Offline)" : dest.name).tag(dest.id)
+                    }
+                }
+                .accessibilityIdentifier("library-printer-picker")
+            }
+            if printer.capabilities?.filaments == "none" {
+                Text("\(printer.name) doesn’t report loaded spools.").font(.subheadline).foregroundStyle(.secondary)
+            } else if printer.isOffline {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("\(printer.name) is offline.", systemImage: "wifi.slash")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    if live.printerId == printer.id, live.report != nil {
+                        Text("Showing last known slots.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityIdentifier("library-printer-offline")
+            }
+            if live.printerId == printer.id, let error = live.error {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(live.isStale ? "Couldn’t refresh — showing last read. \(error)" : error,
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.subheadline).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Retry") { refreshLiveSpools() }.font(.subheadline)
+                }
+                .accessibilityIdentifier("library-printer-error")
+            }
+            if live.printerId == printer.id, live.loading, live.report == nil, !printer.isOffline {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("Checking \(printer.name)…").foregroundStyle(.secondary)
+                }
+            } else if live.printerId == printer.id, let report = live.report {
+                let ordered = report.filaments.sorted { $0.slot < $1.slot }
+                let filteredLoaded = ordered.filter { FilamentLibraryInventory.matchesLoaded($0, search) }
+                let filteredBlocked = report.unavailable.sorted { $0.slot < $1.slot }
+                    .filter { FilamentLibraryInventory.matchesUnavailable($0, search) }
+                if ordered.isEmpty && report.unavailable.isEmpty {
+                    Text(report.problem ?? "No spools reported on \(printer.name).")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("library-printer-empty")
+                } else if filteredLoaded.isEmpty && filteredBlocked.isEmpty {
+                    Text("No matching loaded spools.").foregroundStyle(.secondary)
+                } else {
+                    ForEach(filteredLoaded, id: \.slot) { spool in
+                        HStack(spacing: 14) {
+                            SpoolDot(color: hexColor(spool.colour) ?? Color(white: 0.5), opacity: spool.resolvedOpacity, size: 30)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(spool.spoolName).font(.headline).lineLimit(2)
+                                    if spool.libraryFilamentId != nil {
+                                        Text("Saved").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                                            .padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: .capsule).fixedSize()
+                                    }
+                                }
+                                HStack(spacing: 6) {
+                                    Text(spool.slotLabel).font(.caption).foregroundStyle(.secondary)
+                                    if spool.resolvedOpacity != .opaque { OpacityBadge(opacity: spool.resolvedOpacity) }
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.vertical, 2)
+                        .accessibilityIdentifier("loaded-slot-\(spool.destinationId)-\(spool.slot)")
+                    }
+                    if !filteredBlocked.isEmpty || (search.isEmpty && report.problem != nil) {
+                        UnavailableSpools(filteredBlocked, problem: search.isEmpty ? report.problem : nil)
+                            .padding(.vertical, 4)
+                    }
+                }
+            }
+        } header: {
+            HStack {
+                Text("Loaded on \(printer.name)")
+                if live.loading && live.report != nil { ProgressView().controlSize(.mini) }
+            }
+        }
+    }
+
+    private func refreshLiveSpools() {
+        liveTask?.cancel()
+        liveTask = nil
+        guard supportsPrinterFilaments, let printer = selectedPrinter else { live.clear(); return }
+        if printer.capabilities?.filaments == "none" { live.clear(); return }
+        if printer.isOffline { live.markOffline(for: printer.id); return }
+        let printerId = printer.id
+        let token = live.beginLoad(for: printerId)
+        liveTask = Task {
+            do {
+                let loaded = try await store.mac.printerFilaments(printerId)
+                guard !Task.isCancelled else { return }
+                live.finishLoad(generation: token, printerId: printerId, result: .success(loaded))
+            } catch {
+                guard !Task.isCancelled else { return }
+                let message = (error as? CompanionError ?? .unreachable).message
+                live.finishLoad(generation: token, printerId: printerId, result: .failure(message))
+            }
+        }
     }
 
     private func reloadIfPending() {
         guard pendingReload, !scanning, !busy, editing == nil, removing == nil else { return }
         pendingReload = false
         Task { await perform(.read) }
+        refreshLiveSpools()
     }
 
     private func openEditor(_ spool: SpareFilament?) {
@@ -211,12 +353,17 @@ struct FilamentLibraryView: View {
         do {
             switch operation {
             case .read: spools = try await store.mac.spareFilaments()
-            case .save(let draft): spools = try await store.mac.saveSpareFilament(draft); search = ""; editing = nil
-            case .remove(let id): spools = try await store.mac.removeSpareFilament(id)
+            case .save(let draft):
+                spools = try await store.mac.saveSpareFilament(draft); search = ""; editing = nil
+                refreshLiveSpools()
+            case .remove(let id):
+                spools = try await store.mac.removeSpareFilament(id)
+                refreshLiveSpools()
             case .bringIn:
                 note = nil
                 let result = try await store.mac.importFilamentPresets(destinationId: presetPrinter)
                 spools = result.spools; note = FilamentWords.imported(result.imported)
+                refreshLiveSpools()
             }
         } catch {
             if Task.isCancelled { return }

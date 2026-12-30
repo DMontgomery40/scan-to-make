@@ -41,6 +41,7 @@ function logRefusal(method: string | undefined, error: unknown) {
 
 /** Methods allowed past the usual 10 s connection deadline. */
 export function methodDeadlineMs(method: ControlMethod, params: unknown): number | undefined {
+  if (method === 'filaments.lab') return (params as {action?:string})?.action==='ask' ? 240_000 : 120_000;
   if (method === 'filaments.identify') return 120_000;
   if (method === 'objects.correct') return 25_000; // a completion classification is bounded to 20 s
   // A model file of up to 64 MB is read, hashed, inspected and kept twice (original and current).
@@ -48,6 +49,18 @@ export function methodDeadlineMs(method: ControlMethod, params: unknown): number
   if (method === 'objects.makePlate') return 180_000;
   // Its slice may take ESTIMATE_TIMEOUT_MS (600 s); 30 s more for reading the plates, own settings and spools first.
   if (method === 'objects.estimate') return 630_000;
+  // Receipt verification and MCP cache_only lookup can take up to 120 s (cold MCP start + inspect); give 135 s.
+  if (method === 'objects.cachedEstimate' || method === 'objects.print') return 135_000;
+  // Direct printer filament reads, slot writes and preset catalogs/imports may cold-start the printer MCP.
+  if (method === 'printers.filaments' || method === 'printers.setSlot' || method === 'filaments.presets' || method === 'filaments.import') return 120_000;
+  // Sheet filament menu and colour mapping may cold-start the MCP and inspect model plates (up to 60 s).
+  if (method === 'objects.filaments' || method === 'objects.colourMapping') return 90_000;
+  // Plate selection inspects plates via modelPlates (bounded to 60 s).
+  if (method === 'objects.selectPlate') return 75_000;
+  // Copying a scan and its photos into a new project can take past 10 s on large captures.
+  if (method === 'objects.makeFromScan') return 60_000;
+  // Camera snapshots wait up to CAMERA_CAP_MS (10 s) + CAMERA_TIMEOUT_MS (8 s).
+  if (method === 'objects.camera' || method === 'printers.camera') return 25_000;
   // npm lookup is bounded to 7 s, then admission waits at most 250 ms; longer printer checks continue under the update reservation.
   if (method === 'printers.updateMcp' || method === 'printers.installMcp' || method === 'printers.discover') return 15_000;
   // It looks for copies in the home folder and waits up to 3 s for npm: inside the Mac's 15 s, past the usual 10 s.

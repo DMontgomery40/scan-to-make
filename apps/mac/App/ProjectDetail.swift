@@ -167,9 +167,13 @@ struct ProjectDetail: View {
                 .overlay(alignment: .top) { pictureChooser.padding(.top, 64).environment(\.colorScheme, .dark) }
                 .overlay(alignment: .topLeading) {
                     // A fit made before passes said where the object sits: the Mac can work it out, changing nothing.
-                    if ProjectStageOffer.seeItTogether(object, showing: entry) {
-                        Button { Task { await model.locate(object.id) } } label: { Label("See It Together", systemImage: "cube.transparent") }
-                            .buttonStyle(.glass).disabled(blocked).padding(.top, 108).padding(.leading, 24)
+                    if entry?.isPlacementSurface == true, let text = stageObject.current?.togetherNotice {
+                        Text(text).font(.callout).foregroundStyle(.white).padding(10)
+                            .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 12))
+                            .padding(.top, 108).padding(.horizontal, 24)
+                    } else if ProjectStageOffer.seeItTogether(stageObject, showing: entry), object.state != .printing, object.state != .touchingUp {
+                        Button { let version = viewingDesign; Task { await model.locate(object.id, versionId: version) } } label: { Label("See It Together", systemImage: "cube.transparent") }
+                            .buttonStyle(.glass).disabled(working || model.availability == .notRunning).padding(.top, 108).padding(.leading, 24)
                             .environment(\.colorScheme, .dark)
                             .help("Your Mac works out where the scanned object sits in this part, without changing it")
                             .accessibilityIdentifier("project-locate")
@@ -253,6 +257,14 @@ struct ProjectDetail: View {
             ToolbarItem {
                 if model.capabilities?.projectRename == true || model.capabilities?.projectPreferences == true {
                     Menu {
+                        if stageObject.canRefreshPlacement, object.state != .printing, object.state != .touchingUp {
+                            Button("Recheck Placement", systemImage: "arrow.clockwise") {
+                                let version = viewingDesign
+                                Task { await model.locate(object.id, versionId: version, refresh: true) }
+                            }.disabled(blocked || working || model.availability == .notRunning)
+                                .help("Ask the design model to check this view again. Your printable file stays the same.")
+                                .accessibilityIdentifier("project-relocate")
+                        }
                         if model.capabilities?.projectRename == true {
                             Button("Rename Project…", systemImage: "pencil") { projectName = words.title; renaming = true }
                                 .disabled(blocked)
@@ -437,6 +449,9 @@ struct ProjectDetail: View {
         } else if let confirmation = object.printConfirmation {
             PrintConfirmationForm(object: object, question: confirmation, model: model).id(object.id + ":" + confirmation.id)
         } else {
+            if let plan = object.print?.insertPlan, words.stage == .printed || words.stage == .printing || words.printRunning {
+                PrintAssemblyGuide(plan, paused: object.print?.live?.state == "paused", layer: object.print?.live?.job?.layer)
+            }
             switch words.stage {
             case .needsYou where model.extras[object.id]?.fileAsk != nil:
                 FileAskCard(object: object, ask: model.extras[object.id]!.fileAsk!, model: model)
@@ -874,6 +889,7 @@ private struct ChoiceAskCard: View {
     let object: Project
     let ask: PublishedExtras.Ask
     @ObservedObject var model: ObjectsModel
+    @State private var written = ""
     @State private var picked: Set<String> = []
 
     private var working: Bool { model.working.contains(object.id) }
@@ -883,10 +899,26 @@ private struct ChoiceAskCard: View {
             Label { Text(verbatim: ask.question).font(.subheadline.weight(.semibold)).lineLimit(nil) } icon: {
                 Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(ask.options ?? []) { option in
-                        Button { toggle(option.id) } label: { tile(option) }.buttonStyle(.plain).disabled(working || model.availability == .notRunning || model.availability == .notRunning)
+            if ask.answers?.contains("text") == true {
+                ForEach(ask.options ?? []) { option in
+                    Button { send([option.id]) } label: {
+                        Text(verbatim: option.label).multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                    }.buttonStyle(.glass).disabled(working)
+                }
+                HStack {
+                    TextField("Or write your own answer", text: $written, axis: .vertical).lineLimit(1...5)
+                    let text = written.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Button("Send") {
+                        Task { await model.answerPreference(object.id, askId: ask.id, text: text) }
+                    }.buttonStyle(.glassProminent).disabled(working || text.isEmpty || text.utf16.count > 2000)
+                }
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(ask.options ?? []) { option in
+                            Button { toggle(option.id) } label: { tile(option) }.buttonStyle(.plain).disabled(working || model.availability == .notRunning || model.availability == .notRunning)
+                        }
                     }
                 }
             }

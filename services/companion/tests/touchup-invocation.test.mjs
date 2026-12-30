@@ -25,7 +25,7 @@ test('args are exactly the lean worker', async () => {
   const p = await pass();
   const inv = buildTouchupInvocation({pass: p, printer, claudePath: '/usr/local/bin/claude', sourceEnv});
   assert.equal(inv.command, '/usr/local/bin/claude');
-  for (const flag of ['-p', '--strict-mcp-config', '--disable-slash-commands', '--verbose']) assert.ok(inv.args.includes(flag), flag);
+  for (const flag of ['-p', '--strict-mcp-config', '--disable-slash-commands', '--verbose', '--include-partial-messages']) assert.ok(inv.args.includes(flag), flag);
   assert.equal(valueOf(inv.args, '--model'), 'claude-opus-5-5');
   assert.equal(valueOf(inv.args, '--effort'), 'high');
   assert.equal(valueOf(inv.args, '--effort'), 'high');
@@ -452,4 +452,27 @@ test('every length-limited text in the worker\'s answer says its limit in words 
   };
   walk(TOUCHUP_RESULT_SCHEMA, 'schema');
   assert.deepEqual(unstated, []);
+});
+
+test('only legacy placement sends component geometry and uses a matching structured response', async()=>{
+  const p=await pass();
+  const pieces={source:'sensitive-internal-digest',
+    parts:[{index:0,faces:41,bounds_mm:[[-3,0,0],[7,19,30]]},{index:1,faces:73,bounds_mm:[[50,62,0],[80,71,2]]}],
+    prior:[{translationMm:[100,200,33],rotationDeg:[0,20,0]}]};
+  for(const [locate,installation,expect] of [[true,pieces,true],[true,undefined,false],[false,pieces,false]]){
+    const {args}=buildTouchupInvocation({pass:p,claudePath:'/tool',engine:'code',kind:'fit',printer,sourceEnv,locate,installation});
+    const prompt=args.at(-1);
+    const layout=JSON.parse(valueOf(args,'--json-schema')).properties.componentPoses;
+    assert.equal(!!layout,expect);
+    for(const text of [JSON.stringify(pieces.parts),JSON.stringify(pieces.prior),'componentPoses','Separate pieces on the print bed']){
+      assert.equal(prompt.includes(text),expect,text);
+    }
+    assert.ok(!prompt.includes(pieces.source));
+    if(expect){
+      assert.equal(layout.minItems,2);
+      assert.equal(layout.maxItems,2);
+      assert.ok(!prompt.includes('The finished part as it is used'));
+      assert.equal(layout.items.additionalProperties,false);
+    }
+  }
 });

@@ -59,6 +59,10 @@ export async function readDesignChecks(source: CodeDesign, stl: string, projectH
     const {design_checks: report, lineage_id: script, parameters_sha256: parameters, input_hashes: inputs, stl_sha256: mesh} = receipt;
     if (!record(report) || !digest(script) || !digest(parameters) || !digest(mesh) || !record(inputs)
         || (projectHash ? receipt.three_mf_sha256 !== projectHash : receipt.three_mf_sha256 != null || receipt.three_mf != null)) return;
+    // STEP headers can vary on re-export. Verify that file separately from
+    // the stable findings ID, including when we revisit or duplicate a design.
+    if (receipt.step_sha256 !== undefined && (!digest(receipt.step_sha256) || !source.step
+        || !await regularFileStat(source.step) || await hash(source.step) !== receipt.step_sha256)) return;
     const {id, scope, conditions, limitations} = report;
     if (!digest(id) || (scope !== 'assembly' && scope !== 'part') || !lines(conditions) || !lines(limitations)
         || !Array.isArray(report.findings) || !report.findings.length || report.findings.length > 48) return;
@@ -132,7 +136,7 @@ export async function verifyStoredDesignChecks(
     const isThreeMf = target.model.toLowerCase().endsWith('.3mf');
     const threeMfPath = isThreeMf ? modelPath : undefined;
     const stlPath = isThreeMf ? join(dirname(modelPath), 'model.stl') : modelPath;
-    const paths = [source.result!, source.script, source.parameters, stlPath, ...(threeMfPath ? [threeMfPath] : []), ...(source.inputs ? [source.inputs] : [])];
+    const paths = [source.result!, source.script, source.parameters, stlPath, ...(source.step ? [source.step] : []), ...(threeMfPath ? [threeMfPath] : []), ...(source.inputs ? [source.inputs] : [])];
 
     const stamps: string[] = [];
     for (const file of paths) {

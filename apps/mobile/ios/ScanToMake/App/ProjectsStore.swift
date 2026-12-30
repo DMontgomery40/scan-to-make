@@ -784,7 +784,7 @@ struct MCPUpdateProgress: Equatable {
     }
 
     static func key(_ project: Project, _ path: String) -> String {
-        "\(project.id)#\(project.mediaVersionNumber)#\(path)#\(path == "model.stl" ? project.current?.model ?? "" : "")"
+        "\(project.id)#\(project.mediaVersionNumber)#\(path)#\(path == "model.stl" ? project.current?.model ?? "" : project.assemblyDigest(for: path) ?? "")"
     }
     func traceContext(_ project: Project, _ path: String) -> MediaTrace.Context? { contexts[Self.key(project, path)] }
     func fetch(_ project: Project, _ path: String) -> Fetch? { fetches[Self.key(project, path)] }
