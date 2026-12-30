@@ -2324,3 +2324,49 @@ test("PrintSheet consumes positional libraryFilamentIds from objects.colourMappi
     },
   );
 });
+
+test("FilamentLibrary opens Material Lab for the selected printer without breaking hook order and keeps it on back", async () => {
+  const printerA = { ...printer, id: "p-a", name: "Workshop X1C" };
+  const printerB = { ...printer, id: "p-b", name: "Bench H2D" };
+  const labCalls: Record<string, unknown>[] = [];
+  await withDesktop(
+    (method, params) => {
+      if (method === "status.get") return { capabilities: {} };
+      if (method === "filaments.list") return { spools: [profile] };
+      if (method === "printers.filaments") return { filaments: [] };
+      if (method === "filaments.lab") {
+        labCalls.push(params as Record<string, unknown>);
+        return {
+          enabled: false,
+          destinationId: (params as { destinationId?: string }).destinationId ?? "p-a",
+          printerToken: "b".repeat(64),
+          destinations: [
+            { id: "p-a", name: "Workshop X1C" },
+            { id: "p-b", name: "Bench H2D" },
+          ],
+          spools: [],
+          tests: [],
+          records: [],
+        };
+      }
+      return {};
+    },
+    async (page, show) => {
+      await show(
+        <Library
+          settingsVersion={0}
+          printers={[printerA, printerB]}
+          defaultDestinationId="p-a"
+          onClose={() => {}}
+        />,
+      );
+      await chooseOption(page, '[aria-label="Printer"]', "p-b");
+      expect(page.querySelector<HTMLSelectElement>('[aria-label="Printer"]')!.value).toBe("p-b");
+      await press(page, "Material Lab…");
+      expect(page.textContent).toContain("Material Lab");
+      expect(labCalls).toEqual([{ action: "list", destinationId: "p-b" }]);
+      await press(page, "Back to Library");
+      expect(page.querySelector<HTMLSelectElement>('[aria-label="Printer"]')!.value).toBe("p-b");
+    },
+  );
+});

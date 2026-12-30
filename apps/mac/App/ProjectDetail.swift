@@ -906,12 +906,15 @@ private struct ChoiceAskCard: View {
                             .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                     }.buttonStyle(.glass).disabled(working)
                 }
+                let text = written.trimmingCharacters(in: .whitespacesAndNewlines)
                 HStack {
                     TextField("Or write your own answer", text: $written, axis: .vertical).lineLimit(1...5)
-                    let text = written.trimmingCharacters(in: .whitespacesAndNewlines)
                     Button("Send") {
                         Task { await model.answerPreference(object.id, askId: ask.id, text: text) }
                     }.buttonStyle(.glassProminent).disabled(working || text.isEmpty || text.utf16.count > 2000)
+                }
+                if text.utf16.count > 2000 {
+                    Text("Keep your answer under 2,000 characters.").font(.caption).foregroundStyle(.red)
                 }
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {

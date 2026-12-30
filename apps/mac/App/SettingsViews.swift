@@ -1066,7 +1066,7 @@ struct MacWhatsNewSheet: View {
                          "Ask engineering questions about your printer, loaded spools, and recorded nozzles or toolheads without starting a project, or enable optional bench measurements for tighter fits and stiffness.",
                          place: "Settings → Printers → Filament Library → Material Lab")
                     item("pause.circle.fill", "Automatic assembly guides & layer stops",
-                         "New designs with magnets or inserts include verified mid-print pauses and an automatic assembly guide when your printer pauses. Optional manual stops live under Advanced in Print.",
+                         "Designs with enclosed magnets can include verified mid-print layer stops and an automatic assembly guide when your printer pauses. Other magnets may be fitted after printing. Optional manual stops live under Advanced in Print.",
                          place: "Any project’s Print sheet, and while printing")
                     item("bolt.fill", "Faster previews & cached slices",
                          "Returning to the same printer, material, and settings reuses your verified preview and slice instead of slicing from scratch.",

@@ -301,13 +301,6 @@ export function Library({
       setBusy(false);
     }
   }
-  if (lab)
-    return (
-      <MaterialLab
-        destinationId={scopedPrinterId ?? defaultDestinationId}
-        back={() => showLab(false)}
-      />
-    );
 
   const loadedByLibraryId = useMemo(() => {
     const map = new Map<string, string[]>();
@@ -357,6 +350,14 @@ export function Library({
     () => spoolGroups(filteredLoaded, filteredUnavailable),
     [filteredLoaded, filteredUnavailable],
   );
+
+  if (lab)
+    return (
+      <MaterialLab
+        destinationId={scopedPrinterId ?? defaultDestinationId}
+        back={() => showLab(false)}
+      />
+    );
 
   const matches = spools?.filter((spool) =>
     matchesQuery(

@@ -79,7 +79,7 @@ internal fun ReleaseActions(state: AppState, plan: PlatePlan?, printers: () -> U
                     close(); library = true
                 }
                 SectionTitle("Automatic assembly guides & layer stops")
-                Text("New designs with magnets or inserts include verified mid-print pauses and an automatic assembly guide when your printer pauses. Optional manual stops live under Advanced in Print.")
+                Text("Designs with enclosed magnets can include verified mid-print layer stops and an automatic assembly guide when your printer pauses. Other magnets may be fitted after printing. Optional manual stops live under Advanced in Print.")
                 SectionTitle("Faster previews & cached slices")
                 Text("Returning to the same printer, material, and settings reuses your verified preview and slice instead of slicing from scratch.")
                 if (plan != null) SecondaryButton("Print Together", Modifier.fillMaxWidth()) { close(); setTogether(plan) }

@@ -1039,14 +1039,20 @@ struct ProjectView: View {
                                        working: $askWorking, problem: $askProblem) }
             // The Mac takes a typed answer when it says so (KAN-214 #204, `answers` includes "text").
             if answerable, object.openAsk?.answers.contains("text") == true {
+                let trimmedAsk = askText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let askTooLong = trimmedAsk.utf16.count > Self.maxAskUTF16
                 HStack(spacing: 8) {
                     TextField(numbersFirst ? "Add a note" : object.openAsk?.kind == "sizes" ? "Anything the numbers don't say…" : "Or answer in words…", text: $askText, axis: .vertical)
                         .lineLimit(1...4).padding(10).glassEffect(.regular, in: .rect(cornerRadius: 16))
                         .accessibilityIdentifier("ask-text")
                     Button { answerInWords(object) } label: { Image(systemName: "arrow.up").fontWeight(.semibold).frame(width: 36, height: 36) }
                         .buttonStyle(.glassProminent).buttonBorderShape(.circle)
-                        .disabled(askWorking || askText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(askWorking || trimmedAsk.isEmpty || askTooLong)
                         .accessibilityLabel("Send answer")
+                }
+                if askTooLong {
+                    Text(Self.askTooLongWords).font(.footnote).foregroundStyle(.red)
+                        .accessibilityIdentifier("ask-text-too-long")
                 }
             }
             if let askProblem { Text(askProblem).font(.footnote).foregroundStyle(.red) }
@@ -1111,16 +1117,20 @@ struct ProjectView: View {
         return asked
     }
 
+    private static let maxAskUTF16 = 2000
+    private static let askTooLongWords = "Keep your answer under 2,000 characters."
+
     /// A size question's numbers, with whatever is typed in the words box beside them.
     private func answerWithSizes(_ object: Project, _ sizes: [AskSizesForm.Answer]) {
         guard !sizes.isEmpty, !askWorking else { return }
         let text = askText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.utf16.count > Self.maxAskUTF16 { askProblem = Self.askTooLongWords; return }
         askWorking = true; askProblem = nil
         Task {
             defer { askWorking = false }
             do {
                 let ticket = store.startRequest()
-                store.replace(try await store.mac.client.answerAsk(object.id, text: text.isEmpty ? nil : String(text.prefix(2000)), sizes: sizes), ticket: ticket)
+                store.replace(try await store.mac.client.answerAsk(object.id, text: text.isEmpty ? nil : text, sizes: sizes), ticket: ticket)
                 askText = ""
             }
             catch let failure as CompanionError { askProblem = failure.message }
@@ -1131,6 +1141,7 @@ struct ProjectView: View {
     private func answerInWords(_ object: Project) {
         let text = askText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !askWorking else { return }
+        if text.utf16.count > Self.maxAskUTF16 { askProblem = Self.askTooLongWords; return }
         // One answer carries everything the card holds: the words go with the numbers as they stand.
         var sizes: [AskSizesForm.Answer] = []
         switch sizesForm(object)?.carried {
@@ -1144,9 +1155,9 @@ struct ProjectView: View {
             do {
                 let ticket = store.startRequest()
                 if let ask = object.openAsk, ask.type == "choice" {
-                    store.replace(try await store.mac.client.answerPreference(object.id, askId: ask.id, text: String(text.prefix(2000))), ticket: ticket)
+                    store.replace(try await store.mac.client.answerPreference(object.id, askId: ask.id, text: text), ticket: ticket)
                 } else {
-                    store.replace(try await store.mac.client.answerAsk(object.id, text: String(text.prefix(2000)), sizes: sizes), ticket: ticket)
+                    store.replace(try await store.mac.client.answerAsk(object.id, text: text, sizes: sizes), ticket: ticket)
                 }
                 askText = ""
             }

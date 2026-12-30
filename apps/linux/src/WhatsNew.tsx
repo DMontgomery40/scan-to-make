@@ -88,9 +88,10 @@ export function WhatsNew({
       <button onClick={library}>Open Filament Library</button>
       <h3>Automatic assembly guides &amp; layer stops</h3>
       <p>
-        New designs with magnets or inserts include verified mid-print pauses
-        and an automatic assembly guide when your printer pauses. Optional
-        manual stops live under Advanced in Print.
+        Designs with enclosed magnets can include verified mid-print layer
+        stops and an automatic assembly guide when your printer pauses. Other
+        magnets may be fitted after printing. Optional manual stops live under
+        Advanced in Print.
       </p>
       <h3>Faster previews &amp; cached slices</h3>
       <p>
