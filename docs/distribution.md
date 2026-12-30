@@ -5,6 +5,12 @@ install the companion or the printer MCPs.
 The iPhone identifiers remain `com.scantomake`, `com.scantomake.notifications`, and
 `com.scantomake.widgets`; the Mac remains `com.scantomake.mac`, team `X7F5F9LR24`.
 
+## Distribution verified December 30, 2026
+
+- [Beta 13](https://github.com/DMontgomery40/scan-to-make/releases/tag/v2.0-beta.13) from clean `main` `231e0071aa8f` carries Mac `2.0 (202612300851)` (Developer ID notarized as `44474f2c-7ccf-455e-97ed-c80ce91583ea`, stapled, signed Sparkle feed), Android `2.0` (`versionCode 9`, same release cert `15e9d0b6004a834e58129a4b615ee29e5a96c2c3225768cbe1a97aa56862c649`), and Linux x86_64 `.deb` and `.AppImage` (built on `agents-136`). All four public downloads were fetched again and match `SHA256SUMS`. Archives are stored in `/Volumes/Spillover/counterpart-release-archives/mac-2.0-202612300851-beta13.xcarchive` and `ios-2.0-13-testflight.xcarchive`.
+- App Store Connect lists Counterpart 3D `2.0 (13)` (build ID `dc3a6655-2c48-4f60-b082-9c887d3b549d`) as `VALID`, `usesNonExemptEncryption: false`, `autoNotifyEnabled: true`, `What to Test` saved, `internalBuildState: READY_FOR_BETA_TESTING` (`Counterpart Team`), and `externalBuildState: READY_FOR_BETA_SUBMISSION` (needs one App Manager / Admin click in App Store Connect UI to submit to `Counterpart Public Beta`; API key gets 403).
+- Matching printer MCPs published to npm with OIDC provenance: `bambu-printer-mcp` `1.1.148` (with `bambu-printer-mcp.mcpb` on GitHub Release `v1.1.148`) and `mcp-3d-printer-server` `1.2.117` (GitHub Release `v1.2.117`). Both installed from npm into an empty folder, started, listed their tools, and passed `counterpart_self_check`.
+
 ## Distribution verified December 28, 2026
 
 - [Beta 12](https://github.com/DMontgomery40/scan-to-make/releases/tag/v2.0-beta.12) from clean `main` `53ca8f5eff50` carries Mac `2.0 (202612281700)` (Developer ID notarized as `e2c91ab6-5d00-43d9-9065-dbbd28039440`, stapled, signed Sparkle feed), Android `2.0` (`versionCode 8`, same release cert as Beta 11), and Linux x86_64 `.deb` and `.AppImage`. The public downloads were fetched again and match `SHA256SUMS`. Archives are stored in `/Volumes/Spillover/counterpart-release-archives/mac-2.0-202612281700-beta12.xcarchive` and `ios-2.0-12-testflight.xcarchive`.
@@ -162,7 +168,7 @@ an offline printer alone never triggers the permission notice.
 ## Keep the shipped archives
 
 Every build that ships keeps its Xcode archive, so its crash reports can be symbolicated later. That means each Mac release on the appcast and each TestFlight build uploaded. Copy its `.xcarchive` (with its dSYMs) to
-`/Volumes/Spillover/counterpart-release-archives/<mac|ios>-<version>-<build>/`, next to the folder's README, as part of the release. It holds Mac betas 6–12 and TestFlight 2.0 (5)–(12). This folder is never cleaned up. Every other build folder is removed when the release is done (operations.md, "Clean up when you finish").
+`/Volumes/Spillover/counterpart-release-archives/<mac|ios>-<version>-<build>/`, next to the folder's README, as part of the release. It holds Mac betas 6–13 and TestFlight 2.0 (5)–(13). This folder is never cleaned up. Every other build folder is removed when the release is done (operations.md, "Clean up when you finish").
 
 ## Beta information and public link
 
