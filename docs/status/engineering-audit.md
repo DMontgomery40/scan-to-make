@@ -70,6 +70,22 @@ All of these are in `pass3-engineering-audit.test.mjs` in both printer servers. 
 
 The toolpath changes were compared on 268 real slices of known shapes. A 20 mm bridge reads 19.8–20.1 mm and a 3 mm lip reads 3.02 mm.
 
+### Review of the third pass
+
+Three fresh reviewers then attacked the third pass and the code around it. They proved 26 more defects, ten of them in the third pass's own changes. All 26 are fixed. The tests are in `pass3-review-audit.test.mjs` and `slicer/cli-profile-safety.test.mjs`, and each fails on the code before the fix.
+
+| Challenge | Expected behaviour |
+| --- | --- |
+| Slice plate 2 of a two-plate, two-colour project in Bambu Studio. | Keep the layout and return plate 2. Studio used to pack everything onto plate 1, and the empty plate 2 was reported as a success. Real slices of plate 1, plate 2 and both now come out right, each with its own prime tower. |
+| Edit one setting of a custom filament on a two-nozzle printer. | Change only that setting. The X2D's second nozzle used to lose its 3 mm retraction. |
+| Drive a self-tapping screw, melt in a heat-set insert, or push hardware into TPU. | Accept them. The new press-fit check had refused all three. |
+| Hang an offset load on several screws. | Use the rigid-plate bolt-group rule. Three layouts match hand calculations of 54.88, 42.06 and 27.27 N. |
+| Slice a 12° or 15° slope, or a short arm held at one end. | Ask for a review. The first version of the new toolpath check passed them. A 20° slope and a 30 mm round hole still pass. Bambu Studio warns about the same arms. |
+| Rate dried nylon, or a hot magnet of unknown grade. | Do not take dried strength for strength in a room. Stop an unknown grade at 60 °C. |
+| Touch up a scan of a box, a ball, a pencil point or a ring on a turntable. | Keep its size, close the ring's underside as a ring and leave the turntable out. |
+| Measure a scanned object that stands on something flat. | Name the flat piece as a possible support when it cannot be told apart from the object. |
+| Hold a ball in a socket. | Count the socket as retention only if its mouth is smaller than the ball. |
+
 ## Independent checks
 
 The two servers include the same seeded tests. Run `tests/cad-reference.test.mjs` with the pinned runtime for the stability, relaxation and STEP cases, and `tests/printed-joint-recipes.test.mjs` for inventory. Each comparison uses a separate calculation or a transformation with a known result.
@@ -92,7 +108,7 @@ npm run build
 CAD_TEST_PYTHON="$CAD_PYTHON" CAD_RENDER_PYTHON="$CAD_PYTHON" \
 node --test --test-concurrency=2 \
   tests/cad-{bodies,design-checks,examples,manufacturability,mesh-regions,motion,pass,project-3mf,purpose,reference,response,structural}.test.mjs \
-  tests/{architecture-inventory,flexure,magnetic-assemblies,magnets,printed-joint-recipes,service-evidence}.test.mjs
+  tests/{architecture-inventory,flexure,magnetic-assemblies,magnets,pass2-engineering-audit,pass3-engineering-audit,pass3-review-audit,printed-joint-recipes,service-evidence}.test.mjs
 ```
 
 For the full confined run, set `CAD_DATA_DIR` to the verified installation directory that contains `runtime/`. Run the cookbook separately so it has the engine to itself.
