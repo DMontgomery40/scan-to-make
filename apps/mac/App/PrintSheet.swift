@@ -340,6 +340,18 @@ struct PrintPreviewRequest: Equatable {
     let filaments: [PrinterFilament]
     let mappingVersion: String?
     let retry: Int
+
+    /// Slice inputs excluding manual pause layers and retry counter, so editing pauses keeps the known layer count.
+    var withoutPauses: PrintPreviewRequest {
+        var stripped = settings
+        stripped.pauseBeforeLayers = nil
+        return PrintPreviewRequest(
+            inventory: inventory, ready: ready, settingsServed: settingsServed,
+            offersQuality: offersQuality, offersStrength: offersStrength, offersCopies: offersCopies,
+            offersPauses: offersPauses, printsWithOwnSettings: printsWithOwnSettings, slicedOriginal: slicedOriginal,
+            settings: stripped, filaments: filaments, mappingVersion: mappingVersion, retry: 0
+        )
+    }
 }
 
 @MainActor enum PlatePreviewCache {
@@ -413,6 +425,7 @@ private struct ProjectPrintSheet: View {
     @State private var pauseItems: [PauseRow] = []
     private var pauses: [Int] { pauseItems.map(\.layer) }
     @State private var estimate: PrintEstimate?
+    @State private var lastLayerCount: (request: PrintPreviewRequest, layers: Int)?
     @State private var estimateState = Loading.idle
     @State private var checkingCache = false
     /// Stable per-sheet identity so two Mac Print windows never cancel each other's in-flight slice.
@@ -642,6 +655,11 @@ private struct ProjectPrintSheet: View {
             checkingCache = false
             if previewMode == .sliced { previewMode = .color }
         }
+        .onChange(of: estimate?.layers, initial: true) { _, layers in
+            if let layers, layers > 1, let presentedPreview {
+                lastLayerCount = (presentedPreview.withoutPauses, layers)
+            }
+        }
         // Reuse an already-sliced file or a verified cached slice for these exact choices without forcing "Slice to Print".
         .latestTask(id: preview) { await loadCachedOrAlreadySliced(preview) }
         .onDisappear {
@@ -689,10 +707,12 @@ private struct ProjectPrintSheet: View {
                 if !offersCopies, object.settings?.printDefaults?.copies != nil { Text("This printer uses one copy.").font(.caption).foregroundStyle(.secondary) }
                 }
                 if offersPauses {
-                    DisclosureGroup(pauses.isEmpty ? "Advanced" : "Advanced · \(pauses.count) manual stops") {
+                    DisclosureGroup {
                         VStack(alignment: .leading, spacing: 8) { pauseRows }.padding(.top, 6)
+                    } label: {
+                        Text(pauses.isEmpty ? "Advanced" : "Advanced · \(pauses.count) manual stops")
+                            .accessibilityIdentifier("advanced-stops")
                     }
-                    .accessibilityIdentifier("advanced-stops")
                 }
                 estimateLine
             }
@@ -849,8 +869,12 @@ private struct ProjectPrintSheet: View {
 
     /// The slicer's "Add pause" through the printer's MCP (`pause_at_layers`): the printer stops by itself before the layer.
     private var offersPauses: Bool { !slicedOriginal && printer?.capabilities?.layerPauses == true }
-    /// The slice's layer count once the estimate has it.
-    private var layerCount: Int? { estimate?.layers.flatMap { $0 > 1 ? $0 : nil } }
+    /// The slice's layer count once the estimate has it — kept while editing manual pauses for the same slice inputs.
+    private var layerCount: Int? {
+        if let layers = estimate?.layers, layers > 1 { return layers }
+        if let lastLayerCount, lastLayerCount.request == previewRequest.withoutPauses { return lastLayerCount.layers }
+        return nil
+    }
 
     private static let maxPauses = 16
 

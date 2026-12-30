@@ -94,7 +94,7 @@ final class ProjectScreensUITests: XCTestCase {
         XCTAssertFalse(app.buttons["starter-caliper-card"].exists, "no bundled synthetic starter")
         card.tap()
         XCTAssertTrue(app.buttons["starter-add"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Measure larger parts and depths"].exists)
+        XCTAssertTrue(app.staticTexts["Measure parts in 150 mm or 220 mm"].exists)
         XCTAssertFalse(app.staticTexts["What changed"].exists)
     }
 
@@ -355,6 +355,9 @@ final class PrintScreensUITests: XCTestCase {
         let app = launch("print-noams")
         XCTAssertTrue(app.staticTexts["No AMS"].waitForExistence(timeout: 20))
         XCTAssertFalse(app.descendants(matching: .any)["copies"].exists, "an MCP that would slice one copy isn't offered Copies")
+        let action = app.buttons["print-now"]
+        XCTAssertTrue(action.waitForExistence(timeout: 10))
+        action.tap()
         XCTAssertTrue(app.staticTexts["Check the loaded spool against the preset."].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Review the overhang."].exists)
     }
@@ -424,18 +427,23 @@ final class PrintScreensUITests: XCTestCase {
     func testPhoneOffersAPauseWithinTheSlicedLayers() {
         let app = launch("print-one")
         let add = app.buttons["add-pause"]
-        XCTAssertTrue(app.buttons["print-now"].waitForExistence(timeout: 20))
-        for _ in 0..<3 { app.swipeUp() }
+        let action = app.buttons["print-now"]
+        XCTAssertTrue(action.waitForExistence(timeout: 20))
+        action.tap()
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "ready"), object: action)
+        XCTAssertEqual(XCTWaiter().wait(for: [ready], timeout: 10), .completed)
+        for _ in 0..<4 { app.swipeUp() }
         XCTAssertFalse(add.isHittable)
-        let advanced = app.buttons["advanced-stops"]
+        let advanced = app.descendants(matching: .any)["advanced-stops"].firstMatch
         XCTAssertTrue(advanced.waitForExistence(timeout: 10))
         advanced.tap()
+        for _ in 0..<3 where !add.isHittable { app.swipeUp() }
         XCTAssertTrue(add.waitForExistence(timeout: 10))
         XCTAssertTrue(add.isEnabled)
         add.tap()
         XCTAssertTrue(app.steppers["pause-0"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Before layer", "212")).firstMatch.exists)
-        XCTAssertTrue(app.buttons["print-now"].isEnabled)
+        XCTAssertTrue(action.isEnabled)
     }
 
     /// Scrolls to the bottom and checks that `last` ends above the bottom bar's top (`bar`), so the bar
@@ -2247,8 +2255,13 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertEqual(base.value as? String, "A3 · PLA Basic")
         XCTAssertEqual(letters.value as? String, "A1 · Matte Charcoal Black PLA Basic")
         XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: preview)], timeout: 20), .completed)
-        for _ in 0..<3 where !letters.isHittable { app.swipeUp() }
-        XCTAssertTrue(letters.isHittable)
+        let hint = app.staticTexts["print-slice-hint"]
+        if !letters.isHittable, hint.exists, hint.isHittable {
+            // Drag from the caption below the 3D preview so the interactive ModelStage doesn't capture vertical scrolling on iPad.
+            hint.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.05, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.22)))
+        }
+        XCTAssertTrue(scroll(app, to: letters))
         let choices = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         choices.name = "858 color choices \(regular ? "iPad" : "iPhone")"
         choices.lifetime = .keepAlways
@@ -2464,6 +2477,9 @@ final class LayoutParityUITests: XCTestCase {
         teal.tap()
         XCTAssertTrue(teal.isSelected)
         XCTAssertFalse(note.exists)
+        let action = app.buttons["print-now"]
+        XCTAssertTrue(action.waitForExistence(timeout: 5))
+        action.tap()
         let received = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "Printing from A3.")).firstMatch
         XCTAssertTrue(received.waitForExistence(timeout:10), "The companion received the chosen spool’s full identity and returned its preview.")
     }
@@ -2516,10 +2532,10 @@ final class LayoutParityUITests: XCTestCase {
         // A full swipe can leave the row under the navigation bar on a landscape iPad.
         XCTAssertTrue(scroll(app, to: row), "Filament Library row is reachable in Settings")
         row.tap()
-        let walnut = app.staticTexts["Walnut"]
-        XCTAssertTrue(walnut.waitForExistence(timeout: 10))
         let add = app.buttons["add-spare-filament"]
-        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        let walnut = app.staticTexts["Walnut"]
+        XCTAssertTrue(scroll(app, to: walnut), "Saved Profiles list shows Walnut")
         add.tap()
         let material = app.textFields["spare-material"]
         XCTAssertTrue(material.waitForExistence(timeout: 5))
@@ -2528,7 +2544,7 @@ final class LayoutParityUITests: XCTestCase {
         let save = app.buttons["save-spare-filament"]
         XCTAssertTrue(save.waitForExistence(timeout: 5))
         save.tap()
-        XCTAssertTrue(app.staticTexts["PETG"].waitForExistence(timeout: 10))
+        XCTAssertTrue(scroll(app, to: app.staticTexts["PETG"]), "saved PETG appears in Saved Profiles")
     }
 
     // MARK: - #913: change default printer
@@ -2849,13 +2865,15 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["P1S"].firstMatch.waitForExistence(timeout: 20))
         XCTAssertTrue(scroll(app, to: library), "Printers leads to the Filament Library")
         library.tap()
-        XCTAssertTrue(app.staticTexts["Walnut"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["add-spare-filament"].waitForExistence(timeout: 10))
         return app
     }
 
     func testASlicerPresetFillsAFilamentWhoseSettingsAreKeptWithProjectsPresent() {
         let app = openLibrary()
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "248°C / 72°C · 6 mm³/s")).firstMatch.exists, "its settings in the list")
+        XCTAssertTrue(scroll(app, to: app.staticTexts["Walnut"]), "Saved Profiles list shows Walnut")
+        let settings = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "248°C / 72°C · 6 mm³/s")).firstMatch
+        XCTAssertTrue(scroll(app, to: settings), "its settings in the list")
         picture(app, "library")
         app.buttons["add-spare-filament"].tap()
         let start = any("spare-start-preset", in: app)
@@ -2892,9 +2910,8 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(save.isEnabled)
         save.tap()
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "spare-filament-", "My Teal PETG")).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(scroll(app, to: row), "saved My Teal PETG appears in Saved Profiles")
         XCTAssertTrue(row.label.contains("251°C / 72°C · 6 mm³/s"), row.label)
-        XCTAssertTrue(scroll(app, to: row))
         row.tap()
         if !nozzle.waitForExistence(timeout: 3) { XCTAssertTrue(scroll(app, to: group)); group.tap() }
         XCTAssertTrue(scroll(app, to: nozzle))
@@ -3003,7 +3020,7 @@ final class LayoutParityUITests: XCTestCase {
 
     func testCancelPassOnActiveProjectWithProjectsPresent() {
         let app = launch(set: "all")
-        let potato = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Crochet potato")).firstMatch
+        let potato = projectList(app).descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Crochet potato")).firstMatch
         XCTAssertTrue(potato.waitForExistence(timeout: 20))
         potato.tap()
         let cancel = app.buttons["cancel-pass"]
@@ -3061,7 +3078,8 @@ final class LayoutParityUITests: XCTestCase {
         let library = app.buttons["whats-new-filamentLibrary"]
         XCTAssertTrue(library.waitForExistence(timeout: 5))
         library.tap()
-        XCTAssertTrue(app.staticTexts["Walnut"].waitForExistence(timeout: 15), "straight to the Filament Library")
+        XCTAssertTrue(app.buttons["add-spare-filament"].waitForExistence(timeout: 15), "straight to the Filament Library")
+        XCTAssertTrue(scroll(app, to: app.staticTexts["Walnut"]), "straight to the Filament Library")
     }
 
     func testAddStatusOnlyPrinterWithProjects() throws {
@@ -3248,8 +3266,7 @@ final class LayoutParityUITests: XCTestCase {
         let app = launch(screen: "settings")
         XCTAssertTrue(app.descendants(matching: .any)["mac-status"].waitForExistence(timeout: 20))
         let picker = app.descendants(matching: .any)["ai-provider"]
-        for _ in 0..<12 where !(picker.exists && picker.isHittable) { app.swipeUp() }
-        XCTAssertTrue(picker.isHittable)
+        XCTAssertTrue(scroll(app, to: picker), "AI provider is reachable in Settings")
         func choose(_ label: String) {
             picker.tap()
             let button = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch

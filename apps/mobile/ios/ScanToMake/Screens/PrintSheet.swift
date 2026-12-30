@@ -445,6 +445,7 @@ private struct ProjectPrintSheet: View {
     @State private var editingPause: Int?
     @State private var typedLayer = ""
     @State private var slice = EstimateState()
+    @State private var lastLayerCount: (key: String, layers: Int)?
     @State private var checkingCache = false
     @State private var shownPrinter: String?
     @Environment(\.horizontalSizeClass) private var widthClass
@@ -591,6 +592,9 @@ private struct ProjectPrintSheet: View {
                     .id("top")
                 }
                 .onChange(of: problem) { _, now in if now != nil { withAnimation { scroll.scrollTo("top", anchor: .top) } } }
+                .onChange(of: estimate?.layers, initial: true) { _, layers in
+                    if let layers, layers > 1 { lastLayerCount = (layerEstimateKey, layers) }
+                }
                 // The bar belongs to this scroll view: its content insets above it and fades under it.
                 .scrollEdgeEffectStyle(.soft, for: .bottom)
                 // The last card keeps the same gap above the Print button as the cards keep between them.
@@ -734,10 +738,13 @@ private struct ProjectPrintSheet: View {
             .glassEffect(.regular, in: .rect(cornerRadius: 24))
         if slicedOriginal { Text("Uses the quality, strength and copies already saved in this sliced file. Share an editable 3MF to change them.").font(.footnote).foregroundStyle(.secondary) } else { settingsSection.id("settings") }
         if offersPauses {
-            DisclosureGroup(pauses.isEmpty ? "Advanced" : "Advanced · \(pauses.count) manual stops") {
+            DisclosureGroup {
                 pauseSection.padding(.top, 8)
+            } label: {
+                // On the label: on the group it would replace every control's own identifier.
+                Text(pauses.isEmpty ? "Advanced" : "Advanced · \(pauses.count) manual stops")
+                    .accessibilityIdentifier("advanced-stops")
             }
-            .accessibilityIdentifier("advanced-stops")
             .id("pauses")
         }
         if !offersCopies, project?.settings?.printDefaults?.copies != nil {
@@ -1404,8 +1411,12 @@ private struct ProjectPrintSheet: View {
     /// The slicer's "Add pause" through the printer's MCP (`pause_at_layers`): the printer stops by itself before
     /// each layer, as on the Mac. Only for an MCP that takes it, and not for a file that's already sliced.
     private var offersPauses: Bool { !slicedOriginal && printer?.offersLayerPauses == true }
-    /// The slice's layer count, once the estimate has it.
-    private var layerCount: Int? { estimate?.layers.flatMap { $0 > 1 ? $0 : nil } }
+    /// The slice's layer count, once the estimate has it — kept while editing manual pauses for the same slice inputs.
+    private var layerCount: Int? {
+        if let layers = estimate?.layers, layers > 1 { return layers }
+        if let lastLayerCount, lastLayerCount.key == layerEstimateKey { return lastLayerCount.layers }
+        return nil
+    }
     private var pauseTooLate: Bool { layerCount.map { count in pauses.contains { $0 > count } } ?? false }
 
     /// The layers a row may take: above the pause before it and below the one after, so the list stays in order.
@@ -1802,7 +1813,8 @@ private struct ProjectPrintSheet: View {
     /// The model, printer and settings an estimate is for. Only an estimate for exactly these is shown. The design too:
     /// another one can be the very same plate of the same file. The chosen spools are part of it, so changing one drops the
     /// old estimate and slices again.
-    private var estimateKey: String { "\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(design ?? "")#\(destinationId)#\(canPrepare)#\(quality)#\(strength)#\(resolvedCopies.map(String.init) ?? "profile")#\(published ? mappingSignature : "")#\(published ? mapping?.modelVersion ?? "" : "")#\(published ? "" : String(describing: printColour))#\(offersPauses ? pauses.map(String.init).joined(separator: ",") : "")#\(profileKey)" }
+    private var layerEstimateKey: String { "\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(design ?? "")#\(destinationId)#\(canPrepare)#\(quality)#\(strength)#\(resolvedCopies.map(String.init) ?? "profile")#\(published ? mappingSignature : "")#\(published ? mapping?.modelVersion ?? "" : "")#\(published ? "" : String(describing: printColour))#\(profileKey)" }
+    private var estimateKey: String { "\(layerEstimateKey)#\(offersPauses ? pauses.map(String.init).joined(separator: ",") : "")" }
     private var estimateLoadKey: String { "\(estimateKey)|\(settled)|\(completedReads)" }
     /// The slice estimate on screen: always for these settings, or pending.
     private var estimate: SliceEstimate? { slice.estimate(for: estimateKey) }

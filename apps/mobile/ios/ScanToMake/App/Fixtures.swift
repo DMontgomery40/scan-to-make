@@ -1597,7 +1597,10 @@ struct FixtureTransport: HTTPTransport {
                     }
                 }
             }
-            if parts[3] == "estimate", method == "POST" {
+            if parts.count == 5, parts[3] == "estimate", parts[4] == "cached", method == "POST" {
+                return json(["status": "miss"])
+            }
+            if parts.count == 4, parts[3] == "estimate", method == "POST" {
                 Fixtures.logServed("POST \(path)", bytes: request.httpBody?.count ?? 0, in: folder)
                 let asked = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 let destination = asked?["destinationId"] as? String ?? printer(of: id)
