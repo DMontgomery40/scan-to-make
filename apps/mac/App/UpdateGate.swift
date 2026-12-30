@@ -397,3 +397,56 @@ enum Translocation {
         return url
     }
 }
+
+/// What's New release tracking on macOS (auto-presents once after an update; never on a first install).
+enum MacWhatsNew {
+    static let version = "2026.12.2"
+    static let seenKey = "lastSeenWhatsNewVersion"
+    static let openRequest = Notification.Name("counterpart.whatsNew.open")
+    @MainActor static var pendingOpen = false
+    @MainActor static var dueAtLaunch = false
+
+    enum Launch: Equatable {
+        case nothing
+        case record
+        case present
+    }
+
+    static func launch(lastSeen: String?, usedBefore: Bool) -> Launch {
+        if lastSeen == version { return .nothing }
+        return lastSeen != nil || usedBefore ? .present : .record
+    }
+
+    @MainActor static func isDue(_ defaults: UserDefaults = .standard) -> Bool {
+        let usedBefore = defaults.bool(forKey: "setupFinished")
+        switch launch(lastSeen: defaults.string(forKey: seenKey), usedBefore: usedBefore) {
+        case .nothing: return false
+        case .record: markSeen(defaults); return false
+        case .present: return true
+        }
+    }
+
+    /// Snapshot first-install vs. upgrade state once at launch before onboarding can set `setupFinished`.
+    @MainActor static func captureAtLaunch(_ defaults: UserDefaults = .standard) {
+        dueAtLaunch = isDue(defaults)
+    }
+
+    /// Consume either an explicit Help-menu open request or a captured upgrade launch when `MainWindow` appears.
+    @MainActor static func consumeForMainWindow(_ defaults: UserDefaults = .standard) -> Bool {
+        if pendingOpen {
+            pendingOpen = false
+            markSeen(defaults)
+            return true
+        }
+        guard dueAtLaunch else { return false }
+        dueAtLaunch = false
+        guard defaults.string(forKey: seenKey) != version else { return false }
+        markSeen(defaults)
+        return true
+    }
+
+    @MainActor static func markSeen(_ defaults: UserDefaults = .standard) {
+        dueAtLaunch = false
+        defaults.set(version, forKey: seenKey)
+    }
+}

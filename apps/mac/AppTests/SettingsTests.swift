@@ -275,3 +275,45 @@ final class SetupNeedsTests: XCTestCase {
         XCTAssertEqual(SetupNeeds.designGuide.absoluteString, "https://counterpart.dtmont.com/beta.html#cleanup")
     }
 }
+
+final class MacWhatsNewTests: XCTestCase {
+    @MainActor func testAutoPresentsOnlyOnUpgradeAndRecordsFirstInstallBeforeSetup() {
+        XCTAssertEqual(MacWhatsNew.launch(lastSeen: nil, usedBefore: false), .record)
+        XCTAssertEqual(MacWhatsNew.launch(lastSeen: nil, usedBefore: true), .present)
+        XCTAssertEqual(MacWhatsNew.launch(lastSeen: "2026.12", usedBefore: true), .present)
+        XCTAssertEqual(MacWhatsNew.launch(lastSeen: MacWhatsNew.version, usedBefore: true), .nothing)
+
+        let suite = "MacWhatsNewTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            MacWhatsNew.pendingOpen = false
+            MacWhatsNew.dueAtLaunch = false
+        }
+
+        // Fresh install: captureAtLaunch runs before onboarding writes setupFinished = true.
+        // When setup finishes and MainWindow opens, What's New must NOT present.
+        MacWhatsNew.captureAtLaunch(defaults)
+        XCTAssertFalse(MacWhatsNew.dueAtLaunch)
+        XCTAssertEqual(defaults.string(forKey: MacWhatsNew.seenKey), MacWhatsNew.version)
+        defaults.set(true, forKey: "setupFinished")
+        XCTAssertFalse(MacWhatsNew.consumeForMainWindow(defaults))
+        XCTAssertFalse(MacWhatsNew.isDue(defaults))
+
+        // Returning user upgrading from an older beta with setupFinished = true sees What's New once.
+        defaults.removeObject(forKey: MacWhatsNew.seenKey)
+        MacWhatsNew.captureAtLaunch(defaults)
+        XCTAssertTrue(MacWhatsNew.dueAtLaunch)
+        XCTAssertTrue(MacWhatsNew.consumeForMainWindow(defaults))
+        XCTAssertEqual(defaults.string(forKey: MacWhatsNew.seenKey), MacWhatsNew.version)
+        XCTAssertFalse(MacWhatsNew.consumeForMainWindow(defaults))
+
+        // Login launch followed by reading What's New manually from Settings clears pending auto-presentation.
+        defaults.set("2026.12", forKey: MacWhatsNew.seenKey)
+        MacWhatsNew.captureAtLaunch(defaults)
+        XCTAssertTrue(MacWhatsNew.dueAtLaunch)
+        MacWhatsNew.markSeen(defaults)
+        XCTAssertFalse(MacWhatsNew.dueAtLaunch)
+        XCTAssertFalse(MacWhatsNew.consumeForMainWindow(defaults))
+    }
+}

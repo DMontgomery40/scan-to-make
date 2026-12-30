@@ -1039,16 +1039,8 @@ struct AdvancedSettings: View {
 
 // MARK: - Shared pieces
 
-/// What's New entry point on macOS (Settings → General and Help menu).
-enum MacWhatsNew {
-    static let version = "2026.12.2"
-    static let seenKey = "lastSeenWhatsNewVersion"
-    static let openRequest = Notification.Name("counterpart.whatsNew.open")
-}
-
 struct MacWhatsNewSheet: View {
     @Environment(\.dismiss) private var dismiss
-    var openFilamentLibrary: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -1060,7 +1052,7 @@ struct MacWhatsNewSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     item("cpu.fill", "Built-in design & scan-cleanup engine",
-                         "Designs, scan cleanup, and engineering checks run on Counterpart’s built-in engine — no Blender setup needed. Autodesk Fusion remains optional.",
+                         "Designs, scan cleanup, and engineering checks run on Counterpart’s built-in engine. Autodesk Fusion remains optional.",
                          place: "New Project, or Settings → AI → Design engine")
                     item("ruler", "Material Lab & Engineering Q&A",
                          "Ask engineering questions about your printer, loaded spools, and recorded nozzles or toolheads without starting a project, or enable optional bench measurements for tighter fits and stiffness.",
@@ -1074,12 +1066,9 @@ struct MacWhatsNewSheet: View {
                 }
             }
             HStack {
-                if let openFilamentLibrary {
-                    Button("Open Filament Library…") { dismiss(); openFilamentLibrary() }
-                }
                 Spacer()
                 Button("Continue") {
-                    UserDefaults.standard.set(MacWhatsNew.version, forKey: MacWhatsNew.seenKey)
+                    MacWhatsNew.markSeen()
                     dismiss()
                 }
                 .buttonStyle(.glassProminent).keyboardShortcut(.defaultAction)
@@ -1088,6 +1077,7 @@ struct MacWhatsNewSheet: View {
             .controlSize(.large)
         }
         .padding(24).frame(width: 560, height: 500).tint(.filament)
+        .onAppear { MacWhatsNew.markSeen() }
     }
 
     private func item(_ symbol: String, _ title: String, _ words: String, place: String) -> some View {

@@ -71,7 +71,9 @@ struct MainWindow: View {
             startNewProject(NewProjectDraft(seed: source))
         }
         .onAppear {
+            var fixtureActive = false
             #if DEBUG
+            if DesignFixtures.assets != nil || DesignFixtures.realProject != nil { fixtureActive = true }
             if DesignFixtures.assets != nil, DesignFixtures.screen == "new" { startNewProject(NewProjectDraft()) }
             if DesignFixtures.assets != nil, DesignFixtures.screen == "print" {
                 Task { try? await Task.sleep(for: .seconds(2)); printing = model.selected }
@@ -84,10 +86,16 @@ struct MainWindow: View {
                 }
             }
             #endif
+            if !fixtureActive, MacWhatsNew.consumeForMainWindow() {
+                showingWhatsNew = true
+            }
         }
         .sheet(item: $printing) { object in PrintSheet(opened: object, model: model) }
         .sheet(isPresented: $showingWhatsNew) { MacWhatsNewSheet() }
-        .onReceive(NotificationCenter.default.publisher(for: MacWhatsNew.openRequest)) { _ in showingWhatsNew = true }
+        .onReceive(NotificationCenter.default.publisher(for: MacWhatsNew.openRequest)) { _ in
+            MacWhatsNew.pendingOpen = false
+            showingWhatsNew = true
+        }
         .confirmationDialog(deleting.map { "Delete “\($0.words.title)”?" } ?? "Delete?",
                             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible, presenting: deleting) { object in

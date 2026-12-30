@@ -168,7 +168,12 @@ struct CounterpartCommands: Commands {
             Button("Add a Phone…") { NSApp.activate(); openWindow(id:"pairing") }
         }
         CommandGroup(replacing: .help) {
-            Button("What’s New…") { NotificationCenter.default.post(name: MacWhatsNew.openRequest, object: nil) }
+            Button("What’s New…") {
+                MacWhatsNew.pendingOpen = true
+                NSApp.activate()
+                openWindow(id: "main")
+                NotificationCenter.default.post(name: MacWhatsNew.openRequest, object: nil)
+            }
             Divider()
             Link("Counterpart Help", destination: CounterpartIdentifiers.helpPage)
             Link("Privacy", destination: URL(string: "#privacy", relativeTo: CounterpartIdentifiers.helpPage)!.absoluteURL)
@@ -219,6 +224,7 @@ struct CounterpartCommands: Commands {
             return
         }
         #endif
+        MacWhatsNew.captureAtLaunch()
         updates.resumeAgentAfterUpdate()
         updates.checkCompanionBuild()
         if Installation(bundle:.main).variant.isEmpty && SMAppService.mainApp.status == .notRegistered

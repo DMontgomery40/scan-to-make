@@ -478,8 +478,7 @@ export function App() {
       </main>
       {news.open && <WhatsNew onClose={()=>news.setOpen(false)}
         library={()=>{news.setOpen(false); setLibrary(true);}}
-        printers={()=>{news.setOpen(false); setSettingsTab("Printers");}}
-        plan={together ? ()=>{news.setOpen(false); setPlan(together);} : undefined} />}
+        printers={()=>{news.setOpen(false); setSettingsTab("Printers");}} />}
       {library && (
         <Library
           settingsVersion={workspace.settingsVersion}
