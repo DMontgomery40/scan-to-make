@@ -253,18 +253,18 @@
       <ul class="facts eng-pillars">
         <li class="glass"><b>Compliant mechanics and thermal duty</b><span>Plans cantilever strain bands, hard stops, continuous wall-loop fiber paths, and heat ceilings so parts hold up in real indoor and outdoor conditions.</span></li>
         <li class="glass"><b>Exact grade evidence and finishes</b><span>Keeps verified datasheets distinct from generic slicer recipes, states uncertainty honestly, and lets you target matte, gloss, clear, or ironed finishes.</span></li>
-        <li class="glass"><b>Optional Material Lab and tooling records</b><span>Off by default for zero friction. Current development source lets you record installed or spare nozzles and toolheads under Filament Library › Material Lab › Nozzles and toolheads (even with Engineering measurements off) or enable local bench specimens bound to your exact printer. <a href="engineering.html#material-lab">Learn how it works</a>.</span></li>
+        <li class="glass"><b>Optional Material Lab and tooling records</b><span>Off by default for zero friction. Record installed or spare nozzles and toolheads under Filament Library › Material Lab › Nozzles and toolheads (even with Engineering measurements off) or enable local bench specimens bound to your exact printer. <a href="engineering.html#material-lab">Learn how it works</a>.</span></li>
       </ul>
 
       <div class="callout" style="margin-top: 1.75rem;">
-        <p><strong>Joining printed parts and moving joints</strong> <span class="dev-note">Development source</span></p>
-        <p>When a part splits into removable or self-aligning pieces — like a quick-swap mount or snap-on cover — Counterpart decides how the seam works before drawing geometry. Printed shoulders, rails, or keys line the pieces up and carry sideways load while magnets only pull the seam shut, or a printed latch or mechanical retainer locks it with no magnets at all. It weighs serviceable post-install hardware (pressing in, capping, or bonding magnets after printing with no pause) against magnets captured mid-print, and on new designs with verified insert metadata, slicer capability and toolpath checks stay authoritative for automatic assembly steps and layer stops (arbitrary imported files are left untouched).</p>
+        <p><strong>Joining printed parts and moving joints</strong></p>
+        <p>When a part splits into removable or self-aligning pieces — like a quick-swap mount or snap-on cover — Counterpart decides how the seam works before drawing geometry. Printed shoulders, rails, or keys line the pieces up and carry sideways load while magnets only pull the seam shut, or a printed latch or mechanical retainer locks it with no magnets at all. It weighs serviceable post-install hardware (pressing in, capping, or bonding magnets after printing with no pause) against enclosed magnets captured mid-print, and on new designs with enclosed magnets when your slicer supports it, slicer capability and toolpath checks stay authoritative for automatic assembly steps and verified layer stops (arbitrary imported files are left untouched).</p>
         <p>On printers with independently fed tools, the engine can also consider pairing rigid and soft materials — or multiple stocked hardnesses — for moving joints, hinges, or cushions captured with printed keys and travel stops, with zero assumed chemical bond and full verification on the actual slice and real assembly.</p>
         <p><a href="engineering.html#joints">Read the joining, magnets, and rigid-flex guide</a></p>
       </div>
 
       <div class="callout" style="margin-top: 1.75rem;">
-        <p><strong>Ask an engineering question, in Counterpart or from any MCP client</strong> <span class="dev-note">Development source</span></p>
+        <p><strong>Ask an engineering question, in Counterpart or from any MCP client</strong></p>
         <p><strong>In Counterpart.</strong> Open <span class="path">Filament Library › Material Lab › Engineering question</span> on Mac, iPhone, iPad, Android, or Linux, type into <strong>Describe the part, load or finish</strong>, and choose <strong>Ask about this setup</strong>. It works even with Engineering measurements off, checks your selected printer, spools, and recorded nozzles with no project or test print required, and shows recorded <strong>Engine results</strong> beside separate assumptions.</p>
         <p><strong>Standalone with any MCP client.</strong> Engineers can also query <code>cad_materials</code> directly on <code>bambu-printer-mcp</code> or <code>mcp-3D-printer-server</code> from any stdio MCP client with no Counterpart app, printer, slicer, design pass, or bench test required.</p>
         <p><strong>Worked check (<code>cad_materials</code> with <code>beam</code> and <code>section</code>).</strong> On a 64 mm × 12 mm × 4 mm <code>Bambu ASA</code> cantilever hook arm under a 2 N tip load, replacing the middle 50% (2 mm) with a centered <code>Bambu PET-CF</code> core supplies only 12.5% of the bending moment of inertia and cuts bending deflection by 18.1%, from 1.422 mm (sheet spread 1.332 to 1.526 mm) to 1.164 mm (1.096 to 1.243 mm), while nominal skin stress drops from 4.00 MPa to 3.28 MPa. Assumes a straight, dense, clamped beam at catalog sheet conditioning (80 °C annealed and dried for 12 h), short-term linear response, and a bonded core, excluding curved-root stress concentration and creep.</p>
@@ -487,20 +487,20 @@
           <h3>Mac</h3>
           <p class="spec">Apple silicon · macOS 27 or newer</p>
           <p>Signed and notarized. Updates itself automatically.</p>
-          <p class="get"><a class="button" href="https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.12/Counterpart-202612281700.zip">Download for Mac</a></p>
+          <p class="get"><a class="button" href="https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.13/Counterpart-202612300851.zip">Download for Mac</a></p>
         </article>
         <article class="glass">
           <h3>Android</h3>
           <p class="spec">Android 8 or newer</p>
           <p>Allow your browser to install the app when Android prompts you.</p>
-          <p class="get"><a class="button" href="https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.12/Counterpart-android.apk">Download for Android</a></p>
+          <p class="get"><a class="button" href="https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.13/Counterpart-android.apk">Download for Android</a></p>
         </article>
         <article class="glass">
           <h3>Linux</h3>
           <p class="spec">Ubuntu 26.04 · x86_64</p>
           <p>Open the .deb package to install it, or launch the AppImage.</p>
-          <p class="get"><a class="button" href="https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.12/Counterpart-linux-amd64.deb">Download .deb</a></p>
-          <p class="alt"><a href="https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.12/Counterpart-linux-x86_64.AppImage">Download AppImage</a></p>
+          <p class="get"><a class="button" href="https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.13/Counterpart-linux-amd64.deb">Download .deb</a></p>
+          <p class="alt"><a href="https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.13/Counterpart-linux-x86_64.AppImage">Download AppImage</a></p>
         </article>
         <article class="glass">
           <h3>iPhone and iPad</h3>
@@ -511,7 +511,7 @@
       </div>
       <div class="after-downloads">
         <p><a href="beta.html">Setup steps for each platform</a></p>
-        <p><a href="changelog.html">Changelog</a> · <a href="https://github.com/DMontgomery40/scan-to-make/releases/tag/v2.0-beta.12">Release notes</a></p>
+        <p><a href="changelog.html">Changelog</a> · <a href="https://github.com/DMontgomery40/scan-to-make/releases/tag/v2.0-beta.13">Release notes</a></p>
         <p><a href="https://github.com/DMontgomery40/scan-to-make/issues/new/choose">Report a problem or share printer results</a></p>
       </div>
     </div>
