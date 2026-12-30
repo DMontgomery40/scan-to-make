@@ -1474,4 +1474,3 @@ test('model frame is a real prior pose for both seat and installed-mesh changes'
     }
   }
 });
-

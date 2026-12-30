@@ -262,4 +262,3 @@ def pack(obj, report, specification, out):
     _archive(out, crate, _textures(sources, room))
     return {"boundsMm": bounds, "instances": len(seats), "bytes": out.stat().st_size,
             "sha256": hashlib.sha256(out.read_bytes()).hexdigest(), "scanSha256": report["source"]["sha256"]}
-

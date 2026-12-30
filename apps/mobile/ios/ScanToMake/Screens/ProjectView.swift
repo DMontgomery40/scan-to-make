@@ -1055,7 +1055,14 @@ struct ProjectView: View {
                         .accessibilityIdentifier("ask-text-too-long")
                 }
             }
-            if let askProblem { Text(askProblem).font(.footnote).foregroundStyle(.red) }
+            if let askProblem, !(askProblem == Self.askTooLongWords && askText.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count > Self.maxAskUTF16) {
+                Text(askProblem).font(.footnote).foregroundStyle(.red)
+            }
+        }
+        .onChange(of: askText) { _, _ in
+            if askProblem == Self.askTooLongWords && askText.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count <= Self.maxAskUTF16 {
+                askProblem = nil
+            }
         }
         .padding(16)
         .glassEffect(.regular.tint(.orange.opacity(0.15)), in: .rect(cornerRadius: 24))

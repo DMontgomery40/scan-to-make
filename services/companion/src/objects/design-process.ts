@@ -103,4 +103,3 @@ export function processExplanation(defaults: PrinterSlicer):string|undefined {
   if (details.length) return `Standard uses this design’s ${details.join(', ')}.`;
   return undefined;
 }
-
