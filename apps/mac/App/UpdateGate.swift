@@ -404,6 +404,7 @@ enum MacWhatsNew {
     static let seenKey = "lastSeenWhatsNewVersion"
     static let openRequest = Notification.Name("counterpart.whatsNew.open")
     @MainActor static var pendingOpen = false
+    @MainActor static var dueAtLaunch = false
 
     enum Launch: Equatable {
         case nothing
@@ -423,6 +424,23 @@ enum MacWhatsNew {
         case .record: markSeen(defaults); return false
         case .present: return true
         }
+    }
+
+    /// Snapshot first-install vs. upgrade state once at launch before onboarding can set `setupFinished`.
+    @MainActor static func captureAtLaunch(_ defaults: UserDefaults = .standard) {
+        dueAtLaunch = isDue(defaults)
+    }
+
+    /// Consume either an explicit Help-menu open request or a captured upgrade launch when `MainWindow` appears.
+    @MainActor static func consumeForMainWindow(_ defaults: UserDefaults = .standard) -> Bool {
+        if pendingOpen {
+            pendingOpen = false
+            return true
+        }
+        guard dueAtLaunch else { return false }
+        dueAtLaunch = false
+        markSeen(defaults)
+        return true
     }
 
     static func markSeen(_ defaults: UserDefaults = .standard) {

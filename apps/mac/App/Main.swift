@@ -224,6 +224,7 @@ struct CounterpartCommands: Commands {
             return
         }
         #endif
+        MacWhatsNew.captureAtLaunch()
         updates.resumeAgentAfterUpdate()
         updates.checkCompanionBuild()
         if Installation(bundle:.main).variant.isEmpty && SMAppService.mainApp.status == .notRegistered

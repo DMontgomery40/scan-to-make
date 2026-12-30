@@ -86,11 +86,7 @@ struct MainWindow: View {
                 }
             }
             #endif
-            if MacWhatsNew.pendingOpen {
-                MacWhatsNew.pendingOpen = false
-                showingWhatsNew = true
-            } else if !fixtureActive, MacWhatsNew.isDue() {
-                MacWhatsNew.markSeen()
+            if !fixtureActive, MacWhatsNew.consumeForMainWindow() {
                 showingWhatsNew = true
             }
         }
