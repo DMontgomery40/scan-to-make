@@ -275,3 +275,27 @@ final class SetupNeedsTests: XCTestCase {
         XCTAssertEqual(SetupNeeds.designGuide.absoluteString, "https://counterpart.dtmont.com/beta.html#cleanup")
     }
 }
+
+final class MacWhatsNewTests: XCTestCase {
+    func testAutoPresentsOnlyOnUpgradeAndRecordsFirstInstall() {
+        XCTAssertEqual(MacWhatsNew.launch(lastSeen: nil, usedBefore: false), .record)
+        XCTAssertEqual(MacWhatsNew.launch(lastSeen: nil, usedBefore: true), .present)
+        XCTAssertEqual(MacWhatsNew.launch(lastSeen: "2026.12", usedBefore: true), .present)
+        XCTAssertEqual(MacWhatsNew.launch(lastSeen: MacWhatsNew.version, usedBefore: true), .nothing)
+
+        let suite = "MacWhatsNewTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // Fresh install records current version without presenting.
+        XCTAssertFalse(MacWhatsNew.isDue(defaults))
+        XCTAssertEqual(defaults.string(forKey: MacWhatsNew.seenKey), MacWhatsNew.version)
+
+        // Returning user from an older beta with setupFinished=true sees What's New once.
+        defaults.removeObject(forKey: MacWhatsNew.seenKey)
+        defaults.set(true, forKey: "setupFinished")
+        XCTAssertTrue(MacWhatsNew.isDue(defaults))
+        MacWhatsNew.markSeen(defaults)
+        XCTAssertFalse(MacWhatsNew.isDue(defaults))
+    }
+}

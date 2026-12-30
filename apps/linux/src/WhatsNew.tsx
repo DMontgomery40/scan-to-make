@@ -64,12 +64,10 @@ export function useReleaseNotes(host: HostStatus | undefined, idle: boolean) {
 export function WhatsNew({
   onClose,
   library,
-  plan,
   printers,
 }: {
   onClose: () => void;
   library: () => void;
-  plan?: () => void;
   printers: () => void;
 }) {
   return (
@@ -77,7 +75,7 @@ export function WhatsNew({
       <h3>Built-in design &amp; scan-cleanup engine</h3>
       <p>
         Designs, scan cleanup, and engineering checks run on Counterpart’s
-        built-in engine — no Blender setup needed.
+        built-in engine. Autodesk Fusion remains optional.
       </p>
       <h3>Material Lab &amp; Engineering Q&amp;A</h3>
       <p>
@@ -98,7 +96,6 @@ export function WhatsNew({
         Returning to the same printer, material, and settings reuses your
         verified preview and slice instead of slicing from scratch.
       </p>
-      {plan && <button onClick={plan}>Print Together</button>}
       <button onClick={printers}>Open Printer Settings</button>
       <div className="dialog-actions">
         <button className="primary" onClick={onClose}>

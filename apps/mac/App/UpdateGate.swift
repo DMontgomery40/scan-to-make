@@ -397,3 +397,35 @@ enum Translocation {
         return url
     }
 }
+
+/// What's New release tracking on macOS (auto-presents once after an update; never on a first install).
+enum MacWhatsNew {
+    static let version = "2026.12.2"
+    static let seenKey = "lastSeenWhatsNewVersion"
+    static let openRequest = Notification.Name("counterpart.whatsNew.open")
+    @MainActor static var pendingOpen = false
+
+    enum Launch: Equatable {
+        case nothing
+        case record
+        case present
+    }
+
+    static func launch(lastSeen: String?, usedBefore: Bool) -> Launch {
+        if lastSeen == version { return .nothing }
+        return lastSeen != nil || usedBefore ? .present : .record
+    }
+
+    static func isDue(_ defaults: UserDefaults = .standard) -> Bool {
+        let usedBefore = defaults.bool(forKey: "setupFinished")
+        switch launch(lastSeen: defaults.string(forKey: seenKey), usedBefore: usedBefore) {
+        case .nothing: return false
+        case .record: markSeen(defaults); return false
+        case .present: return true
+        }
+    }
+
+    static func markSeen(_ defaults: UserDefaults = .standard) {
+        defaults.set(version, forKey: seenKey)
+    }
+}

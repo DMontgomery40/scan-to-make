@@ -29,7 +29,7 @@ internal fun shouldShowWhatsNew(previous: Long?, version: Long, updated: Boolean
 private const val LAST_RELEASE = "lastWhatsNewVersion"
 
 @Composable
-internal fun ReleaseActions(state: AppState, plan: PlatePlan?, printers: () -> Unit, automatic: Boolean,
+internal fun ReleaseActions(state: AppState, @Suppress("UNUSED_PARAMETER") plan: PlatePlan?, printers: () -> Unit, automatic: Boolean,
                             together: PlatePlan?, setTogether: (PlatePlan?) -> Unit,
                             manual: Boolean = false, dismiss: () -> Unit = {}): Boolean {
     val app = Counterpart.instance
@@ -72,7 +72,7 @@ internal fun ReleaseActions(state: AppState, plan: PlatePlan?, printers: () -> U
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SectionTitle("Built-in design & scan-cleanup engine")
-                Text("Designs, scan cleanup, and engineering checks run on Counterpart’s built-in engine on your computer — no Blender setup needed. Autodesk Fusion remains optional.")
+                Text("Designs, scan cleanup, and engineering checks run on Counterpart’s built-in engine on your computer. Autodesk Fusion remains optional.")
                 SectionTitle("Material Lab & Engineering Q&A")
                 Text("Ask engineering questions about your printer, loaded spools, and recorded nozzles or toolheads without starting a project, or enable optional bench measurements for tighter fits and stiffness.")
                 if ("filamentLibrary" in caps) SecondaryButton("Open Filament Library", Modifier.fillMaxWidth()) {
@@ -82,7 +82,6 @@ internal fun ReleaseActions(state: AppState, plan: PlatePlan?, printers: () -> U
                 Text("Designs with enclosed magnets can include verified mid-print layer stops and an automatic assembly guide when your printer pauses. Other magnets may be fitted after printing. Optional manual stops live under Advanced in Print.")
                 SectionTitle("Faster previews & cached slices")
                 Text("Returning to the same printer, material, and settings reuses your verified preview and slice instead of slicing from scratch.")
-                if (plan != null) SecondaryButton("Print Together", Modifier.fillMaxWidth()) { close(); setTogether(plan) }
                 SecondaryButton("Open Printers", Modifier.fillMaxWidth()) { close(); printers() }
             }
         },

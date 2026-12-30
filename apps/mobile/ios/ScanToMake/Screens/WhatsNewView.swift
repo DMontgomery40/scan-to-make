@@ -51,8 +51,8 @@ struct WhatsNewView: View {
             VStack(alignment: .leading, spacing: 30) {
                 Text("What’s New").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader).accessibilityIdentifier("whats-new")
                 item("cpu.fill", "Built-in design & scan-cleanup engine",
-                     "Designs, scan cleanup, and engineering checks run on Counterpart’s built-in engine on your Mac — no Blender setup needed. Autodesk Fusion remains optional.",
-                     place: "New Project, or Settings → Design engine", button: nil)
+                     "Designs, scan cleanup, and engineering checks run on Counterpart’s built-in engine on your Mac. Autodesk Fusion remains optional.",
+                     place: "New Project, or Settings → Code design engine", button: nil)
                 item("ruler", "Material Lab & Engineering Q&A",
                      "Ask engineering questions about your printer, loaded spools, and recorded nozzles or toolheads without starting a project, or enable optional bench measurements for tighter fits and stiffness.",
                      place: "Settings → Printers → Filament Library → Material Lab",
