@@ -307,5 +307,13 @@ final class MacWhatsNewTests: XCTestCase {
         XCTAssertTrue(MacWhatsNew.consumeForMainWindow(defaults))
         XCTAssertEqual(defaults.string(forKey: MacWhatsNew.seenKey), MacWhatsNew.version)
         XCTAssertFalse(MacWhatsNew.consumeForMainWindow(defaults))
+
+        // Login launch followed by reading What's New manually from Settings clears pending auto-presentation.
+        defaults.set("2026.12", forKey: MacWhatsNew.seenKey)
+        MacWhatsNew.captureAtLaunch(defaults)
+        XCTAssertTrue(MacWhatsNew.dueAtLaunch)
+        MacWhatsNew.markSeen(defaults)
+        XCTAssertFalse(MacWhatsNew.dueAtLaunch)
+        XCTAssertFalse(MacWhatsNew.consumeForMainWindow(defaults))
     }
 }

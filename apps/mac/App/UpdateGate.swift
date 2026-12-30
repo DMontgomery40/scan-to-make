@@ -417,7 +417,7 @@ enum MacWhatsNew {
         return lastSeen != nil || usedBefore ? .present : .record
     }
 
-    static func isDue(_ defaults: UserDefaults = .standard) -> Bool {
+    @MainActor static func isDue(_ defaults: UserDefaults = .standard) -> Bool {
         let usedBefore = defaults.bool(forKey: "setupFinished")
         switch launch(lastSeen: defaults.string(forKey: seenKey), usedBefore: usedBefore) {
         case .nothing: return false
@@ -435,15 +435,18 @@ enum MacWhatsNew {
     @MainActor static func consumeForMainWindow(_ defaults: UserDefaults = .standard) -> Bool {
         if pendingOpen {
             pendingOpen = false
+            markSeen(defaults)
             return true
         }
         guard dueAtLaunch else { return false }
         dueAtLaunch = false
+        guard defaults.string(forKey: seenKey) != version else { return false }
         markSeen(defaults)
         return true
     }
 
-    static func markSeen(_ defaults: UserDefaults = .standard) {
+    @MainActor static func markSeen(_ defaults: UserDefaults = .standard) {
+        dueAtLaunch = false
         defaults.set(version, forKey: seenKey)
     }
 }
