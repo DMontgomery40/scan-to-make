@@ -72,11 +72,12 @@ The toolpath changes were compared on 268 real slices of known shapes. A 20 mm b
 
 ### Review of the third pass
 
-Three fresh reviewers then attacked the third pass and the code around it. They proved 26 more defects, ten of them in the third pass's own changes. All 26 are fixed. The tests are in `pass3-review-audit.test.mjs` and `slicer/cli-profile-safety.test.mjs`, and each fails on the code before the fix.
+Three fresh reviewers then attacked the third pass and the code around it. They proved 26 more defects, ten of them in the third pass's own changes. All 26 are fixed. Checking those fixes on other bed sizes then exposed two faults in prime tower and plate placement, also fixed. The tests are in `pass3-review-audit.test.mjs` and `slicer/cli-profile-safety.test.mjs`, and each fails on the code before the fix.
 
 | Challenge | Expected behaviour |
 | --- | --- |
-| Slice plate 2 of a two-plate, two-colour project in Bambu Studio. | Keep the layout and return plate 2. Studio used to pack everything onto plate 1, and the empty plate 2 was reported as a success. Real slices of plate 1, plate 2 and both now come out right, each with its own prime tower. |
+| Slice plate 2 of a two-plate, two-colour project in Bambu Studio. | Keep the layout and return plate 2. Studio used to pack everything onto plate 1, and the empty plate 2 was reported as a success. Real slices of plate 1, plate 2 and both now come out right on an A1 mini, X1C, H2D and H2C, each with its own prime tower. |
+| Slice a two-colour project on an A1 mini. | Keep the prime tower on the 180 mm bed. Studio's default spot is off it, so these slices used to fail. |
 | Edit one setting of a custom filament on a two-nozzle printer. | Change only that setting. The X2D's second nozzle used to lose its 3 mm retraction. |
 | Drive a self-tapping screw, melt in a heat-set insert, or push hardware into TPU. | Accept them. The new press-fit check had refused all three. |
 | Hang an offset load on several screws. | Use the rigid-plate bolt-group rule. Three layouts match hand calculations of 54.88, 42.06 and 27.27 N. |
@@ -123,6 +124,8 @@ The companion’s Material Lab tests use `PRINTER_HANDOFF_BAMBU_ENTRY` and `PRIN
 
 ## Where calculations stop
 
+- Two magnets touching each other are reported at the ideal value. That matches laboratory pulls of 3 mm pairs within 8%, but [supermagnete](https://www.supermagnete.de/eng/faq/What-is-the-difference-between-the-combination-magnet-magnet-and-magnet-iron) says such a pair holds the same as one magnet on iron, which the engine puts about a quarter lower. The report says so for gaps under 0.5 mm. Test a touching joint before relying on it.
+- OrcaSlicer's command line crashed on the engine's two-plate, two-colour test project, before and after these fixes. Slice such projects in Bambu Studio.
 - For sustained tape loads the screen uses the area guidance in [3M’s 5930 data sheet, page 4](https://multimedia.3m.com/mws/media/2366476O/3m-vhb-tape-5930.pdf#page=4). The short-duration guidance cannot establish sustained capacity, peel performance or bond preparation.
 - For the spring mount, the [Lee Spring LCM060C 13 catalogue entry](https://www.leespring.co.uk/sites/default/files/2020-01/Compression_Springs_Lee_Spring_UK_Eng.pdf#page=51) gives a 35 mm free length and 9.91 mm solid height. With the revised 13.5 mm stop tube, the spring uses 85.7% of available deflection (`stroke_used_percent`) and leaves 3.59 mm before coil bind (`above_solid_mm`). The 7.92–12.62 N estimates assume a constant spring rate. Verify the actual working range, assembly tolerances and grip.
 - For the clicker, [Qiu, Lang and Slocum, equation 46](https://bdml.stanford.edu/twiki/pub/Main/PerchingPapers/bistable_beams.pdf#page=5) gives an ideal strain estimate of 1.80% including the axial term. The printed frame, stops and shuttle affect the real mechanism. Check the force through the stroke and both unloaded positions before claiming bistability.
