@@ -9,6 +9,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 pub enum Provider {
     Anthropic,
     OpenAI,
+    OpenRouter,
 }
 
 impl Provider {
@@ -16,6 +17,36 @@ impl Provider {
         match self {
             Provider::Anthropic => "anthropic",
             Provider::OpenAI => "openai",
+            Provider::OpenRouter => "openrouter",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReasoningEffort {
+    Low,
+    Medium,
+    High,
+    XHigh,
+}
+
+impl ReasoningEffort {
+    pub fn from_str(value: &str) -> Result<Self, InvalidChoice> {
+        match value {
+            "low" => Ok(Self::Low),
+            "medium" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            "xhigh" => Ok(Self::XHigh),
+            _ => Err(InvalidChoice),
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "xhigh",
         }
     }
 }
@@ -23,11 +54,11 @@ impl Provider {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
     None,
-    ClaudeCode,
-    CodexCli,
-    AntigravityCli,
-    Api { provider: Provider, model: String, reference: String },
-    Endpoint { url: String, model: String, reference: Option<String> },
+    ClaudeCode { reasoning_effort: Option<ReasoningEffort> },
+    CodexCli { reasoning_effort: Option<ReasoningEffort> },
+    AntigravityCli { reasoning_effort: Option<ReasoningEffort> },
+    Api { provider: Provider, model: String, reference: String, reasoning_effort: Option<ReasoningEffort> },
+    Endpoint { url: String, model: String, reference: Option<String>, reasoning_effort: Option<ReasoningEffort> },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -131,27 +162,35 @@ impl Choice {
         let object = value.as_object().ok_or(InvalidChoice)?;
         let kind = object.get("kind").and_then(Value::as_str).ok_or(InvalidChoice)?;
         let allowed: &[&str] = match kind {
-            "none" | "claude-code" | "codex-cli" | "antigravity-cli" => &["kind"],
-            "api" => &["kind", "provider", "model", "keychainRef"],
-            "endpoint" => &["kind", "url", "model", "keychainRef"],
+            "none" => &["kind"],
+            "claude-code" | "codex-cli" | "antigravity-cli" => &["kind", "reasoningEffort"],
+            "api" => &["kind", "provider", "model", "keychainRef", "reasoningEffort"],
+            "endpoint" => &["kind", "url", "model", "keychainRef", "reasoningEffort"],
             _ => return Err(InvalidChoice),
         };
         if object.keys().any(|key| !allowed.contains(&key.as_str())) {
             return Err(InvalidChoice);
         }
+        let reasoning_effort = match object.get("reasoningEffort") {
+            None => None,
+            Some(Value::String(value)) => Some(ReasoningEffort::from_str(value)?),
+            Some(_) => return Err(InvalidChoice),
+        };
         let choice = match kind {
             "none" => Choice::None,
-            "claude-code" => Choice::ClaudeCode,
-            "codex-cli" => Choice::CodexCli,
-            "antigravity-cli" => Choice::AntigravityCli,
+            "claude-code" => Choice::ClaudeCode { reasoning_effort },
+            "codex-cli" => Choice::CodexCli { reasoning_effort },
+            "antigravity-cli" => Choice::AntigravityCli { reasoning_effort },
             "api" => Choice::Api {
                 provider: match string_field(object, "provider")?.as_str() {
                     "anthropic" => Provider::Anthropic,
                     "openai" => Provider::OpenAI,
+                    "openrouter" => Provider::OpenRouter,
                     _ => return Err(InvalidChoice),
                 },
                 model: string_field(object, "model")?,
                 reference: string_field(object, "keychainRef")?,
+                reasoning_effort,
             },
             _ => Choice::Endpoint {
                 url: string_field(object, "url")?,
@@ -161,6 +200,7 @@ impl Choice {
                     Some(Value::String(value)) => Some(value.clone()),
                     Some(_) => return Err(InvalidChoice),
                 },
+                reasoning_effort,
             },
         };
         choice.validate()?;
@@ -170,7 +210,7 @@ impl Choice {
     pub fn validate(&self) -> Result<(), InvalidChoice> {
         let ok = match self {
             Choice::Api { model, reference, .. } => model_ok(model) && uuid_ok(reference),
-            Choice::Endpoint { url, model, reference } => {
+            Choice::Endpoint { url, model, reference, .. } => {
                 endpoint_ok(url) && model_ok(model) && reference.as_deref().map_or(true, uuid_ok)
             }
             _ => true,
@@ -186,14 +226,46 @@ impl Choice {
         }
     }
 
+    pub fn reasoning_effort(&self) -> Option<&ReasoningEffort> {
+        match self {
+            Choice::None => None,
+            Choice::ClaudeCode { reasoning_effort }
+            | Choice::CodexCli { reasoning_effort }
+            | Choice::AntigravityCli { reasoning_effort }
+            | Choice::Api { reasoning_effort, .. }
+            | Choice::Endpoint { reasoning_effort, .. } => reasoning_effort.as_ref(),
+        }
+    }
+
+    pub fn with_reasoning_effort(&self, effort: Option<ReasoningEffort>) -> Choice {
+        match self {
+            Choice::None => Choice::None,
+            Choice::ClaudeCode { .. } => Choice::ClaudeCode { reasoning_effort: effort },
+            Choice::CodexCli { .. } => Choice::CodexCli { reasoning_effort: effort },
+            Choice::AntigravityCli { .. } => Choice::AntigravityCli { reasoning_effort: effort },
+            Choice::Api { provider, model, reference, .. } => Choice::Api {
+                provider: provider.clone(),
+                model: model.clone(),
+                reference: reference.clone(),
+                reasoning_effort: effort,
+            },
+            Choice::Endpoint { url, model, reference, .. } => Choice::Endpoint {
+                url: url.clone(),
+                model: model.clone(),
+                reference: reference.clone(),
+                reasoning_effort: effort,
+            },
+        }
+    }
+
     /// The same choice bound to a new reference. Only kinds that can hold a key accept one.
     pub fn with_reference(&self, new: &str) -> Result<Choice, InvalidChoice> {
         match self {
-            Choice::Api { provider, model, .. } => {
-                Ok(Choice::Api { provider: provider.clone(), model: model.clone(), reference: new.to_owned() })
+            Choice::Api { provider, model, reasoning_effort, .. } => {
+                Ok(Choice::Api { provider: provider.clone(), model: model.clone(), reference: new.to_owned(), reasoning_effort: reasoning_effort.clone() })
             }
-            Choice::Endpoint { url, model, .. } => {
-                Ok(Choice::Endpoint { url: url.clone(), model: model.clone(), reference: Some(new.to_owned()) })
+            Choice::Endpoint { url, model, reasoning_effort, .. } => {
+                Ok(Choice::Endpoint { url: url.clone(), model: model.clone(), reference: Some(new.to_owned()), reasoning_effort: reasoning_effort.clone() })
             }
             _ => Err(InvalidChoice),
         }
@@ -201,14 +273,18 @@ impl Choice {
 
     /// The exact binding check: provider/destination/model strings compare verbatim;
     /// UUIDs compare as UUIDs (Swift encodes them uppercase, this helper lowercase).
+    /// Reasoning effort is not part of the credential binding.
     pub fn same_binding(&self, other: &Choice) -> bool {
         let reference = |choice: &Choice| choice.reference().map(str::to_ascii_lowercase);
         let strip = |choice: &Choice| match choice {
-            Choice::Api { provider, model, .. } => Choice::Api { provider: provider.clone(), model: model.clone(), reference: String::new() },
-            Choice::Endpoint { url, model, reference } => {
-                Choice::Endpoint { url: url.clone(), model: model.clone(), reference: reference.as_ref().map(|_| String::new()) }
+            Choice::None => Choice::None,
+            Choice::ClaudeCode { .. } => Choice::ClaudeCode { reasoning_effort: None },
+            Choice::CodexCli { .. } => Choice::CodexCli { reasoning_effort: None },
+            Choice::AntigravityCli { .. } => Choice::AntigravityCli { reasoning_effort: None },
+            Choice::Api { provider, model, .. } => Choice::Api { provider: provider.clone(), model: model.clone(), reference: String::new(), reasoning_effort: None },
+            Choice::Endpoint { url, model, reference, .. } => {
+                Choice::Endpoint { url: url.clone(), model: model.clone(), reference: reference.as_ref().map(|_| String::new()), reasoning_effort: None }
             }
-            other => other.clone(),
         };
         reference(self) == reference(other) && strip(self) == strip(other)
     }
@@ -217,20 +293,20 @@ impl Choice {
         let mut object = Map::new();
         let kind = match self {
             Choice::None => "none",
-            Choice::ClaudeCode => "claude-code",
-            Choice::CodexCli => "codex-cli",
-            Choice::AntigravityCli => "antigravity-cli",
+            Choice::ClaudeCode { .. } => "claude-code",
+            Choice::CodexCli { .. } => "codex-cli",
+            Choice::AntigravityCli { .. } => "antigravity-cli",
             Choice::Api { .. } => "api",
             Choice::Endpoint { .. } => "endpoint",
         };
         object.insert("kind".into(), kind.into());
         match self {
-            Choice::Api { provider, model, reference } => {
+            Choice::Api { provider, model, reference, .. } => {
                 object.insert("provider".into(), provider.as_str().into());
                 object.insert("model".into(), model.clone().into());
                 object.insert("keychainRef".into(), reference.clone().into());
             }
-            Choice::Endpoint { url, model, reference } => {
+            Choice::Endpoint { url, model, reference, .. } => {
                 object.insert("url".into(), url.clone().into());
                 object.insert("model".into(), model.clone().into());
                 if let Some(reference) = reference {
@@ -238,6 +314,9 @@ impl Choice {
                 }
             }
             _ => {}
+        }
+        if let Some(effort) = self.reasoning_effort() {
+            object.insert("reasoningEffort".into(), effort.as_str().into());
         }
         Value::Object(object)
     }
@@ -250,9 +329,9 @@ impl Choice {
         };
         match self {
             Choice::None => set("SCAN_TO_MAKE_AI_ACCESS", "none"),
-            Choice::ClaudeCode => set("SCAN_TO_MAKE_AI_ACCESS", "claude-code"),
-            Choice::CodexCli => set("SCAN_TO_MAKE_AI_ACCESS", "codex-cli"),
-            Choice::AntigravityCli => set("SCAN_TO_MAKE_AI_ACCESS", "antigravity-cli"),
+            Choice::ClaudeCode { .. } => set("SCAN_TO_MAKE_AI_ACCESS", "claude-code"),
+            Choice::CodexCli { .. } => set("SCAN_TO_MAKE_AI_ACCESS", "codex-cli"),
+            Choice::AntigravityCli { .. } => set("SCAN_TO_MAKE_AI_ACCESS", "antigravity-cli"),
             Choice::Api { provider, model, .. } => {
                 set("SCAN_TO_MAKE_AI_ACCESS", "api");
                 set("SCAN_TO_MAKE_AI_PROVIDER", provider.as_str());
@@ -263,6 +342,9 @@ impl Choice {
                 set("SCAN_TO_MAKE_AI_ENDPOINT", url);
                 set("SCAN_TO_MAKE_AI_MODEL", model);
             }
+        }
+        if let Some(effort) = self.reasoning_effort() {
+            set("SCAN_TO_MAKE_AI_EFFORT", effort.as_str());
         }
         if let Some(secret) = secret {
             set("SCAN_TO_MAKE_AI_KEY_ENV", "SCAN_TO_MAKE_MODEL_KEY");

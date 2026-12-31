@@ -1,26 +1,82 @@
 import Foundation
 import Darwin
 
-public enum ModelAPIProvider: String, Codable, Sendable { case anthropic, openai }
+public enum ModelAPIProvider: String, Codable, Sendable, CaseIterable {
+    case anthropic, openai, openrouter
+}
+
+public enum ModelReasoningEffort: String, Codable, Sendable, CaseIterable {
+    case low, medium, high, xhigh
+
+    public var displayName: String {
+        switch self {
+        case .low: return "Low"
+        case .medium: return "Medium"
+        case .high: return "High"
+        case .xhigh: return "Extra high"
+        }
+    }
+}
 
 /// Persisted metadata. A reference identifies one item in our Keychain service;
 /// neither this type nor the control protocol can contain an API key.
-public enum ModelAccessChoice: Equatable, Sendable, Codable {
-    case none, automatic, claudeCode, codexCLI, antigravityCLI
-    case api(provider: ModelAPIProvider, model: String, keychainRef: UUID)
-    case endpoint(url: URL, model: String, keychainRef: UUID?)
+public struct ModelAccessChoice: Equatable, Sendable, Codable {
+    public enum Kind: Equatable, Sendable {
+        case none, automatic, claudeCode, codexCLI, antigravityCLI
+        case api(provider: ModelAPIProvider, model: String, keychainRef: UUID)
+        case endpoint(url: URL, model: String, keychainRef: UUID?)
+    }
 
-    private enum Keys: String, CodingKey { case kind, provider, model, keychainRef, url }
+    public let kind: Kind
+    public let reasoningEffort: ModelReasoningEffort?
+
+    public init(kind: Kind, reasoningEffort: ModelReasoningEffort? = nil) {
+        self.kind = kind
+        self.reasoningEffort = kind == .none ? nil : reasoningEffort
+    }
+
+    public static let none = Self(kind: .none)
+    public static let automatic = Self(kind: .automatic)
+    public static let claudeCode = Self(kind: .claudeCode)
+    public static let codexCLI = Self(kind: .codexCLI)
+    public static let antigravityCLI = Self(kind: .antigravityCLI)
+
+    public static func automatic(reasoningEffort: ModelReasoningEffort? = nil) -> Self { Self(kind: .automatic, reasoningEffort: reasoningEffort) }
+    public static func claudeCode(reasoningEffort: ModelReasoningEffort? = nil) -> Self { Self(kind: .claudeCode, reasoningEffort: reasoningEffort) }
+    public static func codexCLI(reasoningEffort: ModelReasoningEffort? = nil) -> Self { Self(kind: .codexCLI, reasoningEffort: reasoningEffort) }
+    public static func antigravityCLI(reasoningEffort: ModelReasoningEffort? = nil) -> Self { Self(kind: .antigravityCLI, reasoningEffort: reasoningEffort) }
+    public static func api(provider: ModelAPIProvider, model: String, keychainRef: UUID, reasoningEffort: ModelReasoningEffort? = nil) -> Self {
+        Self(kind: .api(provider: provider, model: model, keychainRef: keychainRef), reasoningEffort: reasoningEffort)
+    }
+    public static func endpoint(url: URL, model: String, keychainRef: UUID?, reasoningEffort: ModelReasoningEffort? = nil) -> Self {
+        Self(kind: .endpoint(url: url, model: model, keychainRef: keychainRef), reasoningEffort: reasoningEffort)
+    }
+
+    public func withReasoningEffort(_ effort: ModelReasoningEffort?) -> Self {
+        Self(kind: kind, reasoningEffort: effort)
+    }
+
+    /// Destination, provider, model, and keychain reference match (ignoring reasoningEffort).
+    public func sameBinding(as other: Self) -> Bool {
+        kind == other.kind
+    }
+
+    private enum Keys: String, CodingKey { case kind, provider, model, keychainRef, url, reasoningEffort }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
+        let effort = try c.decodeIfPresent(ModelReasoningEffort.self, forKey: .reasoningEffort)
         switch try c.decode(String.self, forKey: .kind) {
-        case "none": self = .none
-        case "claude-code": self = .claudeCode
-        case "codex-cli": self = .codexCLI
-        case "antigravity-cli": self = .antigravityCLI
-        case "automatic": self = .automatic
-        case "api": self = .api(provider: try c.decode(ModelAPIProvider.self, forKey: .provider), model: try c.decode(String.self, forKey: .model), keychainRef: try c.decode(UUID.self, forKey: .keychainRef))
-        case "endpoint": self = .endpoint(url: try Self.endpointURL(c.decode(String.self, forKey: .url)), model: try c.decode(String.self, forKey: .model), keychainRef: try c.decodeIfPresent(UUID.self, forKey: .keychainRef))
+        case "none":
+            if effort != nil { throw ModelAccessError.invalidChoice }
+            self = .none
+        case "claude-code": self = Self(kind: .claudeCode, reasoningEffort: effort)
+        case "codex-cli": self = Self(kind: .codexCLI, reasoningEffort: effort)
+        case "antigravity-cli": self = Self(kind: .antigravityCLI, reasoningEffort: effort)
+        case "automatic": self = Self(kind: .automatic, reasoningEffort: effort)
+        case "api":
+            self = Self(kind: .api(provider: try c.decode(ModelAPIProvider.self, forKey: .provider), model: try c.decode(String.self, forKey: .model), keychainRef: try c.decode(UUID.self, forKey: .keychainRef)), reasoningEffort: effort)
+        case "endpoint":
+            self = Self(kind: .endpoint(url: try Self.endpointURL(c.decode(String.self, forKey: .url)), model: try c.decode(String.self, forKey: .model), keychainRef: try c.decodeIfPresent(UUID.self, forKey: .keychainRef)), reasoningEffort: effort)
         default: throw ModelAccessError.invalidChoice
         }
         try validate()
@@ -28,7 +84,7 @@ public enum ModelAccessChoice: Equatable, Sendable, Codable {
     public func encode(to encoder: Encoder) throws {
         try validate()
         var c = encoder.container(keyedBy: Keys.self)
-        switch self {
+        switch kind {
         case .none: try c.encode("none", forKey: .kind)
         case .claudeCode: try c.encode("claude-code", forKey: .kind)
         case .codexCLI: try c.encode("codex-cli", forKey: .kind)
@@ -41,9 +97,12 @@ public enum ModelAccessChoice: Equatable, Sendable, Codable {
             try c.encode("endpoint", forKey: .kind); try c.encode(url, forKey: .url)
             try c.encode(model, forKey: .model); try c.encodeIfPresent(reference, forKey: .keychainRef)
         }
+        if kind != .none {
+            try c.encodeIfPresent(reasoningEffort, forKey: .reasoningEffort)
+        }
     }
     public var keychainReference: UUID? {
-        switch self {
+        switch kind {
         case let .api(_, _, reference), let .endpoint(_, _, reference?): return reference
         default: return nil
         }
@@ -61,7 +120,7 @@ public enum ModelAccessChoice: Equatable, Sendable, Codable {
     }
     public func validate() throws {
         let model: String
-        switch self {
+        switch kind {
         case let .api(_, value, _): model = value
         case let .endpoint(url, value, _):
             _ = try Self.endpointURL(url.absoluteString)
@@ -109,19 +168,19 @@ public enum ModelWorkerEnvironment {
         if let reference = choice.keychainReference {
             guard base.keys.allSatisfy({ systemMetadata.contains($0) }) else { throw ModelAccessError.forbiddenOverride }
             let saved = try credentials.read(reference)
-            guard saved.version == 1, saved.choice == choice, saved.choice.keychainReference == reference else { throw ModelAccessError.credentialMismatch }
+            guard saved.version == 1, saved.choice.sameBinding(as: choice), saved.choice.keychainReference == reference else { throw ModelAccessError.credentialMismatch }
             try saved.choice.validate()
             try validateSecret(saved.secret)
-            selected = saved.choice; secret = saved.secret
+            selected = saved.choice.withReasoningEffort(choice.reasoningEffort); secret = saved.secret
             env = try trustedEnvironment()
         } else {
             let allowed = Set(["HOME", "PATH", "TMPDIR", "LANG", "SCAN_TO_MAKE_CLAUDE_PATH", "SCAN_TO_MAKE_CODEX_PATH", "SCAN_TO_MAKE_ANTIGRAVITY_PATH", "SCAN_TO_MAKE_CAPTURE_PYTHON"])
             env = base.filter { allowed.contains($0.key) }
-            if choice == .claudeCode || choice == .codexCLI {
+            if choice.kind == .claudeCode || choice.kind == .codexCLI {
                 for key in ["CODEX_HOME", "CLAUDE_CONFIG_DIR"] { env[key] = base[key] }
             }
         }
-        switch selected {
+        switch selected.kind {
         case .none: env["SCAN_TO_MAKE_AI_ACCESS"] = "none"
         case .claudeCode: env["SCAN_TO_MAKE_AI_ACCESS"] = "claude-code"
         case .codexCLI: env["SCAN_TO_MAKE_AI_ACCESS"] = "codex-cli"
@@ -133,6 +192,9 @@ public enum ModelWorkerEnvironment {
         case let .endpoint(url, model, _):
             env["SCAN_TO_MAKE_AI_ACCESS"] = "endpoint"; env["SCAN_TO_MAKE_AI_ENDPOINT"] = url.absoluteString
             env["SCAN_TO_MAKE_AI_MODEL"] = model
+        }
+        if let effort = selected.reasoningEffort {
+            env["SCAN_TO_MAKE_AI_EFFORT"] = effort.rawValue
         }
         if let secret {
             env["SCAN_TO_MAKE_AI_KEY_ENV"] = "SCAN_TO_MAKE_MODEL_KEY"

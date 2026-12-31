@@ -19,11 +19,18 @@ async function fixture(t) {
 test('phone AI projection excludes credentials/references and reuses exact revision checks',async t=>{
   const {ai,service}=await fixture(t);
   const keychainRef=randomUUID();
-  await ai.set(ai.get().revision,{kind:'api',provider:'openai',model:'gpt-5',keychainRef});
-  const snapshot=service.snapshot().ai;
+  await ai.set(ai.get().revision,{kind:'api',provider:'openrouter',model:'anthropic/claude-sonnet-4.6',keychainRef});
+  let snapshot=service.snapshot().ai;
   assert.equal(snapshot.scope,'model-jobs');
-  assert.deepEqual(snapshot.choice,{kind:'api',provider:'openai',model:'gpt-5'});
+  assert.deepEqual(snapshot.choice,{kind:'api',provider:'openrouter',model:'anthropic/claude-sonnet-4.6'});
   assert(!JSON.stringify(snapshot).includes(keychainRef));
+  await service.setAI({expectedRevision:snapshot.revision,reasoningEffort:'high'});
+  snapshot=service.snapshot().ai;
+  assert.deepEqual(snapshot.choice,{kind:'api',provider:'openrouter',model:'anthropic/claude-sonnet-4.6',reasoningEffort:'high'});
+  assert.equal(ai.get().choice.keychainRef,keychainRef);
+  await service.setAI({expectedRevision:snapshot.revision,reasoningEffort:null});
+  snapshot=service.snapshot().ai;
+  assert.deepEqual(snapshot.choice,{kind:'api',provider:'openrouter',model:'anthropic/claude-sonnet-4.6'});
   await assert.rejects(service.setAI({expectedRevision:snapshot.revision,choice:{kind:'endpoint',url:'http://localhost',model:'x'}}));
   await service.setAI({expectedRevision:snapshot.revision,choice:{kind:'codex-cli'}});
   await assert.rejects(service.setAI({expectedRevision:snapshot.revision,choice:{kind:'none'}}),e=>e.code==='conflict');

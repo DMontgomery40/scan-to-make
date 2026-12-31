@@ -67,14 +67,14 @@ pub fn environment(
         if let Some(python) = installation.bundled_python() {
             env.insert("SCAN_TO_MAKE_CAPTURE_PYTHON".into(), python.display().to_string());
         }
-        (saved.choice, Some(saved.secret))
+        (saved.choice.with_reasoning_effort(choice.reasoning_effort().cloned()), Some(saved.secret))
     } else {
         for key in UNKEYED {
             if let Some(value) = base.get(key) {
                 env.insert(key.into(), value.clone());
             }
         }
-        if matches!(choice, Choice::ClaudeCode | Choice::CodexCli) {
+        if matches!(choice, Choice::ClaudeCode { .. } | Choice::CodexCli { .. }) {
             for key in ["CODEX_HOME", "CLAUDE_CONFIG_DIR"] {
                 if let Some(value) = base.get(key) {
                     env.insert(key.into(), value.clone());

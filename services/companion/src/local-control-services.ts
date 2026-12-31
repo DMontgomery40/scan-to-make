@@ -446,8 +446,9 @@ export function createControlDispatcher(services: ControlServices) {
             if (method === 'printers.filaments') return await objects.printerFilaments(parameters[method].parse(raw).destinationId);
             if (method === 'printers.setSlot') return await objects.setPrinterSlot(parameters[method].parse(raw));
             if (method === 'printers.route') {
-              const {destinationId, route} = parameters[method].parse(raw);
-              return {route: await objects.printRoute(destinationId, route) ?? null};
+              const {destinationId, route, setup} = parameters[method].parse(raw);
+              if (setup) admitSetup();
+              return {route: await objects.printRoute(destinationId, route, {setup}) ?? null};
             }
             if (method === 'settings.get') return {settings: await objects.settings()};
             if (method === 'filaments.identify') {

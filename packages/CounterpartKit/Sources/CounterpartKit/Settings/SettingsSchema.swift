@@ -67,6 +67,23 @@ public enum SettingsSchema {
         ("api", "API key", false), ("endpoint", "Your own endpoint", false),
     ]
     public static func aiLabel(_ kind: String) -> String { aiKinds.first { $0.kind == kind }?.label ?? kind }
+    public static func apiProviderLabel(_ provider: String?) -> String {
+        switch provider {
+        case "anthropic": return "Anthropic"
+        case "openai": return "OpenAI"
+        case "openrouter": return "OpenRouter"
+        default: return "API key"
+        }
+    }
+
+    /// `ai.choice.reasoningEffort`: empty string means provider default (omitted on wire).
+    public static let reasoningEfforts: [(value: String, label: String)] = [
+        ("", "Default"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"),
+    ]
+    public static func reasoningEffortLabel(_ value: String?) -> String {
+        let key = value ?? ""
+        return reasoningEfforts.first { $0.value == key }?.label ?? key
+    }
 }
 
 /// The settings as the companion returns them (`Settings`). Every part is optional, so an older Mac (only
@@ -102,6 +119,7 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
             public var provider: String?
             public var model: String?
             public var url: String?
+            public var reasoningEffort: String?
         }
         public struct Check: Codable, Equatable, Sendable {
             public var id: String?
@@ -137,7 +155,8 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
                 for kind in ["claude-code", "codex-cli"] { entries.append((kind, SettingsSchema.aiLabel(kind))) }
             }
             if selection != "none", !entries.contains(where: { $0.kind == selection }) {
-                entries.append((selection, SettingsSchema.aiLabel(selection)))
+                let label = selection == "api" ? SettingsSchema.apiProviderLabel(choice?.provider) : SettingsSchema.aiLabel(selection)
+                entries.append((selection, label))
             }
             entries.append(("none", "Off"))
             return entries
@@ -196,6 +215,12 @@ public enum SettingsPatch {
     /// Phones select Automatic, one of the advertised logins or Off. Keys stay on the computer.
     public static func ai(kind: String, expectedRevision: String?) -> [String: Any] {
         var ai: [String: Any] = ["choice": ["kind": kind]]
+        if let expectedRevision { ai["expectedRevision"] = expectedRevision }
+        return ["ai": ai]
+    }
+    /// Phones can adjust reasoning effort on any active choice (including API keys/endpoints) without touching credentials.
+    public static func aiReasoningEffort(_ effort: String?, expectedRevision: String?) -> [String: Any] {
+        var ai: [String: Any] = ["reasoningEffort": (effort?.isEmpty == false ? effort! : NSNull())]
         if let expectedRevision { ai["expectedRevision"] = expectedRevision }
         return ["ai": ai]
     }

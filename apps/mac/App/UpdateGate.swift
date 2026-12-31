@@ -400,7 +400,7 @@ enum Translocation {
 
 /// What's New release tracking on macOS (auto-presents once after an update; never on a first install).
 enum MacWhatsNew {
-    static let version = "2026.12.2"
+    static let version = "2026.12.3"
     static let seenKey = "lastSeenWhatsNewVersion"
     static let openRequest = Notification.Name("counterpart.whatsNew.open")
     @MainActor static var pendingOpen = false

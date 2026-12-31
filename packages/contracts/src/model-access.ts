@@ -18,17 +18,25 @@ export const LOGIN_MODELS = [
 export type LoginKind = typeof LOGIN_MODELS[number]['kind'];
 export const loginModel = (kind:LoginKind) => LOGIN_MODELS.find(entry => entry.kind === kind)!;
 
+export const REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const;
+export const ReasoningEffortSchema = z.enum(REASONING_EFFORTS);
+export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
+
+export const OPENROUTER_API_BASE = 'https://openrouter.ai/api/v1';
+
+const reasoningEffort = ReasoningEffortSchema.optional();
+
 /** Metadata only. Credentials are owned by the signed Mac app's Keychain service. */
 export const ModelAccessChoiceSchema = z.discriminatedUnion('kind', [
   z.strictObject({kind:z.literal('none')}),
-  z.strictObject({kind:z.literal('claude-code')}),
-  z.strictObject({kind:z.literal('codex-cli')}),
-  z.strictObject({kind:z.literal('antigravity-cli')}),
-  z.strictObject({kind:z.literal('api'),provider:z.enum(['anthropic','openai']),model,keychainRef:z.uuid()}),
-  z.strictObject({kind:z.literal('endpoint'),url:endpoint,model,keychainRef:z.uuid().optional()}),
+  z.strictObject({kind:z.literal('claude-code'),reasoningEffort}),
+  z.strictObject({kind:z.literal('codex-cli'),reasoningEffort}),
+  z.strictObject({kind:z.literal('antigravity-cli'),reasoningEffort}),
+  z.strictObject({kind:z.literal('api'),provider:z.enum(['anthropic','openai','openrouter']),model,keychainRef:z.uuid(),reasoningEffort}),
+  z.strictObject({kind:z.literal('endpoint'),url:endpoint,model,keychainRef:z.uuid().optional(),reasoningEffort}),
 ]);
 // Automatic is a preference. Workers only receive a resolved choice.
-export const ModelPreferenceSchema = z.union([z.strictObject({kind:z.literal('automatic')}),ModelAccessChoiceSchema]);
+export const ModelPreferenceSchema = z.union([z.strictObject({kind:z.literal('automatic'),reasoningEffort}),ModelAccessChoiceSchema]);
 export type ModelAccessChoice = z.infer<typeof ModelAccessChoiceSchema>;
 
 /** Canonical environment names consumed by ai-tweak-cli inside the worker only. */

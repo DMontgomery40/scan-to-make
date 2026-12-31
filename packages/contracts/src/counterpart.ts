@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ReasoningEffortSchema } from './model-access.js';
 
 /**
  * Counterpart 2 wire contracts between the Mac companion and its clients (the
@@ -528,9 +529,19 @@ export const CompanionSettingsSchema = z.strictObject({
   general: GeneralSettingsSchema.optional(),
 });
 export type CompanionSettings = z.infer<typeof CompanionSettingsSchema>;
-export const PhoneAIChangeSchema = z.strictObject({
-  expectedRevision: z.uuid(), choice: z.strictObject({kind: z.enum(['none', 'automatic', 'claude-code', 'codex-cli', 'antigravity-cli'])}),
-});
+export const PhoneAIChangeSchema = z.union([
+  z.strictObject({
+    expectedRevision: z.uuid(),
+    choice: z.strictObject({
+      kind: z.enum(['none', 'automatic', 'claude-code', 'codex-cli', 'antigravity-cli']),
+      reasoningEffort: ReasoningEffortSchema.optional(),
+    }),
+  }),
+  z.strictObject({
+    expectedRevision: z.uuid(),
+    reasoningEffort: ReasoningEffortSchema.nullable(),
+  }),
+]);
 export const CompanionSettingsPatchSchema = z.strictObject({
   milestones: MilestonesSchema.optional(),
   ai: PhoneAIChangeSchema.optional(),

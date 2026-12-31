@@ -6,6 +6,7 @@ public struct PrinterPrintRoute: Decodable, Equatable, Sendable {
         public let id: String
         public let label: String
         public let available: Bool
+        public let canSetUp: Bool?
         public let reason: String?
         public let controls: String?
     }
@@ -18,7 +19,7 @@ public struct PrinterPrintRoute: Decodable, Equatable, Sendable {
     /// Older MCPs report only ids; newer ones supply their own labels and availability.
     public func label(_ id: String) -> String {
         if let option = options?.first(where: { $0.id == id }) { return option.label }
-        switch id { case "lan": return "Local network"; case "cloud": return "Bambu Cloud"; case "developer": return "Local network, Developer Mode"; default: return id }
+        switch id { case "lan": return "Local network"; case "cloud": return "Bambu Cloud"; case "developer": return "Local network, Developer Mode"; case "open_bamboo_networking": return "Open Bamboo Networking"; default: return id }
     }
     public func available(_ id: String) -> Bool { options?.first(where: { $0.id == id })?.available ?? true }
 }
@@ -32,13 +33,14 @@ public struct PrinterMCPSelection: Decodable, Sendable {
 
 public extension CompanionClient {
     /// Reads or changes the same MCP-owned connection as Mac Settings; no second copy is kept on the phone.
-    func printerPrintRoute(_ destinationId: String, route: String? = nil) async throws -> PrinterPrintRoute? {
+    func printerPrintRoute(_ destinationId: String, route: String? = nil, setup: Bool = false) async throws -> PrinterPrintRoute? {
         struct Reply: Decodable { let route: PrinterPrintRoute? }
         guard Pattern("[A-Za-z0-9_-]{1,256}").matches(destinationId), route.map({ Pattern("[a-z][a-z0-9_-]{0,31}").matches($0) }) ?? true else {
             throw CompanionError(code: "invalid-request", message: "That printer connection isn't valid.")
         }
+        let body: [String: Any]? = route.map { setup ? ["route": $0, "setup": true] : ["route": $0] }
         let reply = try await request(route == nil ? "GET" : "POST", "/v1/objects/printers/\(destinationId)/route",
-                                      json: route.map { ["route": $0] }, as: Reply.self, timeout: 35)
+                                      json: body, as: Reply.self, timeout: setup ? 200 : 35)
         return reply.route
     }
 

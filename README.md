@@ -2,6 +2,8 @@
 
 # Counterpart
 
+> **Thank you, [Alexey Cluster (`ClusterM`)](https://github.com/ClusterM), the [open-bamboo-networking contributors](https://github.com/ClusterM/open-bamboo-networking), [Software Freedom Conservancy's Project Baltobu](https://f.sfconservancy.org/baltobu), [FULU Foundation](https://www.fulu.org/), [Louis Rossmann](https://www.youtube.com/@rossmanngroup), and the [OrcaSlicer-bambulab contributors](https://github.com/FULU-Foundation/OrcaSlicer-bambulab).** We stand with open-source developers, the right to repair, and your right to control hardware you own. On Bambu Lab printers, Counterpart lets you choose **Open Bamboo Networking** in printer Connection settings to print over an open-source drop-in networking library without Bambu Studio, Bambu Connect, or Bambu Cloud. If Open Bamboo Networking helps you, please consider [supporting the project](https://github.com/ClusterM/open-bamboo-networking#support-the-developer-and-the-project).
+
 **Make the part that fits.** Scan an object, describe what you need in plain words, or paste a link to a published model. Counterpart tailors the part to your printer, your tooling, and your materials on your own Mac or Linux computer, shows you the exact sliced preview on your iPhone, iPad, or Android phone, and prints it through your printer's open-source MCP server.
 
 User guides and downloads live at [counterpart.dtmont.com](https://counterpart.dtmont.com/), with step-by-step setup in [Set up Counterpart](https://counterpart.dtmont.com/beta.html), everyday help in [Counterpart Help](https://counterpart.dtmont.com/help.html), and deep hardware and material workflows in the [Engineering and Personalization Guide](https://counterpart.dtmont.com/engineering.html).

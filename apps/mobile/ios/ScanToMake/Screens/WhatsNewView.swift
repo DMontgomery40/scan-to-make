@@ -5,7 +5,7 @@ import CounterpartKit
 enum WhatsNew {
     /// The newest notes. Change it together with `WhatsNewView`'s words: builds ship far more often than news, so
     /// neither the build number nor the marketing version says that there is any.
-    static let version = "2026.12.2"
+    static let version = "2026.12.3"
     static let seenKey = "lastSeenWhatsNewVersion"
 
     enum Launch: Equatable {
@@ -50,6 +50,12 @@ struct WhatsNewView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
                 Text("What’s New").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader).accessibilityIdentifier("whats-new")
+                item("slider.horizontal.3", "Reasoning level & OpenRouter API keys",
+                     "Choose the reasoning level (Default, Low, Medium, High, or Extra high) for model jobs right from your phone or Mac, and connect OpenRouter models with an API key on your Mac.",
+                     place: "Settings → AI model jobs", button: nil)
+                item("network", "Open Bamboo Networking",
+                     "Select the open-source, LAN-only Open Bamboo Networking print route for supported Bambu Lab printers without relying on Bambu’s closed networking plug-in or cloud.",
+                     place: "Settings → Printers → Connection", button: nil)
                 item("cpu.fill", "Built-in design & scan-cleanup engine",
                      "Designs, scan cleanup, and engineering checks run on Counterpart’s built-in engine on your Mac. Autodesk Fusion remains optional.",
                      place: "New Project, or Settings → Code design engine", button: nil)

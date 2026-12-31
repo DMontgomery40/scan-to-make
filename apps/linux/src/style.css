@@ -657,6 +657,26 @@ main > .model-view {
   margin: 14px 0;
   font-size: 13px;
 }
+fieldset.field {
+  border: 1px solid #dfe7d6;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.route-option {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.route-option label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.route-option small {
+  flex-basis: 100%;
+  padding-left: 22px;
+}
 /* Keep long part and spool names inside the resizable Print sheet. */
 .part-colours,
 .part-colours select {

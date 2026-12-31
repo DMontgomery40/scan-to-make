@@ -29,7 +29,7 @@ struct ModelLoginPicker: View {
 
     private var provider: String {
         if let selected = model.loginSelection { return selected }
-        switch choice {
+        switch choice.kind {
         case .none: return "none"
         default: return "other"
         }
@@ -37,7 +37,7 @@ struct ModelLoginPicker: View {
 
     private func pick(_ tag: String) {
         if let login = model.loginMenu.first(where: { $0.kind == tag }) {
-            Task { await model.choose(login.choice) }
+            Task { await model.choose(login.choice.withReasoningEffort(model.reasoningEffort)) }
             return
         }
         switch tag {

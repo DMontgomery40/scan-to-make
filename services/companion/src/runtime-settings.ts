@@ -29,13 +29,14 @@ export class RuntimeSettings {
     const ai=snapshot&&choice?{scope:'model-jobs' as const,revision:snapshot.revision,logins:snapshot.logins,
       ...(snapshot.automatic?{automatic:true}:{}),...(snapshot.modelLabel?{modelLabel:snapshot.modelLabel}:{}),choice:{kind:choice.kind,
       ...('provider' in choice?{provider:choice.provider}:{}),...('model' in choice?{model:choice.model}:{}),
-      ...('url' in choice?{url:choice.url}:{})},check:snapshot.check}:undefined;
+      ...('url' in choice?{url:choice.url}:{}),...('reasoningEffort' in choice&&choice.reasoningEffort?{reasoningEffort:choice.reasoningEffort}:{})},check:snapshot.check}:undefined;
     return {...(ai?{ai}:{}),fusion:this.fusion()};
   }
   async setAI(raw:unknown) {
     const input=PhoneAIChangeSchema.parse(raw);
     if(!this.deps.modelAccess)throw new ControlFailure('unavailable','Open AI settings on your Mac to configure model access.');
-    await this.deps.modelAccess.set(input.expectedRevision,input.choice);
+    if('choice' in input) await this.deps.modelAccess.set(input.expectedRevision,input.choice);
+    else await this.deps.modelAccess.setReasoningEffort(input.expectedRevision,input.reasoningEffort);
   }
   testAI(revision:string) {
     if(!this.deps.modelAccess)throw new ControlFailure('unavailable','Open AI settings on your Mac to configure model access.');

@@ -731,10 +731,12 @@ public struct PrintRoute: Decodable, Sendable, Equatable {
         public let id: String
         public let label: String
         public let available: Bool
+        public let canSetUp: Bool?
         public let reason: String?
         public let controls: String?
-        public init(id: String, label: String, available: Bool, reason: String? = nil, controls: String? = nil) {
-            self.id = id; self.label = label; self.available = available; self.reason = reason; self.controls = controls
+        public var offersSetUp: Bool { !available && canSetUp == true }
+        public init(id: String, label: String, available: Bool, canSetUp: Bool? = nil, reason: String? = nil, controls: String? = nil) {
+            self.id = id; self.label = label; self.available = available; self.canSetUp = canSetUp; self.reason = reason; self.controls = controls
         }
     }
     /// `lan` (the local network), `cloud` (Bambu Cloud), `developer` (LAN Only + Developer Mode), or a newer id.
@@ -753,11 +755,12 @@ public struct PrintRoute: Decodable, Sendable, Equatable {
 }
 
 public extension ControlClient {
-    /// Reads, or with `route` changes, the destination MCP's print route. Nil when that MCP has no route choice.
-    func printRoute(_ destinationId: String, route: String? = nil) async throws -> PrintRoute? {
+    /// Reads, or with `route` changes (optionally setting it up first), the destination MCP's print route. Nil when that MCP has no route choice.
+    func printRoute(_ destinationId: String, route: String? = nil, setup: Bool = false) async throws -> PrintRoute? {
         struct Reply: Decodable { let route: PrintRoute? }
         var params: [String: JSONValue] = ["destinationId": .string(destinationId)]
         if let route { params["route"] = .string(route) }
+        if setup { params["setup"] = .bool(true) }
         let reply: Reply = try await call("printers.route", params)
         return reply.route
     }

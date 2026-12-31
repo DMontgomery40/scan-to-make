@@ -102,23 +102,43 @@ struct ModelAccessPane: View {
                 }
                 .pickerStyle(.menu).labelsHidden().fixedSize()
                 .disabled(model.saving)
-                if choice == .antigravityCLI {
+                if choice.kind == .antigravityCLI {
                     Text("Uses your Antigravity plan quota. Credit overages are off.").font(.caption).foregroundStyle(.secondary)
                 }
                 statusRow
             }
+            if choice.kind != .none {
+                HStack(spacing:10) {
+                    Text("Reasoning level").font(.system(size:13, weight:.medium))
+                    Spacer()
+                    Picker("Reasoning level", selection:Binding(
+                        get: { model.reasoningEffort?.rawValue ?? "" },
+                        set: { value in Task { await model.setReasoningEffort(ModelReasoningEffort(rawValue: value)) } }
+                    )) {
+                        Text("Default").tag("")
+                        ForEach(ModelReasoningEffort.allCases, id:\.rawValue) { level in
+                            Text(level.displayName).tag(level.rawValue)
+                        }
+                    }
+                    .pickerStyle(.menu).labelsHidden().fixedSize()
+                    .disabled(model.saving)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius:10).fill(Color(nsColor:.controlBackgroundColor)))
+                .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(Color.secondary.opacity(0.25), lineWidth:1))
+            }
             // First run skips with its footer button; Settings can clear the saved connection.
             if context == .settings {
-                card(selected:model.preference == .none && door == nil,
+                card(selected:model.preference.kind == .none && door == nil,
                      title:"AI off",
                      caption:"Turn off AI model jobs. You can still use existing models and print.",
-                     select:{ door = nil; if model.preference != .none { Task { await model.choose(.none) } } }) { EmptyView() }
+                     select:{ door = nil; if model.preference.kind != .none { Task { await model.choose(.none) } } }) { EmptyView() }
             }
             DisclosureGroup("Other options", isExpanded:$otherOptions) {
                 VStack(alignment:.leading, spacing:10) {
                     card(selected:door == .key || (door == nil && choice.isAPIKey),
                          title:"Use an API key",
-                         caption:"Anthropic or OpenAI. The key stays in your keychain on this Mac.",
+                         caption:"Anthropic, OpenAI or OpenRouter. The key stays in your keychain on this Mac.",
                          select:{ door = .key }) {
                         if door == .key { keyForm } else if choice.isAPIKey { statusRow }
                     }
@@ -144,9 +164,9 @@ struct ModelAccessPane: View {
     @ViewBuilder private var statusRow: some View {
         switch model.status {
         case .idle:
-            if model.preference == .automatic && choice == .none {
+            if model.preference.kind == .automatic && choice.kind == .none {
                 Button("Check for logins") { Task { await model.choose(.automatic) } }.controlSize(.small)
-            } else if choice != .none {
+            } else if choice.kind != .none {
                 Button("Check connection") { Task { await model.checkAgain() } }.controlSize(.small)
             }
         case .checking:
@@ -168,13 +188,14 @@ struct ModelAccessPane: View {
             Picker("Service", selection:$provider) {
                 Text("Anthropic").tag(ModelAPIProvider.anthropic)
                 Text("OpenAI").tag(ModelAPIProvider.openai)
+                Text("OpenRouter").tag(ModelAPIProvider.openrouter)
             }
-            .pickerStyle(.segmented).labelsHidden().frame(width:220)
+            .pickerStyle(.segmented).labelsHidden().frame(width:280)
             SecureField("Key", text:$key).textFieldStyle(.roundedBorder)
-            TextField("Model", text:$keyModel).textFieldStyle(.roundedBorder)
+            TextField("Model", text:$keyModel, prompt:Text(verbatim:provider == .openrouter ? "e.g. anthropic/claude-sonnet-4.6" : "Model")).textFieldStyle(.roundedBorder)
             HStack {
                 Button("Use this key") {
-                    Task { await model.useKey(provider:provider, model:keyModel, key:key); if model.problem == nil { key = ""; door = nil } }
+                    Task { await model.useKey(provider:provider, model:keyModel, key:key, effort:model.reasoningEffort); if model.problem == nil { key = ""; door = nil } }
                 }
                 .disabled(key.isEmpty || keyModel.isEmpty || model.saving)
                 Button("Cancel") { key = ""; door = nil }.buttonStyle(.link)
@@ -192,7 +213,7 @@ struct ModelAccessPane: View {
             HStack {
                 Button("Use this endpoint") {
                     Task {
-                        await model.useEndpoint(address:address, model:endpointModel, key:endpointKey)
+                        await model.useEndpoint(address:address, model:endpointModel, key:endpointKey, effort:model.reasoningEffort)
                         if model.problem == nil { endpointKey = ""; door = nil }
                     }
                 }

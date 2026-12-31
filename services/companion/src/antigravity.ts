@@ -11,6 +11,7 @@ interface Session {
   env:NodeJS.ProcessEnv;
   signal:AbortSignal;
   model?:string;
+  reasoningEffort?:string;
   /** No prompt means discovery only. Never issue a model turn to rank logins. */
   prompt?:string;
   image?:{data:string;mimeType:string};
@@ -39,7 +40,15 @@ const MAX_DENIED_TOOL_CONTINUATIONS = 3;
  * history and MCP registry, and remove the temporary profile after exit. */
 export async function antigravitySession(input:Session) {
   const {signal,cwd,env,prompt,servers={}}=input;
-  const model=input.model??loginModel('antigravity-cli').model;
+  const baseModel=input.model??loginModel('antigravity-cli').model;
+  const resolveModel=(available:{modelId:string}[]|undefined)=>{
+    if(!input.reasoningEffort)return baseModel;
+    const effort=input.reasoningEffort==='max'?'xhigh':input.reasoningEffort==='minimal'?'low':input.reasoningEffort;
+    const candidate=baseModel.replace(/-(?:low|medium|high|xhigh)$/,`-${effort}`);
+    if(available?.some(x=>x.modelId===candidate))return candidate;
+    return baseModel;
+  };
+  let model=baseModel;
   signal.throwIfAborted();
   const {client,methods,ndJsonStream,PROTOCOL_VERSION}=await import('@agentclientprotocol/sdk');
   if(!env.HOME)throw Error('Antigravity needs a home directory.');
@@ -130,6 +139,7 @@ export async function antigravitySession(input:Session) {
       const session=await agent.request<ModelMenu & {sessionId:string}>(methods.agent.session.new,{cwd,mcpServers});
       sessionId=session.sessionId;
       const available=session.models?.availableModels;
+      model=resolveModel(available);
       if(!sessionId || !available?.some(x=>x.modelId===model))throw new SessionProblem('The selected model is unavailable in Antigravity.');
       await agent.request('session/set_model',{sessionId,modelId:model});
       if(prompt!==undefined){

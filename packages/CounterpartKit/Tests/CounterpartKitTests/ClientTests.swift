@@ -1028,6 +1028,19 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertNil(none, "an MCP without the choice: nothing to show")
         let legacy = try JSONDecoder().decode(PrinterConnection.self, from: Data(#"{"route":"cloud","mode":"bambu_network","type":"cloud","choices":["lan","cloud"],"savedTo":null}"#.utf8))
         XCTAssertEqual(legacy.shown.map(\.label), ["Local network", "Bambu Cloud"], "an MCP from before options keeps the known names")
+        let withUnavailable = try JSONDecoder().decode(PrinterConnection.self, from: Data(#"{"route":"developer","mode":"lan_mqtt_ftps","type":"lan","choices":["developer"],"options":[{"id":"developer","label":"Local network, Developer Mode","available":true},{"id":"open_bamboo_networking","label":"Open Bamboo Networking","available":false,"canSetUp":true,"reason":"Not set up yet."}],"savedTo":null}"#.utf8))
+        XCTAssertEqual(withUnavailable.shown.map(\.id), ["developer", "open_bamboo_networking"], "unavailable routes in options stay visible with their setup reason")
+        XCTAssertEqual(withUnavailable.shown.last?.reason, "Not set up yet.")
+        XCTAssertEqual(withUnavailable.shown.last?.offersSetUp, true)
+        let setupFake = FakeTransport { request, _ in
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any])
+            XCTAssertEqual(body["route"] as? String, "open_bamboo_networking")
+            XCTAssertEqual(body["setup"] as? Bool, true)
+            return json(200, ["route": ["route": "open_bamboo_networking", "mode": "open_bamboo_networking", "type": "lan", "choices": ["developer", "open_bamboo_networking"], "options": [["id": "open_bamboo_networking", "label": "Open Bamboo Networking", "available": true]], "savedTo": NSNull()]])
+        }
+        let setUp = try await client(setupFake).setPrinterConnection("current", route: "open_bamboo_networking", setup: true)
+        XCTAssertEqual(setUp.route, "open_bamboo_networking")
+        XCTAssertEqual(setupFake.calls.first?.request.timeoutInterval, 200)
         let older = try client(FakeTransport { _, _ in json(404, ["error": ["code": "not-found", "message": "Not found"]]) })
         do { _ = try await older.printerConnection("current"); XCTFail() } catch let error as CompanionError { XCTAssertTrue(error.isUnsupported) }
         let busy = try client(FakeTransport { _, _ in json(409, ["error": ["code": "invalid-state", "message": "This printer is printing. Change its connection when the print finishes."]]) })

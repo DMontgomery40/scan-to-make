@@ -27,31 +27,41 @@ struct SocketModelAccess: ModelAccessCompanion {
 extension ModelAccessChoice {
     /// The plain name shown to the user.
     var displayName: String {
-        switch self {
+        switch kind {
         case .none: return "None"
         case .claudeCode: return "Claude Code"
         case .codexCLI: return "Codex"
         case .antigravityCLI: return "Antigravity"
         case .automatic: return "Automatic"
-        case let .api(provider, _, _): return provider == .anthropic ? "Anthropic" : "OpenAI"
+        case let .api(provider, _, _):
+            switch provider {
+            case .anthropic: return "Anthropic"
+            case .openai: return "OpenAI"
+            case .openrouter: return "OpenRouter"
+            }
         case let .endpoint(url, _, _): return url.host ?? "your endpoint"
         }
     }
     /// The provider alone, for the window's footer ("Claude").
     var providerName: String {
-        switch self {
+        switch kind {
         case .none: return "None"
         case .claudeCode: return "Claude"
         case .codexCLI: return "Codex"
         case .antigravityCLI: return "Antigravity"
         case .automatic: return "Automatic"
-        case let .api(provider, _, _): return provider == .anthropic ? "Claude" : "OpenAI"
+        case let .api(provider, _, _):
+            switch provider {
+            case .anthropic: return "Claude"
+            case .openai: return "OpenAI"
+            case .openrouter: return "OpenRouter"
+            }
         case let .endpoint(url, _, _): return url.host ?? "Your endpoint"
         }
     }
-    var usesLogin: Bool { self == .claudeCode || self == .codexCLI || self == .antigravityCLI }
-    var isAPIKey: Bool { if case .api = self { return true }; return false }
-    var isEndpoint: Bool { if case .endpoint = self { return true }; return false }
+    var usesLogin: Bool { kind == .claudeCode || kind == .codexCLI || kind == .antigravityCLI }
+    var isAPIKey: Bool { if case .api = kind { return true }; return false }
+    var isEndpoint: Bool { if case .endpoint = kind { return true }; return false }
 }
 
 /// Holds the companion's snapshot and applies choices. A key exists here only while it is saved.
@@ -92,8 +102,10 @@ extension ModelAccessChoice {
 
     // The order and model names come from the same list the companion probes.
     var preference: ModelAccessChoice {
-        snapshot?.automatic == true ? .automatic : snapshot?.choice ?? .none
+        guard let snapshot else { return .none }
+        return snapshot.automatic == true ? .automatic(reasoningEffort: snapshot.choice.reasoningEffort) : snapshot.choice
     }
+    var reasoningEffort: ModelReasoningEffort? { snapshot?.choice.reasoningEffort }
     var loginMenu: [(kind: String, label: String, choice: ModelAccessChoice)] {
         var options: [(kind: String, label: String, choice: ModelAccessChoice)] = []
         if let logins = snapshot?.logins {
@@ -115,26 +127,36 @@ extension ModelAccessChoice {
         }
         return options
     }
-    var loginSelection: String? { loginMenu.first { $0.choice == preference }?.kind }
+    var loginSelection: String? { loginMenu.first { $0.choice.kind == preference.kind }?.kind }
     func suggestedModel(_ provider: ModelAPIProvider) -> String {
-        let kind = provider == .openai ? "codex-cli" : "claude-code"
-        return snapshot?.logins?.first { $0.kind == kind }?.model ?? ""
+        switch provider {
+        case .openai: return snapshot?.logins?.first { $0.kind == "codex-cli" }?.model ?? ""
+        case .anthropic: return snapshot?.logins?.first { $0.kind == "claude-code" }?.model ?? ""
+        case .openrouter: return "anthropic/claude-sonnet-4.6"
+        }
     }
 
     /// True once the companion holds this choice.
     @discardableResult func choose(_ choice: ModelAccessChoice) async -> Bool { await apply(choice, secret:nil) }
 
-    func useKey(provider: ModelAPIProvider, model: String, key: String) async {
-        await apply(.api(provider:provider, model:model.trimmingCharacters(in:.whitespaces), keychainRef:UUID()),
+    /// Update only the reasoning level on the active choice without touching any saved API key.
+    @discardableResult func setReasoningEffort(_ effort: ModelReasoningEffort?) async -> Bool {
+        guard let snapshot, snapshot.choice.kind != .none else { return false }
+        let target = preference.withReasoningEffort(effort)
+        return await apply(target, secret: nil, checkAfter: false)
+    }
+
+    func useKey(provider: ModelAPIProvider, model: String, key: String, effort: ModelReasoningEffort? = nil) async {
+        await apply(.api(provider:provider, model:model.trimmingCharacters(in:.whitespaces), keychainRef:UUID(), reasoningEffort:effort),
                     secret:key.trimmingCharacters(in:.whitespacesAndNewlines))
     }
 
-    func useEndpoint(address: String, model: String, key: String) async {
+    func useEndpoint(address: String, model: String, key: String, effort: ModelReasoningEffort? = nil) async {
         let secret = key.trimmingCharacters(in:.whitespacesAndNewlines)
         guard let url = URL(string:address.trimmingCharacters(in:.whitespaces)) else {
             problem = "Check the address. It starts with http:// or https://."; return
         }
-        await apply(.endpoint(url:url, model:model.trimmingCharacters(in:.whitespaces), keychainRef:secret.isEmpty ? nil : UUID()),
+        await apply(.endpoint(url:url, model:model.trimmingCharacters(in:.whitespaces), keychainRef:secret.isEmpty ? nil : UUID(), reasoningEffort:effort),
                     secret:secret.isEmpty ? nil : secret)
     }
 
@@ -184,7 +206,7 @@ extension ModelAccessChoice {
     }
 
     /// Save the key first, bound to this exact choice, then submit the same choice (ControlKit's contract).
-    @discardableResult private func apply(_ choice: ModelAccessChoice, secret: String?) async -> Bool {
+    @discardableResult private func apply(_ choice: ModelAccessChoice, secret: String?, checkAfter: Bool = true) async -> Bool {
         guard !saving else { return false }
         if snapshot == nil { await refresh() }
         guard let current = snapshot else { return false }
@@ -204,13 +226,13 @@ extension ModelAccessChoice {
             await refresh()
             if preference != choice || unavailable { problem = "That didn't save. Try again." }
             // The new key is unused only if we saw the current setting and it isn't ours.
-            if let reference = choice.keychainReference, !unavailable, snapshot?.choice.keychainReference != reference {
+            if secret != nil, let reference = choice.keychainReference, !unavailable, snapshot?.choice.keychainReference != reference {
                 try? ModelKeychain().remove(reference)
             }
             return !unavailable && preference == choice
         }
         // Selecting a login only changes the preference. A model turn requires an explicit check.
-        if let saved = snapshot, saved.choice != .none, loginSelection == nil {
+        if checkAfter, let saved = snapshot, saved.choice.kind != .none, loginSelection == nil {
             if let next = try? await companion.checkModelAccess(revision:saved.revision) { snapshot = next }
         }
         follow()
