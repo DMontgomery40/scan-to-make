@@ -479,7 +479,7 @@ private fun ModelAccessSettings(current: ModelPreference, changed: (ModelPrefere
             "openai" -> "gpt-5.4"
             else -> "anthropic/claude-sonnet-4.6"
         }
-        var modelName by remember { mutableStateOf(suggestedModel(provider)) }
+        var modelName by remember { mutableStateOf(if (current.kind == "api") (current.model ?: suggestedModel(provider)) else suggestedModel(provider)) }
         var apiKey by remember { mutableStateOf("") }
         var apiEffort by remember { mutableStateOf(current.reasoningEffort) }
         var localError by remember { mutableStateOf<String?>(null) }

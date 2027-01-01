@@ -121,6 +121,19 @@ object Media {
      * (`cameraMetadataRequired` for AR, `scaleQualificationRequired` for every Android capture).
      * The recorded frames stay on this phone afterwards, so any step can simply be sent again.
      */
+    private fun pendingEffortFile(context: Context, id: String) = File(context.cacheDir, "pending-effort-$id.txt")
+
+    private fun savePendingEffort(context: Context, id: String, effort: String) {
+        runCatching { pendingEffortFile(context, id).writeText(effort) }
+    }
+
+    private fun pendingEffort(context: Context, id: String): String? =
+        runCatching { pendingEffortFile(context, id).takeIf { it.isFile }?.readText()?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
+
+    private fun clearPendingEffort(context: Context, id: String) {
+        runCatching { pendingEffortFile(context, id).delete() }
+    }
+
     suspend fun sendProject(
         context: Context,
         uploader: ProjectUploader,
@@ -130,10 +143,14 @@ object Media {
         reasoningEffort: String? = null,
         onCounts: ((Int, Int) -> Unit)? = null,
     ): Project {
+        if (!reasoningEffort.isNullOrEmpty()) savePendingEffort(context, id, reasoningEffort)
+        val effectiveEffort = reasoningEffort?.takeIf { it.isNotEmpty() } ?: pendingEffort(context, id)
         val frames = if (captureFinished(context, id)) captureFrames(context, id) else emptyList()
         if (frames.isEmpty()) {
             sendPhotos(uploader, id, photos, onCounts = onCounts)
-            return client.start(id, reasoningEffort = reasoningEffort)
+            val started = client.start(id, reasoningEffort = effectiveEffort)
+            clearPendingEffort(context, id)
+            return started
         }
         ReconstructionAnswers.hostRefusal({ client.health() }, { kotlinx.coroutines.delay(it) })?.let { throw it }
         val ar = captureKind(context, id) == "ar"
@@ -157,7 +174,9 @@ object Media {
             photos,
             onCounts = onCounts?.let { cb -> { arrived, _ -> cb(frames.size + arrived, total) } },
         )
-        return client.start(id, ReconstructionAnswers.captureManifest(frames.map { it.name }, cameraMetadataRequired = ar), reasoningEffort = reasoningEffort)
+        val started = client.start(id, ReconstructionAnswers.captureManifest(frames.map { it.name }, cameraMetadataRequired = ar), reasoningEffort = effectiveEffort)
+        clearPendingEffort(context, id)
+        return started
     }
 
     suspend fun sendPhotos(

@@ -11,7 +11,7 @@ import kotlinx.serialization.json.JsonObject
 /** Port of CounterpartKit SettingsSchema. The computer owns models, ranking and credentials. */
 data class ModelPreference(val revision: String, val kind: String, val automatic: Boolean,
                            val choices: List<Option>, val check: String?, val message: String?,
-                           val provider: String? = null, val reasoningEffort: String? = null) {
+                           val provider: String? = null, val model: String? = null, val reasoningEffort: String? = null) {
     data class Option(val kind: String, val label: String)
     data class EffortOption(val value: String?, val label: String)
     val selection get() = if (automatic) "automatic" else kind
@@ -70,6 +70,7 @@ data class ModelPreference(val revision: String, val kind: String, val automatic
                 check = test?.get("state").str,
                 message = test?.get("message").str,
                 provider = choice["provider"].str,
+                model = choice["model"].str,
                 reasoningEffort = choice["reasoningEffort"].str,
             )
         }
