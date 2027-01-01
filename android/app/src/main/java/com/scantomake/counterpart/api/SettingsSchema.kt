@@ -5,6 +5,7 @@ import com.scantomake.counterpart.core.bool
 import com.scantomake.counterpart.core.jsonOf
 import com.scantomake.counterpart.core.obj
 import com.scantomake.counterpart.core.str
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 
 /** Port of CounterpartKit SettingsSchema. The computer owns models, ranking and credentials. */
@@ -26,7 +27,7 @@ data class ModelPreference(val revision: String, val kind: String, val automatic
     }
     val effortLabel get() = EFFORTS.firstOrNull { it.value == reasoningEffort }?.label ?: reasoningEffort ?: "Default"
     fun choose(option: Option) = jsonOf("ai" to jsonOf("expectedRevision" to revision, "choice" to jsonOf("kind" to option.kind)))
-    fun chooseEffort(effort: String?) = jsonOf("ai" to jsonOf("expectedRevision" to revision, "reasoningEffort" to effort))
+    fun chooseEffort(effort: String?) = jsonOf("ai" to jsonOf("expectedRevision" to revision, "reasoningEffort" to (effort ?: JsonNull)))
 
     companion object {
         val EFFORTS = listOf(
