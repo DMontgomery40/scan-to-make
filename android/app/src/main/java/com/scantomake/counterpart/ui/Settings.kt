@@ -75,7 +75,7 @@ import kotlinx.coroutines.launch
 
 /** Printers: the printers configured in the MCPs on the Mac, what they're doing, and what they can do. */
 @Composable
-fun PrintersScreen(back: () -> Unit) {
+fun PrintersScreen(back: () -> Unit, isTab: Boolean = false) {
     val state = AppState.of(LocalContext.current)
     val catalog by state.catalog.collectAsState()
     val capabilities by state.capabilities.collectAsState()
@@ -111,10 +111,18 @@ fun PrintersScreen(back: () -> Unit) {
     // The computer's Add printer…, here (`printerAdd`): what the MCPs found, filled in.
     if (adding) { AddPrinterScreen(back = { adding = false }, added = { scope.launch { state.loadPrinters() } }); return }
     if (library && "filamentLibrary" in capabilities) { FilamentLibraryScreen(back = { library = false }); return }
-    Column(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding().navigationBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = back) { Icon(CIcons.Back, "Back") }
-            Text("Printers", fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+    Column(
+        Modifier.fillMaxSize().background(Color.Black).statusBarsPadding()
+            .then(if (isTab) Modifier else Modifier.navigationBarsPadding())
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = if (isTab) 16.dp else 4.dp, vertical = if (isTab) 12.dp else 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!isTab) {
+                IconButton(onClick = back) { Icon(CIcons.Back, "Back") }
+            }
+            Text("Printers", fontWeight = if (isTab) FontWeight.Bold else FontWeight.SemiBold, fontSize = if (isTab) 22.sp else 17.sp)
         }
         Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             val list = catalog?.destinations
@@ -170,14 +178,16 @@ fun PrintersScreen(back: () -> Unit) {
                     PrinterSettingsControls(d, state)
                 } }
             }
-            // The spare spools Counterpart can suggest in designs (Mac, iPhone, iPad, Android and Linux alike).
-            GlassCard(Modifier.fillMaxWidth().testTag("filament-library-card")) { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Filament Library", fontWeight = FontWeight.SemiBold)
-                Text(FILAMENT_LIBRARY_LINE, color = Palette.secondary, fontSize = 13.sp)
-                if ("filamentLibrary" in capabilities) SecondaryButton("Open Filament Library", Modifier.fillMaxWidth().testTag("filament-library")) { library = true }
-                else if (capabilitiesLoaded) Text("Update Counterpart on your computer to keep a filament library here.", color = Palette.needsYou, fontSize = 13.sp)
-                else Text("Checking your computer…", color = Palette.secondary, fontSize = 13.sp)
-            } }
+            if (!isTab) {
+                // The spare spools Counterpart can suggest in designs (Mac, iPhone, iPad, Android and Linux alike).
+                GlassCard(Modifier.fillMaxWidth().testTag("filament-library-card")) { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Filament Library", fontWeight = FontWeight.SemiBold)
+                    Text(FILAMENT_LIBRARY_LINE, color = Palette.secondary, fontSize = 13.sp)
+                    if ("filamentLibrary" in capabilities) SecondaryButton("Open Filament Library", Modifier.fillMaxWidth().testTag("filament-library")) { library = true }
+                    else if (capabilitiesLoaded) Text("Update Counterpart on your computer to keep a filament library here.", color = Palette.needsYou, fontSize = 13.sp)
+                    else Text("Checking your computer…", color = Palette.secondary, fontSize = 13.sp)
+                } }
+            }
             // Q9: one switch for all the printer software, after the printers whose MCP copies it updates.
             AutoUpdateMcpsSwitch()
         }
@@ -190,7 +200,7 @@ const val SCAN_RIG_PAGE = "https://makerworld.com/en/models/1531561"
 
 /** Settings: this phone's name, the Mac it's paired with, notifications and milestones. */
 @Composable
-fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> Unit) {
+fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> Unit, isTab: Boolean = false) {
     val context = LocalContext.current
     val app = Counterpart.instance
     val state = AppState.of(context)
@@ -262,10 +272,18 @@ fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> 
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding().navigationBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = back) { Icon(CIcons.Back, "Back") }
-            Text("Settings", fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+    Column(
+        Modifier.fillMaxSize().background(Color.Black).statusBarsPadding()
+            .then(if (isTab) Modifier else Modifier.navigationBarsPadding())
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = if (isTab) 16.dp else 4.dp, vertical = if (isTab) 12.dp else 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!isTab) {
+                IconButton(onClick = back) { Icon(CIcons.Back, "Back") }
+            }
+            Text("Settings", fontWeight = if (isTab) FontWeight.Bold else FontWeight.SemiBold, fontSize = if (isTab) 22.sp else 17.sp)
         }
         Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             SectionTitle("Your computer")
@@ -278,45 +296,7 @@ fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> 
                 }
                 SecondaryButton("Forget This Computer", Modifier.fillMaxWidth(), color = Palette.failed) { forget = true }
             } }
-            // The print sheet sends people to "Settings → Printers" for an MCP update; on Android it was only the Home icon.
-            SectionTitle("Printers")
-            SecondaryButton("Printers and Their MCPs", Modifier.fillMaxWidth(), onClick = openPrinters)
-            preference?.let { current -> ModelAccessSettings(current) { preference = it } }
-            codeEngine?.let { cad ->
-                SectionTitle("Code design engine")
-                GlassCard(Modifier.fillMaxWidth().testTag("code-engine")) { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(cad["message"].str ?: "Checking…", fontWeight = FontWeight.Medium)
-                    // What it takes on disk, in the companion's words from the MCP's own figures.
-                    cad["size"].str?.let { Text(it, color = Palette.secondary, fontSize = 13.sp) }
-                    // A refusal shows the MCP's sentence and suggestion; its code travels with it, unread.
-                    cad["result"].obj?.let { result ->
-                        Text(result["message"].str ?: "", color = if (result["ok"].bool == true) Palette.filament else Palette.failed, fontSize = 13.sp)
-                        result["suggestion"].str?.let { Text(it, color = Palette.secondary, fontSize = 12.sp) }
-                    }
-                    codeEngineProblem?.let { Text(it, color = Palette.failed, fontSize = 13.sp) }
-                    fun change(remove: Boolean) {
-                        if (settingUpCodeEngine) return
-                        settingUpCodeEngine = true
-                        scope.launch {
-                            codeEngineProblem = null
-                            try { codeEngine = app.companion.setUpCodeEngine(remove)["cad"].obj }
-                            catch (e: CancellationException) { throw e }
-                            catch (e: Exception) { codeEngineProblem = e.message ?: CompanionException.unreachable.message }
-                            finally { settingUpCodeEngine = false }
-                        }
-                    }
-                    if (cad["canSetUp"].bool == true) SecondaryButton(
-                        if (settingUpCodeEngine) "Starting…" else if (cad["state"].str == "ready") "Set Up Again" else "Set Up",
-                        Modifier.fillMaxWidth().testTag("code-engine-setup"),
-                        enabled = !settingUpCodeEngine,
-                    ) { change(false) }
-                    if (cad["canTakeOut"].bool == true) SecondaryButton(
-                        "Take Out", Modifier.fillMaxWidth().testTag("code-engine-take-out"), color = Palette.failed, enabled = !settingUpCodeEngine,
-                    ) { change(true) }
-                    Text("Designs new parts and cleans up scans as a script, and a later change starts from that script. It runs inside ${cad["server"].str ?: "your printer MCP"} on your computer, which sets it up by itself. Take Out frees its space: your designs stay, and it stays out until you press Set Up. Printing an existing model never needs it.",
-                        color = Palette.secondary, fontSize = 12.sp)
-                } }
-            }
+
             SectionTitle("This phone")
             OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name your computer shows") }, singleLine = true)
             SecondaryButton("Save Name", Modifier.fillMaxWidth(), enabled = isPlainText(name, 80)) { app.prefs.edit().putString(Counterpart.DEVICE_NAME_KEY, name.trim()).apply() }
@@ -353,7 +333,7 @@ fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> 
             } else SecondaryButton("Choose Which Ones", Modifier.fillMaxWidth().testTag("notifications-settings")) {
                 openNotificationSettings()
             }
-            Text("Print milestones", fontWeight = FontWeight.Medium)
+            Text("Print milestones (shared with ${macName ?: "your computer"})", fontWeight = FontWeight.Medium)
             val options = listOf("off" to "Off", "50" to "Halfway", "25-50-75" to "Every quarter", "every-10" to "Every 10%")
             options.forEach { (value, label) ->
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.card).clickable(enabled = !savingMilestones) {
@@ -372,8 +352,53 @@ fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> 
             milestonesProblem?.let { Text(it, Modifier.testTag("milestones-problem"), color = Palette.failed, fontSize = 13.sp) }
             Text("Notifications come from your computer over your Wi-Fi (or Tailscale). Away from both, they arrive when the phone can reach your computer again.",
                 color = Palette.secondary, fontSize = 12.sp)
+
+            SectionTitle("${macName ?: "Your computer"} · AI & Design")
+            preference?.let { current -> ModelAccessSettings(current) { preference = it } }
+            codeEngine?.let { cad ->
+                SectionTitle("Code design engine")
+                GlassCard(Modifier.fillMaxWidth().testTag("code-engine")) { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(cad["message"].str ?: "Checking…", fontWeight = FontWeight.Medium)
+                    // What it takes on disk, in the companion's words from the MCP's own figures.
+                    cad["size"].str?.let { Text(it, color = Palette.secondary, fontSize = 13.sp) }
+                    // A refusal shows the MCP's sentence and suggestion; its code travels with it, unread.
+                    cad["result"].obj?.let { result ->
+                        Text(result["message"].str ?: "", color = if (result["ok"].bool == true) Palette.filament else Palette.failed, fontSize = 13.sp)
+                        result["suggestion"].str?.let { Text(it, color = Palette.secondary, fontSize = 12.sp) }
+                    }
+                    codeEngineProblem?.let { Text(it, color = Palette.failed, fontSize = 13.sp) }
+                    fun change(remove: Boolean) {
+                        if (settingUpCodeEngine) return
+                        settingUpCodeEngine = true
+                        scope.launch {
+                            codeEngineProblem = null
+                            try { codeEngine = app.companion.setUpCodeEngine(remove)["cad"].obj }
+                            catch (e: CancellationException) { throw e }
+                            catch (e: Exception) { codeEngineProblem = e.message ?: CompanionException.unreachable.message }
+                            finally { settingUpCodeEngine = false }
+                        }
+                    }
+                    if (cad["canSetUp"].bool == true) SecondaryButton(
+                        if (settingUpCodeEngine) "Starting…" else if (cad["state"].str == "ready") "Set Up Again" else "Set Up",
+                        Modifier.fillMaxWidth().testTag("code-engine-setup"),
+                        enabled = !settingUpCodeEngine,
+                    ) { change(false) }
+                    if (cad["canTakeOut"].bool == true) SecondaryButton(
+                        "Take Out", Modifier.fillMaxWidth().testTag("code-engine-take-out"), color = Palette.failed, enabled = !settingUpCodeEngine,
+                    ) { change(true) }
+                    Text("Designs new parts and cleans up scans as a script, and a later change starts from that script. It runs inside ${cad["server"].str ?: "your printer MCP"} on your computer, which sets it up by itself. Take Out frees its space: your designs stay, and it stays out until you press Set Up. Printing an existing model never needs it.",
+                        color = Palette.secondary, fontSize = 12.sp)
+                } }
+            }
+
+            SectionTitle("${macName ?: "Your computer"} · Printer Software")
+            if (isTab) {
+                AutoUpdateMcpsSwitch()
+            }
+            SecondaryButton("Printers and Their MCPs", Modifier.fillMaxWidth(), onClick = openPrinters)
+
             // Help, as on iPhone, Mac and Linux: the guide, privacy, reporting, and the scan rig.
-            SectionTitle("Help")
+            SectionTitle("Help & About")
             SecondaryButton("Open the Guide", Modifier.fillMaxWidth()) { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(HELP_PAGE))) }
             SecondaryButton("Privacy", Modifier.fillMaxWidth()) { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$HELP_PAGE#privacy"))) }
             SecondaryButton("Report a Problem", Modifier.fillMaxWidth()) { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$HELP_PAGE#report"))) }

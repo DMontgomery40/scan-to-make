@@ -1489,7 +1489,7 @@ class HomeLayoutTests {
         }
         compose.onNodeWithText("Open the Guide").assertExists()
         compose.onNodeWithText("Print the Scan Rig by Kass 3D").assertExists()
-        compose.onNodeWithText("Printers and Their MCPs").performClick()
+        compose.onNodeWithText("Printers and Their MCPs").performScrollTo().performClick()
         compose.runOnIdle { org.junit.Assert.assertEquals(1, printers) }
     }
 

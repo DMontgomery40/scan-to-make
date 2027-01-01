@@ -125,6 +125,27 @@ struct CounterpartApp: App {
                     if scenePhase == .active { Task { await app.refreshCloud() } }
                 }
         }
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("New Project…") { app.route = .newProject }
+                    .keyboardShortcut("n", modifiers: .command)
+                    .disabled(app.needsMac)
+            }
+            CommandMenu("View") {
+                Button("Projects") { app.requestedDestination = .projects }
+                    .keyboardShortcut("1", modifiers: .command)
+                    .disabled(app.needsMac)
+                Button("Printers") { app.requestedDestination = .printers }
+                    .keyboardShortcut("2", modifiers: .command)
+                    .disabled(app.needsMac)
+                Button("Materials") { app.requestedDestination = .materials }
+                    .keyboardShortcut("3", modifiers: .command)
+                    .disabled(app.needsMac)
+                Button("Settings") { app.requestedDestination = .settings }
+                    .keyboardShortcut("4", modifiers: .command)
+                    .disabled(app.needsMac)
+            }
+        }
     }
 }
 

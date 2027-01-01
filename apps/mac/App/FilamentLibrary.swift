@@ -359,6 +359,7 @@ struct SpareFilamentLibrary: View {
     private let presetPrinter: String?
     private let printers: [PrinterDestination]
     private let defaultPrinter: String?
+    private let embedded: Bool
     @State private var spools: [SpareFilament]?
     @State private var selectedPrinterId: String?
     @State private var live = LiveSpoolsState()
@@ -384,9 +385,10 @@ struct SpareFilamentLibrary: View {
     private static let finishes = ["Basic", "Matte", "Silk", "Translucent", "Glow", "Wood", "Marble", "CF"]
 
     init(socketPath: String, presetPrinter: String? = nil, printers: [PrinterDestination] = [],
-         defaultPrinter: String? = nil, scan: FilamentPhotoScan? = nil,
+         defaultPrinter: String? = nil, scan: FilamentPhotoScan? = nil, embedded: Bool = false,
          onAdded: (([SpareFilament]) -> Void)? = nil) {
         self.onAdded = onAdded
+        self.embedded = embedded
         if let scan {
             _draft = State(initialValue: FilamentDraft(scan.draft))
             _editing = State(initialValue: true)
@@ -419,7 +421,7 @@ struct SpareFilamentLibrary: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text(editing ? (draft.form.id == nil ? "Add Filament" : "Edit Filament") : "Filament Library")
+                Text(editing ? (draft.form.id == nil ? "Add Filament" : "Edit Filament") : (embedded ? "Materials" : "Filament Library"))
                     .font(.title2.bold())
                 Spacer()
                 if canScan && (!editing || draft.form.id == nil) {
@@ -487,7 +489,9 @@ struct SpareFilamentLibrary: View {
                     if spools == nil && !busy {
                         Button("Reload Library") { Task { await perform(.read); refreshLiveSpools() } }
                     }
-                    Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                    if !embedded {
+                        Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                    }
                     if let spools {
                         Button("Add Filament…", systemImage: "plus") { edit(nil) }
                             .buttonStyle(.glassProminent).disabled(spools.count >= 256)
@@ -497,7 +501,16 @@ struct SpareFilamentLibrary: View {
             }
             .controlSize(.large)
         }
-        .padding(24).frame(width: 620, height: editing ? 640 : 500).tint(.filament)
+        .padding(24)
+        .frame(
+            minWidth: embedded ? 480 : 620,
+            idealWidth: embedded ? nil : 620,
+            maxWidth: embedded ? .infinity : 620,
+            minHeight: embedded ? 420 : (editing ? 640 : 500),
+            idealHeight: embedded ? nil : (editing ? 640 : 500),
+            maxHeight: embedded ? .infinity : (editing ? 640 : 500)
+        )
+        .tint(.filament)
         .disabled(busy).interactiveDismissDisabled(busy || editing)
         .task {
             if onAdded == nil {

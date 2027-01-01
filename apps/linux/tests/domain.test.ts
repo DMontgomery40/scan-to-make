@@ -1709,7 +1709,7 @@ test("a design with no checks, or checks that can't all be read, adds nothing", 
 // the window) reads the companion's diagnostics.bundle, asks where to save and writes the ZIP.
 test("Export Diagnostics is reachable in Settings → About and runs the native export", () => {
   const settings = readFileSync(new URL("../src/Settings.tsx", import.meta.url), "utf8");
-  const about = settings.slice(settings.indexOf('{tab === "About" && ('));
+  const about = settings.slice(settings.indexOf('{tab === "Help & About" && ('));
   assert.ok(about.indexOf("<Diagnostics />") > 0 && about.indexOf("<Diagnostics />") < about.indexOf("</section>"), "in the About tab");
   assert.match(settings, /Export Diagnostics…/);
   assert.match(settings, /await exportDiagnostics\(\)/);
@@ -2165,9 +2165,8 @@ test("Settings with projects present opens Filament Library, searches, adds, edi
   }, async (page, show) => {
     await show(createElement(App));
     assert.match(page.textContent!, /Mount/);
-    await act(async () => { [...page.querySelectorAll("button")].find(b => b.textContent?.includes("Printers"))!.click(); });
-    await press(page, "Filament Library…");
-    const search = 'dialog dialog input[type="search"]';
+    await act(async () => { [...page.querySelectorAll("button")].find(b => b.textContent?.includes("Materials"))!.click(); });
+    const search = 'main input[type="search"]';
     for (const value of ["petg", "oCean", "#abc", "PLA"]) {
       await fillInput(page, search, value);
       assert.equal(page.textContent!.includes("Ocean"), value !== "PLA");
@@ -2664,9 +2663,9 @@ test("#913: Settings → Printers saves a default printer with projects present,
     assert.deepEqual(writes,[{destinationId:"p1s"}]);
     assert.match(page.textContent!,/Saved\. P1S is your default printer\./);
     assert.equal(page.querySelector<HTMLSelectElement>(DEFAULT_PRINTER)!.disabled,false);
-    await act(async () => { page.querySelector<HTMLButtonElement>('[aria-label="Close Settings"]')!.click(); });
+    await act(async () => { [...page.querySelectorAll("button")].find((b) => b.textContent?.includes("Projects"))!.click(); });
     await openSettings(page);
-    assert.equal(chosen(page,DEFAULT_PRINTER),"p1s","still saved when Settings opens again");
+    assert.equal(chosen(page,DEFAULT_PRINTER),"p1s","still saved when Printers opens again");
   });
 });
 
@@ -2730,7 +2729,7 @@ test("#913: a read or an answer from before the last choice never brings the old
     if (method === "objects.printers" && held) return held.promise;
   }, async page => {
     const reopen = async () => {
-      await act(async () => { page.querySelector<HTMLButtonElement>('[aria-label="Close Settings"]')!.click(); });
+      await act(async () => { [...page.querySelectorAll("button")].find((b) => b.textContent?.includes("Projects"))!.click(); });
       await openSettings(page);
     };
     await chooseOption(page,DEFAULT_PRINTER,"p1s");
@@ -2763,7 +2762,7 @@ test("#913: another device's default shows at once, even when a read is already 
   }, async page => {
     const before = {...state};
     const slow = held = pendingReply();
-    await act(async () => { page.querySelector<HTMLButtonElement>('[aria-label="Close Settings"]')!.click(); });
+    await act(async () => { [...page.querySelectorAll("button")].find((b) => b.textContent?.includes("Projects"))!.click(); });
     await openSettings(page);
     state.defaultDestinationId = "p1s";
     await act(async () => {
@@ -3641,7 +3640,7 @@ test("ProjectSettings maps wire enum values to human labels", async () => {
   });
 });
 
-test("Settings sidebar buttons open General vs Printers tab respectively", async () => {
+test("Sidebar destinations open Projects, Printers, Materials and Settings cleanly", async () => {
   const { App } = await import("../src/App.tsx");
   await withDesktop((method) => {
     if (method === "objects.list") return { objects: [project] };
@@ -3649,6 +3648,7 @@ test("Settings sidebar buttons open General vs Printers tab respectively", async
     if (method === "jobs.active") return { items: [] };
     if (method === "printers.mcps") return { packages: [] };
     if (method === "printers.route") return { route: null };
+    if (method === "filaments.list") return { spools: [] };
     return {};
   }, async (page, show) => {
     await show(createElement(App));
@@ -3659,9 +3659,14 @@ test("Settings sidebar buttons open General vs Printers tab respectively", async
     await act(async () => { page.querySelector<HTMLButtonElement>('[aria-label="Close Settings"]')!.click(); });
 
     await act(async () => { [...page.querySelectorAll("button")].find((b) => b.textContent?.includes("Printers"))!.click(); });
-    const printersDialog = page.querySelector("dialog")!.textContent!;
-    assert.match(printersDialog, /Your printers/);
-    assert.doesNotMatch(printersDialog, /This computer/);
+    const printersMain = page.querySelector("main")!.textContent!;
+    assert.match(printersMain, /Your printers/);
+    assert.doesNotMatch(printersMain, /This computer/);
+
+    await act(async () => { [...page.querySelectorAll("button")].find((b) => b.textContent?.includes("Materials"))!.click(); });
+    const materialsMain = page.querySelector("main")!.textContent!;
+    assert.match(materialsMain, /Materials/);
+    assert.match(materialsMain, /Material Lab/);
   });
 });
 

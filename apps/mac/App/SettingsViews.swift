@@ -37,9 +37,9 @@ struct SettingsView: View {
     var body: some View {
         TabView(selection:$tab) {
             Tab("General", systemImage:"gearshape", value:.general) { GeneralSettings() }
-            Tab("Phones and iPads", systemImage:"iphone", value:.devices) { DevicesSettings(mac:mac) }
-            Tab("Printers", systemImage:"printer", value:.printers) { PrintersSettings(objects:objects) }
-            Tab("AI", systemImage:"sparkles", value:.ai) { AISettings(model:cleanup, objects:objects) }
+            Tab("Phones & iPads", systemImage:"iphone", value:.devices) { DevicesSettings(mac:mac) }
+            Tab("AI & Design", systemImage:"sparkles", value:.ai) { AISettings(model:cleanup, objects:objects) }
+            Tab("Printer Software", systemImage:"shippingbox", value:.printers) { PrintersSettings(objects:objects) }
             Tab("Advanced", systemImage:"wrench.and.screwdriver", value:.advanced) { AdvancedSettings(mac:mac) }
         }
         .frame(width:620)
@@ -542,7 +542,7 @@ struct PrintersSettings: View {
 /// How the printer MCP reaches the printer, for prints and for Stop, Pause and Resume. The MCP keeps the setting
 /// (`printers.route` → `counterpart_print_route`, both MCPs) and words each connection; this only shows and
 /// changes it. Hidden for an MCP without the choice.
-private struct PrintRoutePicker: View {
+struct PrintRoutePicker: View {
     let destinationId: String
     @State private var route: PrintRoute?
     @State private var problem: String?

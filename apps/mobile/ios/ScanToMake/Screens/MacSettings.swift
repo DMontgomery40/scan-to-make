@@ -187,6 +187,293 @@ struct MacNotificationSettings: View {
     }
 }
 
+/// Dedicated subpages for computer-scoped settings pushed from the scoped Settings index.
+struct AIDesignSettingsPage: View {
+    let model: MacSettingsModel
+    @State private var showingApiKey = false
+    private var deviceKind: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
+
+    var body: some View {
+        List {
+            if let settings = model.settings, settings.isFull {
+                if let ai = settings.ai {
+                    MacAISettingsSection(model: model, ai: ai, deviceKind: deviceKind, showingApiKey: $showingApiKey)
+                }
+            } else {
+                Section {
+                    Text("Connect to \(model.macName) to configure AI model jobs and credentials.")
+                        .foregroundStyle(.secondary)
+                } header: { Text("AI model jobs") }
+            }
+            CodeEngineSettingsSection { action in try await model.store.mac.client.codeEngine(action) }
+            if let fusion = model.settings?.fusion {
+                MacFusionSettingsSection(model: model, fusion: fusion)
+            }
+            if let problem = model.problem {
+                Section { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.subheadline) }
+            }
+        }
+        .navigationTitle("AI & Design")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await model.load() }
+        .refreshable { await model.load() }
+    }
+}
+
+struct PrinterSoftwareSettingsPage: View {
+    let model: MacSettingsModel
+    var body: some View {
+        List {
+            Section("Printer software") {
+                MacAutoUpdateMCPSwitch(model: model)
+                MCPCopiesView(store: model.store)
+            }
+            if let problem = model.problem {
+                Section { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.subheadline) }
+            }
+        }
+        .navigationTitle("Printer Software")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await model.load() }
+        .refreshable { await model.load() }
+    }
+}
+
+struct DevicesSettingsPage: View {
+    let model: MacSettingsModel
+    @State private var confirmRemoveAll = false
+    private var deviceKind: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
+
+    var body: some View {
+        List {
+            if model.settings?.isFull == true {
+                MacDevicesSettingsSection(model: model, deviceKind: deviceKind, confirmRemoveAll: $confirmRemoveAll)
+            } else {
+                Section {
+                    Text("Connect to \(model.macName) to manage paired phones and iPads.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let problem = model.problem {
+                Section { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.subheadline) }
+            }
+        }
+        .navigationTitle("Phones & iPads")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await model.load() }
+        .refreshable { await model.load() }
+    }
+}
+
+struct GeneralMacSettingsPage: View {
+    let model: MacSettingsModel
+    var body: some View {
+        List {
+            if let settings = model.settings, settings.isFull {
+                MacGeneralSettingsSection(model: model, general: settings.general)
+            } else {
+                Section {
+                    Text("Connect to \(model.macName) to change its General settings.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let problem = model.problem {
+                Section { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.subheadline) }
+            }
+        }
+        .navigationTitle("General")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await model.load() }
+        .refreshable { await model.load() }
+    }
+}
+
+struct MacAutoUpdateMCPSwitch: View {
+    let model: MacSettingsModel
+    var body: some View {
+        let item = SettingsSchema.autoUpdateMcps
+        if let on = model.settings?.general?.autoUpdateMcps {
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(item.label, isOn: Binding(get: { on },
+                    set: { value in Task { await model.change(item.key, SettingsPatch.general(item.key, value)) } }))
+                    .accessibilityIdentifier("auto-update-mcps")
+                    .disabled(model.working != nil)
+                Text(item.footer).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("auto-update-mcps-words")
+            }
+        }
+    }
+}
+
+struct MacAISettingsSection: View {
+    let model: MacSettingsModel
+    let ai: CompanionSettings.AI
+    let deviceKind: String
+    @Binding var showingApiKey: Bool
+
+    var body: some View {
+        Section {
+            Picker("AI provider", selection: Binding(get: { ai.selection }, set: { kind in Task { await model.chooseAI(kind) } })) {
+                ForEach(ai.menu, id: \.kind) { Text($0.label).tag($0.kind) }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("ai-provider")
+            .accessibilityValue(ai.menu.first { $0.kind == ai.selection }?.label ?? ai.selection)
+            .task(id: ai.check?.state == "checking" ? ai.check?.id ?? ai.revision : nil) {
+                await model.followCheck(ai)
+            }
+            .disabled(model.working != nil || ai.revision == nil)
+            if ai.choice?.kind != "none" {
+                Picker("Reasoning level", selection: Binding(
+                    get: { ai.choice?.reasoningEffort ?? "" },
+                    set: { value in Task { await model.chooseReasoningEffort(value) } }
+                )) {
+                    ForEach(SettingsSchema.reasoningEfforts, id: \.value) { Text($0.label).tag($0.value) }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("ai-reasoning-effort")
+                .disabled(model.working != nil || ai.revision == nil)
+            }
+            Button {
+                showingApiKey = true
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(ai.choice?.kind == "api" ? "Change API key…" : "Use an API key…")
+                        if ai.choice?.kind == "api", let provider = ai.choice?.provider, let modelName = ai.choice?.model {
+                            Text("\(SettingsSchema.apiProviderLabel(provider)) · \(modelName)")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text("OpenRouter, Anthropic, or OpenAI")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Image(systemName: "key").foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityIdentifier("ai-api-key-button")
+            .disabled(model.working != nil || ai.revision == nil)
+            .sheet(isPresented: $showingApiKey) {
+                AIApiKeySheet(model: model, ai: ai, deviceKind: deviceKind)
+            }
+            if ai.choice?.kind == "antigravity-cli" {
+                Text("Uses your Antigravity plan quota. Credit overages are off.")
+                    .font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("ai-credit-policy")
+            }
+            if ai.automatic == true && ai.choice?.kind == "none" {
+                Button("Check for logins") { Task { await model.chooseAI("automatic") } }
+                    .disabled(model.working != nil || ai.revision == nil)
+            } else if ai.choice?.kind != "none" {
+                HStack {
+                    if let check = ai.check {
+                        if check.state == "checking" { ProgressView().controlSize(.small) }
+                        Text(checkWords(check)).font(.subheadline).foregroundStyle(check.state == "connected" ? Color.okGreen : .secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text("Not tested yet").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Test") { Task { await model.testAI() } }.disabled(model.working != nil || ai.revision == nil || ai.check?.state == "checking")
+                }
+            }
+        } header: { Text("AI model jobs") } footer: {
+            Text("Automatic uses the first available login on \(model.macName) in the order shown. Test sends a small request. Running jobs keep their provider. API keys are saved only on \(model.macName).")
+        }
+    }
+
+    private func checkWords(_ check: CompanionSettings.AI.Check) -> String {
+        if check.outcome == "needs-gui-session" { return "Finish signing in on \(model.macName)" }
+        switch check.state {
+        case "connected": return "Connected"
+        case "checking": return "Testing…"
+        case "skipped": return "AI off"
+        default: return check.message ?? "Not connected"
+        }
+    }
+}
+
+struct MacFusionSettingsSection: View {
+    let model: MacSettingsModel
+    let fusion: CompanionSettings.Fusion
+    var body: some View {
+        Section {
+            HStack {
+                if fusion.state == "setting-up" { ProgressView().controlSize(.small) }
+                Text(fusion.message).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                if fusion.state == "not-set-up" || fusion.state == "not-running" || fusion.state == "connected" {
+                    Button(fusion.state == "not-set-up" ? "Set Up" : "Set Up Again") { Task { await model.setUpFusion() } }.disabled(model.working != nil)
+                }
+            }
+        } header: { Text("Design with Fusion · Optional") }
+        .task(id: fusion.state) {
+            guard fusion.state == "setting-up" else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                await model.load()
+                if model.settings?.fusion?.state != "setting-up" { return }
+            }
+        }
+    }
+}
+
+struct MacDevicesSettingsSection: View {
+    let model: MacSettingsModel
+    let deviceKind: String
+    @Binding var confirmRemoveAll: Bool
+    var body: some View {
+        let isCurrent: (CompanionDevice) -> Bool = { $0.current == true || $0.deviceId == model.deviceId }
+        let current = (model.devices ?? []).filter { $0.legacy != true || isCurrent($0) }
+        let older = (model.devices ?? []).filter { $0.legacy == true && !isCurrent($0) }
+        Section {
+            ForEach(current) { device in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(device.deviceName ?? device.model ?? "A phone").font(.body)
+                        TimelineView(.periodic(from: .now, by: 15)) { context in
+                            Text(isCurrent(device) ? "This \(deviceKind)" : device.connectedNow(at: context.date) ? "Connected" : (device.lastSeenAt.flatMap(ISO.date).map { "Seen " + Format.whenInSentence($0, now: context.date) } ?? "Not seen yet"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if !isCurrent(device) {
+                        Button("Remove", role: .destructive) { Task { await model.remove([device.deviceId]) } }.disabled(model.working != nil)
+                    }
+                }
+            }
+        } header: { Text("Phones and iPads") }
+        if !older.isEmpty {
+            Section {
+                ForEach(older) { device in Text(device.deviceName ?? "An older pairing").foregroundStyle(.secondary) }
+                Button("Remove All", role: .destructive) { confirmRemoveAll = true }.disabled(model.working != nil)
+            } header: { Text("Older connections") } footer: { Text("Remove these only if you no longer use those devices. They'll need to connect again.") }
+            .confirmationDialog("Remove \(older.count) older pairings?", isPresented: $confirmRemoveAll, titleVisibility: .visible) {
+                Button("Remove All", role: .destructive) { Task { await model.remove(older.map(\.deviceId)) } }
+            }
+        }
+    }
+}
+
+struct MacGeneralSettingsSection: View {
+    let model: MacSettingsModel
+    let general: CompanionSettings.General?
+    var body: some View {
+        Section {
+            ForEach(SettingsSchema.general, id: \.key) { item in
+                if let value = general?[item.key] {
+                    Toggle(item.label, isOn: Binding(get: { value },
+                        set: { on in Task { await model.change(item.key, SettingsPatch.general(item.key, on)) } }))
+                }
+            }
+            if general == nil || SettingsSchema.general.allSatisfy({ general?[$0.key] == nil }) {
+                Text("Open Counterpart on your Mac to share its current General settings.").foregroundStyle(.secondary)
+            }
+        } header: { Text("General") } footer: { Text("Each one changes \(model.macName).") }
+        .disabled(model.working != nil)
+    }
+}
+
 /// The Settings sections that change the Mac: printers, AI, Fusion, phones and iPads, general.
 struct MacSettingsSections: View {
     let model: MacSettingsModel

@@ -88,8 +88,23 @@ export interface DefaultPrinterControl {
   choose: (destinationId: string) => Promise<PrinterCatalog>;
   reload: () => Promise<PrinterCatalog>;
 }
+function normalizeSettingsTab(tab: string): string {
+  switch (tab) {
+    case "Printers":
+      return "Printer Software";
+    case "Model access":
+      return "AI & Design";
+    case "Devices":
+      return "Phones & iPads";
+    case "About":
+      return "Help & About";
+    default:
+      return tab;
+  }
+}
+
 export function Settings({
-  initialTab = "Printers",
+  initialTab = "Printer Software",
   onWhatsNew,
   printers,
   defaultPrinter,
@@ -111,12 +126,12 @@ export function Settings({
   settingsVersion?: number;
   recordMcpNotice: (id: string, words: string, begins?: boolean, phase?: McpPhase) => void;
 }) {
-  const [tab, setTab] = useState(initialTab);
+  const [tab, setTab] = useState(() => normalizeSettingsTab(initialTab));
   return (
     <Modal title="Settings" onClose={onClose} wide>
       <div className="settings-layout">
         <nav aria-label="Settings sections">
-          {["General", "Printers", "Model access", "Devices", "About"].map(
+          {["General", "Phones & iPads", "AI & Design", "Printer Software", "Help & About"].map(
             (t) => (
               <button
                 key={t}
@@ -130,12 +145,12 @@ export function Settings({
         </nav>
         <section>
           {tab === "General" && <General />}
-          {tab === "Printers" && (
+          {tab === "Phones & iPads" && <Devices onPair={onPair} />}{" "}
+          {tab === "AI & Design" && <Models />}
+          {tab === "Printer Software" && (
             <Printers printers={printers} defaultPrinter={defaultPrinter} onRefresh={onRefresh} notices={mcpNotices} settingsVersion={settingsVersion} setNotice={recordMcpNotice} />
           )}{" "}
-          {tab === "Model access" && <Models />}
-          {tab === "Devices" && <Devices onPair={onPair} />}{" "}
-          {tab === "About" && (
+          {tab === "Help & About" && (
             <>
               <h3>Counterpart for Linux</h3>
               <p>
@@ -726,7 +741,7 @@ function Devices({ onPair }: { onPair: () => Promise<void> }) {
     </>
   );
 }
-function Printers({
+export function Printers({
   printers,
   defaultPrinter,
   onRefresh,

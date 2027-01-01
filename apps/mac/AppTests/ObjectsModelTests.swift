@@ -822,7 +822,7 @@ private func project(_ item: [String: Any]) throws -> Project {
         // The row is on screen: the AI tab's settings render the code engine's section through this model (review F4).
         let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("App/SettingsViews.swift"), encoding: .utf8)
-        XCTAssertTrue(source.contains(#"Tab("AI", systemImage:"sparkles", value:.ai) { AISettings(model:cleanup, objects:objects) }"#), "the AI tab shows AISettings with the projects model")
+        XCTAssertTrue(source.contains(#"Tab("AI & Design", systemImage:"sparkles", value:.ai) { AISettings(model:cleanup, objects:objects) }"#), "the AI & Design tab shows AISettings with the projects model")
         let ai = try XCTUnwrap(source.range(of: "struct AISettings: View {"), "AISettings exists")
         let body = source[ai.upperBound...]
         let end = body.range(of: "\n}\n")?.lowerBound ?? body.endIndex
@@ -1163,7 +1163,7 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertEqual(SettingsSchema.autoUpdateMcps.label, "Keep printer software up to date", "Linux's words")
         let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("App/SettingsViews.swift"), encoding: .utf8)
-        XCTAssertTrue(source.contains(#"Tab("Printers", systemImage:"printer", value:.printers) { PrintersSettings(objects:objects) }"#), "the Printers tab shows PrintersSettings")
+        XCTAssertTrue(source.contains(#"Tab("Printer Software", systemImage:"shippingbox", value:.printers) { PrintersSettings(objects:objects) }"#), "the Printer Software tab shows PrintersSettings")
         let printers = try XCTUnwrap(source.range(of: "struct PrintersSettings: View {"), "PrintersSettings exists")
         let body = source[printers.upperBound...]
         let end = body.range(of: "\n}\n")?.lowerBound ?? body.endIndex

@@ -6,13 +6,17 @@ import CounterpartKit
 struct PrintersView: View {
     @Environment(AppModel.self) private var app
     let store: ProjectsStore
+    var isTab: Bool = false
+    var isActive: Bool = true
     @Environment(\.dismiss) private var dismiss
     @State private var path: [PrinterLink]
     @State private var adding = false
 
     /// `opening`: the page it opens on, with Back to the printers.
-    init(store: ProjectsStore, opening: PrinterLink? = nil) {
+    init(store: ProjectsStore, opening: PrinterLink? = nil, isTab: Bool = false, isActive: Bool = true) {
         self.store = store
+        self.isTab = isTab
+        self.isActive = isActive
         _path = State(initialValue: opening.map { [$0] } ?? [])
     }
 
@@ -34,7 +38,7 @@ struct PrintersView: View {
                         Button { adding = true } label: { Label("Add Printer…", systemImage: "plus.circle.fill") }
                             .accessibilityIdentifier("add-printer")
                     }
-                    if store.macCapabilities.contains("filamentLibrary") {
+                    if !isTab, store.macCapabilities.contains("filamentLibrary") {
                         NavigationLink(value: PrinterLink.filamentLibrary) {
                             Label("Filament Library", systemImage: "swatchpalette")
                         }
@@ -53,28 +57,33 @@ struct PrintersView: View {
             .navigationTitle("Printers")
             .navigationDestination(for: PrinterLink.self) { link in
                 switch link {
-                case .printer(let id): PrinterDetailView(store: store, id: id, openProject: { project in dismiss(); app.route = .project(project) })
-                case .printing(let id): PrintingView(store: store, id: id, openProject: { project in dismiss(); app.route = .project(project) })
+                case .printer(let id): PrinterDetailView(store: store, id: id, openProject: { project in if !isTab { dismiss() }; app.route = .project(project) })
+                case .printing(let id): PrintingView(store: store, id: id, openProject: { project in if !isTab { dismiss() }; app.route = .project(project) })
                 case .filamentLibrary: FilamentLibraryView(store: store)
                 }
             }
             .refreshable { await store.loadPrinters() }
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar {
+                if !isTab {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                }
+            }
         }
         .sheet(isPresented: $adding) {
             AddPrinterView(store: store) { Task { await store.loadPrinters() } }
         }
-        .task {
+        .task(id: isActive) {
+            guard isActive else { return }
             #if DEBUG
             if let printer = app.debugPrinter { path = [.printer(printer)]; app.debugPrinter = nil }
             #endif
             // Which pickers this Mac offers (`printerChoices`).
             await store.loadCapabilities()
-            // The Mac reads each printer's state in the background; asking again shows it as it fills in.
-            for _ in 0..<6 where !Task.isCancelled {
+            // Keep refreshing while the Printers tab/sheet is visible; stop automatically when switched away.
+            while !Task.isCancelled {
                 await store.loadPrinters()
                 await store.loadSpools()
-                try? await Task.sleep(for: .seconds(10))
+                try? await Task.sleep(for: .seconds(15))
             }
         }
     }

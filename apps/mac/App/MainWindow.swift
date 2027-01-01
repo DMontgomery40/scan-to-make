@@ -17,6 +17,10 @@ struct MainWindow: View {
     private let opened = OpenedFiles.shared
     @ObservedObject private var localNetwork = AppModels.localNetwork
     @State private var inspector = true
+    @State private var destination: WorkspaceDestination = .projects
+    @State private var selectedPrinterId: String?
+    @State private var addingPrinter = false
+    @State private var platePlan: PlatePlan?
     @State private var deleting: Project?
     @State private var stopping: Project?
     @State private var newProject: NewProjectDraft?
@@ -28,7 +32,14 @@ struct MainWindow: View {
 
     var body: some View {
         NavigationSplitView {
-            Sidebar(model: model, deleting: $deleting, stopping: $stopping)
+            Sidebar(
+                model: model,
+                destination: $destination,
+                selectedPrinterId: $selectedPrinterId,
+                newProject: $newProject,
+                deleting: $deleting,
+                stopping: $stopping
+            )
         } detail: {
             detail
                 .safeAreaInset(edge: .top, spacing: 0) {
@@ -39,7 +50,10 @@ struct MainWindow: View {
                     }
                 }
                 .toolbar { toolbar }
-                .inspector(isPresented: Binding(get: { inspector && newProject == nil }, set: { inspector = $0 })) {
+                .inspector(isPresented: Binding(
+                    get: { inspector && destination == .projects && newProject == nil && model.selected != nil },
+                    set: { inspector = $0 }
+                )) {
                     Group {
                         if let object = model.selected { InspectorView(object: object, model: model, print: { printing = model.objects.first { $0.id == object.id } }).id(object.id) }
                         else { Color.clear }
@@ -62,7 +76,12 @@ struct MainWindow: View {
             return true
         }
         .modifier(OpenedFilesHandler(opened: opened, composing: newProject != nil, refusal: $openRefusal) { startNewProject($0) })
-        .onChange(of: model.selection) { _, selection in if selection != nil { newProject = nil } }
+        .onChange(of: model.selection) { _, selection in
+            if selection != nil {
+                newProject = nil
+                destination = .projects
+            }
+        }
         .onChange(of: newProject) { _, draft in model.composing = draft != nil }
         // A project's "Make something else from this scan": New, holding that scan (design §3.3).
         .onChange(of: model.makingFromScan) { _, source in
@@ -91,6 +110,21 @@ struct MainWindow: View {
             }
         }
         .sheet(item: $printing) { object in PrintSheet(opened: object, model: model) }
+        .sheet(isPresented: $addingPrinter) {
+            AddPrinterSheet(setup: PrinterSetupModel.shared) {
+                Task { await model.refresh(); await PrinterSetupModel.shared.refresh() }
+            }
+        }
+        .sheet(item: $platePlan) { plan in
+            ChoosePlateProjects(plan: plan, model: model) { result in
+                platePlan = nil
+                if let result {
+                    destination = .projects
+                    model.selection = result.id
+                    printing = result
+                }
+            }
+        }
         .sheet(isPresented: $showingWhatsNew) { MacWhatsNewSheet() }
         .onReceive(NotificationCenter.default.publisher(for: MacWhatsNew.openRequest)) { _ in
             MacWhatsNew.pendingOpen = false
@@ -111,10 +145,114 @@ struct MainWindow: View {
             Button("OK", role: .cancel) { editorError = nil }
         } message: { Text(editorError ?? "") }
         .focusedSceneValue(\.newProjectAction) { startNewProject(NewProjectDraft()) }
+        .focusedSceneValue(\.windowActions, windowMenuActions)
+    }
+
+    private var windowMenuActions: WindowMenuActions {
+        let selected = destination == .projects ? model.selected : nil
+        let busy = selected.map { model.working.contains($0.id) } ?? false
+        let blocked = busy || model.availability == .notRunning
+        let printerCaps = selected.flatMap { model.printer(for: $0)?.capabilities }
+        let printRunning = selected?.words.printRunning == true && model.capabilities?.printControl == true
+        let isPaused = selected?.print?.live?.state == "paused"
+        let currentStatus = selected.flatMap { model.extras[$0.id]?.status ?? ($0.words.done ? "works" : nil) }
+        let isArchived = selected.map { model.extras[$0.id]?.archived == true } ?? false
+        let canPrint = selected != nil && !blocked && selected?.modelURL != nil && selected?.state != .printing
+        return WindowMenuActions(
+            destination: destination,
+            inspectorVisible: inspector,
+            hasSelection: selected != nil,
+            hasModel: selected?.modelURL != nil,
+            canPrint: canPrint,
+            canMakeFromScan: selected?.canMakeFromScan == true && !blocked,
+            canCancelPass: selected?.state == .touchingUp && !blocked,
+            canEditSettings: selected != nil && model.capabilities?.projectSettings == true && !blocked,
+            currentStatus: currentStatus,
+            isArchived: isArchived,
+            canDelete: selected != nil && !busy && selected?.state != .printing,
+            canPrintTogether: defaultPlatePlan() != nil,
+            canPause: printRunning && !isPaused && (printerCaps?.pause ?? true) && !busy,
+            canResume: printRunning && isPaused && (printerCaps?.resume ?? true) && !busy,
+            canStop: printRunning && (printerCaps?.cancel ?? true) && !busy,
+            selectDestination: { target in
+                newProject = nil
+                destination = target
+            },
+            toggleInspector: { inspector.toggle() },
+            printSelected: {
+                guard let object = model.selected else { return }
+                printing = model.objects.first { $0.id == object.id } ?? object
+            },
+            openInSlicer: { open($0) },
+            showInFinder: { showInFinder() },
+            makeFromScan: {
+                guard let object = model.selected, object.canMakeFromScan else { return }
+                model.makingFromScan = object
+            },
+            cancelPass: {
+                guard let object = model.selected else { return }
+                Task { await model.cancelPass(object.id) }
+            },
+            setStatus: { status in
+                guard let object = model.selected else { return }
+                Task { await model.setStatus(status, for: object.id) }
+            },
+            toggleArchived: {
+                guard let object = model.selected else { return }
+                let archived = model.extras[object.id]?.archived == true
+                Task { await model.setArchived(!archived, for: object.id) }
+            },
+            deleteSelected: {
+                guard let object = model.selected else { return }
+                deleting = object
+            },
+            addPrinter: {
+                Task { await PrinterSetupModel.shared.refresh() }
+                addingPrinter = true
+            },
+            printTogether: {
+                if let plan = defaultPlatePlan() { platePlan = plan }
+            },
+            pausePrint: {
+                guard let object = model.selected else { return }
+                Task { await model.control(object.id, .pause) }
+            },
+            resumePrint: {
+                guard let object = model.selected else { return }
+                Task { await model.control(object.id, .resume) }
+            },
+            stopPrint: {
+                guard let object = model.selected else { return }
+                stopping = object
+            }
+        )
+    }
+
+    private func defaultPlatePlan() -> PlatePlan? {
+        guard model.availability != .notRunning else { return nil }
+        func platePrinter(for project: Project) -> PrinterDestination? {
+            guard !model.working.contains(project.id), PlatePlan.canUse(project),
+                  let printer = model.printDestination(for: project),
+                  printer.capabilities?.plateLayout == true else { return nil }
+            return printer
+        }
+        let pair: (Project, PrinterDestination)? = {
+            if let selected = model.selected, let printer = platePrinter(for: selected) {
+                return (selected, printer)
+            }
+            for project in model.ordered {
+                if let printer = platePrinter(for: project) { return (project, printer) }
+            }
+            return nil
+        }()
+        guard let (starter, printer) = pair else { return nil }
+        let plan = PlatePlan(starting: starter, printer: printer, library: model.ordered, busy: model.working)
+        return plan.projects.count >= 1 ? plan : nil
     }
 
     /// The detail becomes New Project; choosing a project in the sidebar (or Cancel) leaves it.
     private func startNewProject(_ draft: NewProjectDraft) {
+        destination = .projects
         model.composing = true
         model.selection = nil
         newProject = draft
@@ -128,7 +266,22 @@ struct MainWindow: View {
             }
             .id(draft.id)
         } else {
-            projectDetail
+            switch destination {
+            case .projects, .settings:
+                projectDetail
+            case .printers:
+                MacPrintersPane(
+                    model: model,
+                    selectedPrinterId: $selectedPrinterId,
+                    addingPrinter: $addingPrinter,
+                    openProject: { project in
+                        destination = .projects
+                        model.selection = project.id
+                    }
+                )
+            case .materials:
+                MacMaterialsPane(model: model)
+            }
         }
     }
 
@@ -175,24 +328,42 @@ struct MainWindow: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        let model3D = model.selected?.modelURL
-        ToolbarItemGroup {
-            Menu {
-                Button("Bambu Studio") { open(.bambu) }
-                Button("OrcaSlicer") { open(.orca) }
-                Divider()
-                Button("Choose Another App…") { open(.other) }
-            } label: { Label("Open in Slicer", systemImage: "slider.horizontal.3") }
-                .help("Open in Slicer").disabled(model3D == nil)
-            Button { showInFinder() } label: { Label("Show in Finder", systemImage: "folder") }
-                .help("Show in Finder").disabled(model.selected == nil)
+        let model3D = destination == .projects ? model.selected?.modelURL : nil
+        if destination == .projects {
+            ToolbarItemGroup {
+                Menu {
+                    Button("Bambu Studio") { open(.bambu) }
+                    Button("OrcaSlicer") { open(.orca) }
+                    Divider()
+                    Button("Choose Another App…") { open(.other) }
+                } label: { Label("Open in Slicer", systemImage: "slider.horizontal.3") }
+                    .help("Open in Slicer").disabled(model3D == nil)
+                Button { showInFinder() } label: { Label("Show in Finder", systemImage: "folder") }
+                    .help("Show in Finder").disabled(model.selected == nil)
+            }
+            ToolbarSpacer(.fixed)
         }
-        ToolbarSpacer(.fixed)
+        if destination == .printers {
+            ToolbarItemGroup {
+                Button {
+                    Task { await PrinterSetupModel.shared.refresh() }
+                    addingPrinter = true
+                } label: { Label("Add Printer", systemImage: "plus") }
+                    .help("Add Printer")
+                Button { SettingsTab.open(.printers) } label: { Label("Printer Software", systemImage: "shippingbox") }
+                    .help("Printer Software Settings")
+            }
+            ToolbarSpacer(.fixed)
+        }
         ToolbarItem {
             Button { startNewProject(NewProjectDraft()) } label: { Label("New Project", systemImage: "plus") }.help("New Project")
         }
-        ToolbarItem {
-            Button { inspector.toggle() } label: { Label("Inspector", systemImage: "sidebar.trailing") }.help("Inspector")
+        if destination == .projects {
+            ToolbarItem {
+                Button { inspector.toggle() } label: { Label("Inspector", systemImage: "sidebar.trailing") }
+                    .help("Inspector")
+                    .disabled(model.selected == nil)
+            }
         }
     }
 
@@ -213,18 +384,72 @@ struct MainWindow: View {
 
 private struct Sidebar: View {
     @ObservedObject var model: ObjectsModel
+    @Binding var destination: WorkspaceDestination
+    @Binding var selectedPrinterId: String?
+    @Binding var newProject: NewProjectDraft?
     @Binding var deleting: Project?
     @Binding var stopping: Project?
-    @State private var shownPrinter: PrinterDestination?
     @State private var openedStarter: StarterProject?
     @State private var showArchived = false
     @State private var query = ""
 
+    private func destinationRow(_ target: WorkspaceDestination, badge: Int = 0) -> some View {
+        let active = destination == target && (target != .projects || newProject == nil)
+        return Button {
+            newProject = nil
+            destination = target
+            if target == .printers, selectedPrinterId == nil {
+                selectedPrinterId = model.printerCatalog?.destinations.first?.id
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Label(target.title, systemImage: target.symbol)
+                    .font(.body.weight(active ? .semibold : .regular))
+                    .foregroundStyle(active ? Color.filament : .primary)
+                Spacer(minLength: 4)
+                if badge > 0 {
+                    Text("\(badge)")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(.red, in: .capsule)
+                        .accessibilityLabel("\(badge) \(badge == 1 ? "needs" : "need") attention")
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(active ? Color.filament.opacity(0.14) : Color.clear, in: .rect(cornerRadius: 7))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .selectionDisabled()
+        .accessibilityIdentifier("sidebar-destination-\(target.rawValue)")
+    }
+
+    private var projectSelection: Binding<String?> {
+        Binding(
+            get: { destination == .projects ? model.selection : nil },
+            set: { next in
+                guard let next else { return }
+                newProject = nil
+                destination = .projects
+                model.selection = next
+            }
+        )
+    }
+
     private func rows(_ objects: [Project]) -> some View {
         ForEach(objects) { object in
-            ProjectRow(object: object, selected: model.selection == object.id)
+            ProjectRow(object: object, selected: destination == .projects && model.selection == object.id)
                 .searchReason(model.searchReason(object, query: query), indent: 46)
                 .tag(object.id)
+                .simultaneousGesture(TapGesture().onEnded {
+                    newProject = nil
+                    destination = .projects
+                    model.selection = object.id
+                })
                 .contextMenu {
                     if object.words.printRunning && model.capabilities?.printControl == true {
                         let capabilities = model.printer(for: object)?.capabilities
@@ -260,7 +485,12 @@ private struct Sidebar: View {
 
     var body: some View {
         let search = model.groups(matching: query)
-        List(selection: $model.selection) {
+        List(selection: projectSelection) {
+            Section {
+                destinationRow(.projects)
+                destinationRow(.printers, badge: model.printerProblems)
+                destinationRow(.materials)
+            }
             // A search never hides projects silently: the sidebar says how many it leaves out, with the way back.
             if search.hidden > 0 {
                 Section {
@@ -296,7 +526,12 @@ private struct Sidebar: View {
             if let printers = model.printerCatalog?.destinations, !printers.isEmpty {
                 Section {
                     ForEach(printers) { printer in
-                        Button { shownPrinter = printer } label: {
+                        let selected = destination == .printers && selectedPrinterId == printer.id
+                        Button {
+                            newProject = nil
+                            selectedPrinterId = printer.id
+                            destination = .printers
+                        } label: {
                             Label {
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack { Text(model.sidebarPrinterStatus(printer)).fixedSize(horizontal: false, vertical: true); Spacer(); ReadyDot(state: printer.displayState) }
@@ -304,7 +539,12 @@ private struct Sidebar: View {
                                         Label("Needs attention", systemImage: "exclamationmark.circle.fill").font(.caption).foregroundStyle(.red)
                                     }
                                 }
-                            } icon: { Image(systemName: printer.mcpName == "bambu-printer-mcp" ? "printer.fill" : "printer").foregroundStyle(.blue) }
+                            } icon: { Image(systemName: printer.mcpName == "bambu-printer-mcp" ? "printer.fill" : "printer").foregroundStyle(selected ? Color.filament : .blue) }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(selected ? Color.filament.opacity(0.14) : Color.clear, in: .rect(cornerRadius: 7))
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .selectionDisabled()
@@ -327,19 +567,14 @@ private struct Sidebar: View {
         .listStyle(.sidebar)
         .navigationSplitViewColumnWidth(min: 240, ideal: 260)
         .onDeleteCommand {
-            guard let selected = model.selected,
+            guard destination == .projects,
+                  let selected = model.selected,
                   !model.working.contains(selected.id),
                   selected.state != .printing else { return }
             deleting = selected
         }
         .safeAreaInset(edge: .bottom) { footer }
         .sheet(item: $openedStarter) { starter in StarterDetail(project: starter) { try await model.addStarter($0) } }
-        .sheet(item: $shownPrinter) { printer in
-            SidebarPrinter(opened: printer, model: model) { project in
-                model.selection = project.id
-                shownPrinter = nil
-            }
-        }
     }
 
     /// "David's iPhone connected · Claude": who is paired and what does the work. Connected only on evidence of a
@@ -473,10 +708,50 @@ private struct OpenedFilesHandler: ViewModifier {
 // MARK: - Menu commands
 
 struct NewProjectActionKey: FocusedValueKey { typealias Value = () -> Void }
+
+struct WindowMenuActions {
+    let destination: WorkspaceDestination
+    let inspectorVisible: Bool
+    let hasSelection: Bool
+    let hasModel: Bool
+    let canPrint: Bool
+    let canMakeFromScan: Bool
+    let canCancelPass: Bool
+    let canEditSettings: Bool
+    let currentStatus: String?
+    let isArchived: Bool
+    let canDelete: Bool
+    let canPrintTogether: Bool
+    let canPause: Bool
+    let canResume: Bool
+    let canStop: Bool
+    let selectDestination: (WorkspaceDestination) -> Void
+    let toggleInspector: () -> Void
+    let printSelected: () -> Void
+    let openInSlicer: (ModelEditor) -> Void
+    let showInFinder: () -> Void
+    let makeFromScan: () -> Void
+    let cancelPass: () -> Void
+    let setStatus: (String) -> Void
+    let toggleArchived: () -> Void
+    let deleteSelected: () -> Void
+    let addPrinter: () -> Void
+    let printTogether: () -> Void
+    let pausePrint: () -> Void
+    let resumePrint: () -> Void
+    let stopPrint: () -> Void
+}
+
+struct WindowMenuActionsKey: FocusedValueKey { typealias Value = WindowMenuActions }
+
 extension FocusedValues {
     var newProjectAction: (() -> Void)? {
         get { self[NewProjectActionKey.self] }
         set { self[NewProjectActionKey.self] = newValue }
+    }
+    var windowActions: WindowMenuActions? {
+        get { self[WindowMenuActionsKey.self] }
+        set { self[WindowMenuActionsKey.self] = newValue }
     }
 }
 
@@ -527,59 +802,164 @@ private struct StopPrintDialog: ViewModifier {
     }
 }
 
-/// The selected printer's status and projects, using only the companion's structured catalog.
-private struct SidebarPrinter: View {
-    @Environment(\.dismiss) private var dismiss
-    let opened: PrinterDestination
+/// Main-pane Printers workspace: fleet overview, connection routes, loaded spools, default printer and per-printer project history.
+private struct MacPrintersPane: View {
     @ObservedObject var model: ObjectsModel
+    @ObservedObject private var setup = PrinterSetupModel.shared
+    @Binding var selectedPrinterId: String?
+    @Binding var addingPrinter: Bool
     let openProject: (Project) -> Void
-    private var printer: PrinterDestination? { model.printerCatalog?.destination(for: opened.id) }
+
+    private var printers: [PrinterDestination] { model.printerCatalog?.destinations ?? [] }
+    private var orderedPrinters: [PrinterDestination] {
+        guard let selectedPrinterId, let focus = printers.first(where: { $0.id == selectedPrinterId }) else { return printers }
+        return [focus] + printers.filter { $0.id != focus.id }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack {
-                Label(printer?.name ?? opened.name, systemImage: "printer").font(.title2.bold())
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            if let printer {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        HStack { ReadyDot(state: printer.displayState); Text(PrinterReadiness.label(printer.displayState)) }
-                        if let address = printer.address { LabeledContent("Address", value: address) }
-                        MacPrinterSpoolsSection(
-                            printer: printer,
-                            socketPath: ModelAccessModel.socketPath(for: Installation(bundle: .main)),
-                            inUse: model.activeFilamentSlot(forPrinter: printer.id),
-                            initiallyExpanded: true
-                        )
-                        let projects = model.projects(forPrinter: printer.id)
-                        if projects.isEmpty {
-                            Text("No projects have printed on this printer yet.").foregroundStyle(.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Printers").font(.largeTitle.bold())
+                        Text("Live status, connection routes, loaded spools, and projects printed on each printer.")
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Printer Software…", systemImage: "shippingbox") { SettingsTab.open(.printers) }
+                    if setup.available {
+                        Button("Add Printer…", systemImage: "plus") { addingPrinter = true }
+                            .buttonStyle(.glassProminent)
+                    }
+                }
+                if printers.isEmpty {
+                    ContentUnavailableView {
+                        Label("No Printers Yet", systemImage: "printer")
+                    } description: {
+                        Text(model.missingPrinterText)
+                    } actions: {
+                        if setup.available {
+                            Button("Add Printer…") { addingPrinter = true }.buttonStyle(.glassProminent)
                         } else {
-                            Text("Projects").font(.headline)
-                            VStack(alignment: .leading, spacing: 12) {
-                                ForEach(projects) { project in
-                                    Button { openProject(project) } label: {
-                                        HStack {
-                                            Text(project.words.title)
-                                            Spacer()
-                                            Text(project.words.status).foregroundStyle(.secondary)
-                                            Image(systemName: "chevron.right")
-                                        }
-                                        .contentShape(Rectangle())
-                                    }.buttonStyle(.plain)
-                                }
-                            }
+                            Button("Open Printer Software…") { SettingsTab.open(.printers) }
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 40)
+                } else {
+                    if printers.count > 1 {
+                        Form {
+                            DefaultPrinterSettings(objects: model)
+                        }
+                        .formStyle(.grouped)
+                        .scrollDisabled(true)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(orderedPrinters) { printer in
+                        printerCard(printer, expanded: printer.id == selectedPrinterId || printers.count == 1)
+                    }
                 }
-            } else {
-                Text("This printer is no longer available.").foregroundStyle(.secondary)
+            }
+            .padding(28)
+            .frame(maxWidth: 880, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .navigationTitle("Printers")
+        .task {
+            await model.refresh()
+            await setup.refresh()
+        }
+    }
+
+    private func printerCard(_ printer: PrinterDestination, expanded: Bool) -> some View {
+        let projects = model.projects(forPrinter: printer.id)
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                Image(systemName: "printer.fill")
+                    .font(.title2)
+                    .foregroundStyle(Color.filament)
+                    .frame(width: 34, height: 34)
+                    .glassEffect(.regular, in: .rect(cornerRadius: 10))
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Text(printer.name).font(.title3.weight(.semibold))
+                        if printers.count > 1, printer.id == model.savedDefaultPrinter { DefaultPrinterTag() }
+                    }
+                    Text([printer.mcpName, printer.address].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                HStack(spacing: 6) {
+                    ReadyDot(state: printer.displayState)
+                    Text(PrinterReadiness.label(printer.displayState)).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            if printer.capabilities?.update != nil {
+                HStack {
+                    Label("Printer software update available", systemImage: "arrow.down.circle.fill")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                    Spacer()
+                    Button("Open Printer Software…") { SettingsTab.open(.printers) }
+                        .controlSize(.small)
+                }
+            }
+            Divider()
+            PrintRoutePicker(destinationId: printer.id)
+            PrinterMcpPicker(printer: printer) { Task { await model.refresh() } }
+            MacPrinterSpoolsSection(
+                printer: printer,
+                socketPath: ModelAccessModel.socketPath(for: Installation(bundle: .main)),
+                inUse: model.activeFilamentSlot(forPrinter: printer.id),
+                initiallyExpanded: expanded
+            )
+            if printer.origin == "counterpart" {
+                AddedPrinterActions(printer: printer, models: setup.models(printer.backend)) {
+                    Task { await model.refresh() }
+                }
+            }
+            if !projects.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Projects").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(projects.prefix(6)) { project in
+                        Button { openProject(project) } label: {
+                            HStack {
+                                Text(project.words.title)
+                                Spacer()
+                                Text(project.words.status).foregroundStyle(.secondary)
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
         }
-        .padding(24).frame(width: 520, height: 420)
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassEffect(.regular, in: .rect(cornerRadius: 16))
+        .onTapGesture { selectedPrinterId = printer.id }
+    }
+}
+
+/// Main-pane Materials workspace: Filament Library, loaded inventory, slicer imports, and Material Lab.
+private struct MacMaterialsPane: View {
+    @ObservedObject var model: ObjectsModel
+
+    var body: some View {
+        let printers = model.printerCatalog?.destinations ?? []
+        let able = printers.filter { $0.capabilities?.filamentPresets == true }
+        let presetPrinter = (able.first { $0.id == model.savedDefaultPrinter } ?? able.first)?.id
+        SpareFilamentLibrary(
+            socketPath: ModelAccessModel.socketPath(for: Installation(bundle: .main)),
+            presetPrinter: presetPrinter,
+            printers: printers,
+            defaultPrinter: model.savedDefaultPrinter,
+            embedded: true
+        )
+        .navigationTitle("Materials")
     }
 }
 

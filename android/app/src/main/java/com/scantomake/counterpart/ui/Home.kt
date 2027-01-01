@@ -61,7 +61,14 @@ import kotlinx.coroutines.launch
 /** Home: what's running now, what needs you, and every project as a real render. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(open: (String, Boolean) -> Unit, newProject: (String?) -> Unit, printers: () -> Unit, settings: () -> Unit, pairAgain: () -> Unit = settings) {
+fun HomeScreen(
+    open: (String, Boolean) -> Unit,
+    newProject: (String?) -> Unit,
+    printers: () -> Unit,
+    settings: () -> Unit,
+    pairAgain: () -> Unit = settings,
+    showTopNavActions: Boolean = true,
+) {
     val state = AppState.of(LocalContext.current)
     val projects by state.projects.collectAsState()
     val loaded by state.loaded.collectAsState()
@@ -130,10 +137,12 @@ fun HomeScreen(open: (String, Boolean) -> Unit, newProject: (String?) -> Unit, p
             Column { Text("Projects", fontWeight = FontWeight.Bold); Text(subtitle, fontSize = 13.sp, color = Palette.secondary, modifier = Modifier.testTag("projects-status")) }
         }, actions = {
             IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(CIcons.Search, "Search") }
-            IconButton(onClick = printers) {
-                BadgedBox(badge = { if (problems > 0) Badge { Text("$problems") } }) { Icon(CIcons.Printer, printersLabel) }
+            if (showTopNavActions) {
+                IconButton(onClick = printers) {
+                    BadgedBox(badge = { if (problems > 0) Badge { Text("$problems") } }) { Icon(CIcons.Printer, printersLabel) }
+                }
+                IconButton(onClick = settings) { Icon(CIcons.Gear, "Settings") }
             }
-            IconButton(onClick = settings) { Icon(CIcons.Gear, "Settings") }
         })
     }, floatingActionButton = {
         ExtendedFloatingActionButton(onClick = { newProject(null) }, containerColor = Palette.filament, contentColor = Color.Black,

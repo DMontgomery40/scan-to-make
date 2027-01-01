@@ -714,11 +714,11 @@ test("sidebar Print Together bypasses an offline default and allows another targ
       expect(page.textContent).toContain("Plate created.");
       await press(page, "Cancel");
       await press(page, "⚙ Settings");
-      await press(page, "About");
+      await press(page, "Help & About");
       await press(page, "What’s New");
       await press(page, "Open Filament Library");
-      expect(page.querySelector("dialog h2")?.textContent).toBe(
-        "Filament Library",
+      expect(page.querySelector("main h1")?.textContent).toBe(
+        "Materials",
       );
     },
   );

@@ -9,6 +9,7 @@ import GuidedObjectCapture
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
     let store: ProjectsStore
+    var isTab: Bool = false
     @State private var path: [String] = []
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -16,9 +17,44 @@ struct SettingsView: View {
     /// The Mac's own settings, shown here as they are there.
     @State private var macSettings: MacSettingsModel
 
-    init(store: ProjectsStore) {
+    init(store: ProjectsStore, isTab: Bool = false) {
         self.store = store
+        self.isTab = isTab
         _macSettings = State(initialValue: MacSettingsModel(store: store))
+    }
+
+    private var deviceKind: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
+    private var computerName: String { store.macName ?? "Your Mac" }
+
+    private var aiSummary: String {
+        guard let ai = macSettings.settings?.ai, let choice = ai.choice else { return store.away ? "Mac offline" : "Configure" }
+        let base: String
+        if ai.automatic == true { base = "Automatic" }
+        else if choice.kind == "api" { base = SettingsSchema.apiProviderLabel(choice.provider) }
+        else { base = ai.menu.first { $0.kind == choice.kind }?.label ?? SettingsSchema.aiLabel(choice.kind) }
+        if choice.kind != "none", let effort = choice.reasoningEffort, !effort.isEmpty {
+            return "\(base) · \(SettingsSchema.reasoningEffortLabel(effort))"
+        }
+        return base
+    }
+
+    private var softwareSummary: String {
+        let updates = (store.mcpCopies ?? []).filter {
+            if case .available = $0.row().status { return true }
+            return false
+        }.count
+        if updates > 0 { return updates == 1 ? "1 update available" : "\(updates) updates available" }
+        return (store.mcpCopies ?? []).isEmpty ? "Printer MCPs" : "Up to date"
+    }
+
+    private var devicesSummary: String {
+        guard let count = macSettings.devices?.count else { return "Paired devices" }
+        return count == 1 ? "1 device" : "\(count) devices"
+    }
+
+    private var storageSummary: String {
+        let used = ByteCountFormatter.string(fromByteCount: app.library.usage, countStyle: .file)
+        return "\(app.library.keep.title) · \(used)"
     }
 
     var body: some View {
@@ -30,8 +66,7 @@ struct SettingsView: View {
                             .frame(width: 50, height: 50)
                             .glassEffect(.regular.tint(connectionTint.opacity(0.28)), in: .rect(cornerRadius: 16))
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(store.macName ?? "Your Mac").font(.headline)
-                            // One line per state of the link, in its own words (`MacLink.settingsWords`).
+                            Text(computerName).font(.headline)
                             switch checking ? MacLink.checking : store.link {
                             case .checking:
                                 Label(MacLink.checking.settingsWords, systemImage: "arrow.triangle.2.circlepath").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
@@ -52,14 +87,14 @@ struct SettingsView: View {
                         HStack(spacing: 8) {
                             Button { check() } label: { Text("Check Connection").minimumScaleFactor(0.75).frame(maxWidth: .infinity) }
                                 .disabled(checking)
-                            Button { dismiss(); store.onPair() } label: { Text("Different Mac…").minimumScaleFactor(0.75).frame(maxWidth: .infinity) }
+                            Button { if !isTab { dismiss() }; store.onPair() } label: { Text("Different Mac…").minimumScaleFactor(0.75).frame(maxWidth: .infinity) }
                                 .accessibilityLabel("Connect a Different Mac")
                         }
                         .buttonStyle(.glass).controlSize(.regular).font(.subheadline.weight(.semibold)).lineLimit(1)
                     }
                 } header: { Text("Your Mac") }
 
-                Section {
+                Section("This \(deviceKind)") {
                     NavigationLink(value: "notifications") {
                         HStack(spacing: 12) {
                             SettingsIcon(symbol: "bell.badge.fill", tint: .red)
@@ -69,39 +104,73 @@ struct SettingsView: View {
                             }
                         }
                     }
-                }
-
-                MacSettingsSections(model: macSettings, openProject: { project in dismiss(); app.route = .project(project) })
-
-                LibrarySettingsSection()
-
-                Section {
-                    link(CounterpartIdentifiers.helpPage, SettingsLinkRow(symbol: "book.fill", tint: .blue, title: "Guide", detail: nil))
-                    link(URL(string: "#scan", relativeTo: CounterpartIdentifiers.helpPage)!.absoluteURL,
-                         SettingsLinkRow(symbol: "cube.transparent.fill", tint: .indigo, title: "How scanning works", detail: nil))
-                    link(URL(string: "#scan", relativeTo: CounterpartIdentifiers.helpPage)!.absoluteURL,
-                         SettingsLinkRow(symbol: "ruler.fill", tint: .teal, title: "Getting the size right", detail: "Measure the size that needs to fit"))
-                    link(URL(string: "#privacy", relativeTo: CounterpartIdentifiers.helpPage)!.absoluteURL,
-                         SettingsLinkRow(symbol: "hand.raised.fill", tint: .blue, title: "Privacy", detail: nil))
-                    link(URL(string: "#report", relativeTo: CounterpartIdentifiers.helpPage)!.absoluteURL,
-                         SettingsLinkRow(symbol: "exclamationmark.bubble.fill", tint: .orange, title: "Report a Problem", detail: nil))
-                    link(CounterpartIdentifiers.scanRig,
-                         SettingsLinkRow(symbol: "rotate.3d.fill", tint: .filament, title: "Print the scan rig", detail: "By Kass 3D on MakerWorld. For casual photos, not professional equipment."))
-                } header: { Text("Help") }
-
-                // #799: what this phone knows, for a tester to send (the media trace, pairing, drafts, recent errors).
-                Section {
-                    ShareLink(item: DiagnosticsShare(store: store, cloud: app.cloud),
-                              preview: SharePreview(PhoneDiagnostics.fileName())) {
-                        SettingsRow(symbol: "stethoscope", tint: .gray, title: "Share Diagnostics…")
+                    .accessibilityIdentifier("settings-notifications")
+                    NavigationLink(value: "storage") {
+                        HStack(spacing: 12) {
+                            SettingsIcon(symbol: "internaldrive.fill", tint: .gray)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Storage")
+                                Text(storageSummary).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                     }
-                    .foregroundStyle(.primary)
-                    .accessibilityIdentifier("share-diagnostics")
-                } footer: {
-                    Text("A ZIP of this \(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone")'s connection, the scans kept on it, its recent errors and its picture trace, with codes, tokens, emails and addresses removed. Send it by Mail or with TestFlight feedback.")
+                    .accessibilityIdentifier("settings-storage")
                 }
 
-                Section {
+                Section(computerName) {
+                    NavigationLink(value: "ai") {
+                        HStack(spacing: 12) {
+                            SettingsIcon(symbol: "sparkles", tint: .filament)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("AI & Design")
+                                Text(aiSummary).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("settings-ai")
+                    NavigationLink(value: "printer-software") {
+                        HStack(spacing: 12) {
+                            SettingsIcon(symbol: "shippingbox.fill", tint: .blue)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Printer Software")
+                                Text(softwareSummary).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("settings-printer-software")
+                    NavigationLink(value: "devices") {
+                        HStack(spacing: 12) {
+                            SettingsIcon(symbol: "iphone.and.ipad", tint: .green)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Phones & iPads")
+                                Text(devicesSummary).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("settings-devices")
+                    NavigationLink(value: "general") {
+                        HStack(spacing: 12) {
+                            SettingsIcon(symbol: "gearshape.fill", tint: .secondary)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("General")
+                                Text("Login, Dock, and sleep on \(computerName)").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("settings-general")
+                }
+
+                Section("Help & About") {
+                    NavigationLink(value: "help") {
+                        HStack(spacing: 12) {
+                            SettingsIcon(symbol: "questionmark.circle.fill", tint: .blue)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Help & Diagnostics")
+                                Text("Guide, scanning tips, and diagnostics ZIP").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("settings-help")
                     NavigationLink(value: "about") {
                         HStack(spacing: 12) {
                             AppIcon(size: 30)
@@ -110,23 +179,39 @@ struct SettingsView: View {
                             Text(AboutView.version).foregroundStyle(.secondary).monospacedDigit()
                         }
                     }
+                    .accessibilityIdentifier("settings-about")
                 }
             }
             .listSectionSpacing(12)
             .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(role: .confirm) { dismiss() } } }
-            .navigationDestination(for: String.self) { page in
-                if page == "about" { AboutView() }
-                else if page == "whats-new" { WhatsNewView(store: store).navigationBarTitleDisplayMode(.inline) }
-                else if page == "filament-library" { FilamentLibraryView(store: store) }
-                // A Mac that keeps every setting shows this iPhone's and its own switches; an older one, these.
-                else if macSettings.settings?.isFull == true { MacNotificationSettings(model: macSettings) }
-                else { NotificationSettingsView(store: store) }
+            .navigationBarTitleDisplayMode(isTab ? .large : .inline)
+            .toolbar {
+                if !isTab {
+                    ToolbarItem(placement: .confirmationAction) { Button(role: .confirm) { dismiss() } }
+                }
             }
-            .task { await macSettings.load() }
+            .navigationDestination(for: String.self) { page in
+                switch page {
+                case "about": AboutView()
+                case "whats-new": WhatsNewView(store: store).navigationBarTitleDisplayMode(.inline)
+                case "filament-library": FilamentLibraryView(store: store)
+                case "storage":
+                    List { LibrarySettingsSection() }
+                        .navigationTitle("Storage")
+                        .navigationBarTitleDisplayMode(.inline)
+                case "ai": AIDesignSettingsPage(model: macSettings)
+                case "printer-software": PrinterSoftwareSettingsPage(model: macSettings)
+                case "devices": DevicesSettingsPage(model: macSettings)
+                case "general": GeneralMacSettingsPage(model: macSettings)
+                case "help": helpAndDiagnosticsPage
+                default:
+                    if macSettings.settings?.isFull == true { MacNotificationSettings(model: macSettings) }
+                    else { NotificationSettingsView(store: store) }
+                }
+            }
+            .task { await macSettings.load(); app.library.refreshUsage() }
             .onChange(of: store.settingsChanges) { Task { await macSettings.load() } }
-            .refreshable { await macSettings.load(); await store.loadPrinters() }
+            .refreshable { await macSettings.load(); await store.loadPrinters(); app.library.refreshUsage() }
         }
         #if DEBUG
         .task {
@@ -134,6 +219,36 @@ struct SettingsView: View {
             app.debugSettings = nil
         }
         #endif
+    }
+
+    private var helpAndDiagnosticsPage: some View {
+        List {
+            Section("Help") {
+                link(CounterpartIdentifiers.helpPage, SettingsLinkRow(symbol: "book.fill", tint: .blue, title: "Guide", detail: nil))
+                link(URL(string: "#scan", relativeTo: CounterpartIdentifiers.helpPage)!.absoluteURL,
+                     SettingsLinkRow(symbol: "cube.transparent.fill", tint: .indigo, title: "How scanning works", detail: nil))
+                link(URL(string: "#scan", relativeTo: CounterpartIdentifiers.helpPage)!.absoluteURL,
+                     SettingsLinkRow(symbol: "ruler.fill", tint: .teal, title: "Getting the size right", detail: "Measure the size that needs to fit"))
+                link(URL(string: "#privacy", relativeTo: CounterpartIdentifiers.helpPage)!.absoluteURL,
+                     SettingsLinkRow(symbol: "hand.raised.fill", tint: .blue, title: "Privacy", detail: nil))
+                link(URL(string: "#report", relativeTo: CounterpartIdentifiers.helpPage)!.absoluteURL,
+                     SettingsLinkRow(symbol: "exclamationmark.bubble.fill", tint: .orange, title: "Report a Problem", detail: nil))
+                link(CounterpartIdentifiers.scanRig,
+                     SettingsLinkRow(symbol: "rotate.3d.fill", tint: .filament, title: "Print the scan rig", detail: "By Kass 3D on MakerWorld. For casual photos, not professional equipment."))
+            }
+            Section {
+                ShareLink(item: DiagnosticsShare(store: store, cloud: app.cloud),
+                          preview: SharePreview(PhoneDiagnostics.fileName())) {
+                    SettingsRow(symbol: "stethoscope", tint: .gray, title: "Share Diagnostics…")
+                }
+                .foregroundStyle(.primary)
+                .accessibilityIdentifier("share-diagnostics")
+            } footer: {
+                Text("A ZIP of this \(deviceKind)'s connection, the scans kept on it, its recent errors and its picture trace, with codes, tokens, emails and addresses removed. Send it by Mail or with TestFlight feedback.")
+            }
+        }
+        .navigationTitle("Help & Diagnostics")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private var notificationSummary: String { app.cloud.alertsMessage }
