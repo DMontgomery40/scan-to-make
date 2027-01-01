@@ -26,6 +26,7 @@ final class ProjectGalleryTests: XCTestCase {
             let gallery = ProjectGallery(project: project)
             XCTAssertEqual(gallery.entries.map(\.id), expected.map { $0["id"] as! String }, name)
             if let photo = item["photoPicture"] as? String { XCTAssertEqual(project.photoPicture, photo, name) }
+            if item.keys.contains("picturePath") { XCTAssertEqual(project.picturePath, item["picturePath"] as? String, name) }
             if let locate = item["canLocate"] as? Bool { XCTAssertEqual(project.canLocate, locate, name) }
             for (entry, want) in zip(gallery.entries, expected) {
                 XCTAssertEqual(entry.kind.rawValue, want["kind"] as? String, name)
@@ -461,55 +462,5 @@ final class ProjectGalleryTests: XCTestCase {
                        "The picture didn’t come from your Mac, and your scan’s 3D model is too large a file to show on an iPhone.")
         XCTAssertEqual(ModelUnavailable.undrawable.line(.part, pictureToo: true, neverDrawn: true, device: "iPad"),
                        "Your Mac couldn’t draw a picture of this part, and this part’s 3D model couldn’t be shown on this iPad.")
-    }
-
-    func testShowcaseAddsInsideGalleryEntryAndPrefersStudioHeroPicture() throws {
-        let p = project([
-            "state": "ready",
-            "kind": "fit",
-            "picture": "pictures/part.png",
-            "current": [
-                "model": "current/model.stl",
-                "renders": ["current/renders/0-hero.png", "current/renders/exploded.png"],
-                "showcase": [
-                    "partCount": 3,
-                    "parts": [
-                        ["name": "Sun Gear", "color": "#E0653B", "material": "PLA", "sizeMm": [24.0, 24.0, 8.0]],
-                        ["name": "Ring Frame", "color": "#2C4975", "material": "PLA", "sizeMm": [64.0, 64.0, 10.0]],
-                    ],
-                    "estimatedGrams": 42.5,
-                    "hardware": ["2x M3x8 screws"],
-                    "mechanisms": ["rotary"],
-                    "tagline": "Three-gear fidget spinner with snap-in hub.",
-                    "howItWorks": ["Turn the rim to spin the planet gears."],
-                    "highlight": ["value": "3x", "label": "gear ratio"],
-                    "heroRender": "current/renders/0-hero.png",
-                    "explodedRender": "current/renders/exploded.png",
-                ],
-            ],
-        ])
-        XCTAssertEqual(p.picturePath, "renders/0-hero.png")
-        let gallery = ProjectGallery(project: p)
-        XCTAssertEqual(gallery.entries.map(\.kind), [.part, .inside])
-        let inside = try XCTUnwrap(gallery.entries.first { $0.kind == .inside })
-        XCTAssertEqual(inside.label, "Inside")
-        XCTAssertEqual(inside.drawing, .picture("renders/exploded.png"))
-        XCTAssertNil(inside.ar)
-        XCTAssertEqual(p.picture(for: inside), "renders/exploded.png")
-        XCTAssertEqual(p.still(for: inside), .picture("renders/exploded.png"))
-        XCTAssertEqual(p.current?.showcase?.highlight, .init(value: "3x", label: "gear ratio"))
-
-        // Unsafe explodedRender path is ignored
-        let unsafe = project([
-            "state": "ready",
-            "kind": "fit",
-            "current": [
-                "model": "current/model.stl",
-                "renders": [],
-                "showcase": ["partCount": 1, "parts": [], "explodedRender": "../secret.png", "heroRender": "/etc/passwd"],
-            ],
-        ])
-        XCTAssertEqual(ProjectGallery(project: unsafe).entries.map(\.kind), [.part])
-        XCTAssertNil(unsafe.picturePath)
     }
 }

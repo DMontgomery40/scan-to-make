@@ -173,11 +173,16 @@ export async function sealVersion(object: StmObject, dir: string, result: NonNul
       if (saved) { renders.push(saved); renderMap.set(path, saved); }
     }
     const showcase = result.showcase
-      ? {
-          ...result.showcase,
-          ...(result.showcase.heroRender ? {heroRender: renderMap.get(result.showcase.heroRender) ?? result.showcase.heroRender} : {}),
-          ...(result.showcase.explodedRender ? {explodedRender: renderMap.get(result.showcase.explodedRender) ?? result.showcase.explodedRender} : {}),
-        }
+      ? (() => {
+          const {heroRender, explodedRender, ...rest} = result.showcase;
+          const sealedHero = heroRender ? renderMap.get(heroRender) : undefined;
+          const sealedExploded = explodedRender ? renderMap.get(explodedRender) : undefined;
+          return {
+            ...rest,
+            ...(sealedHero ? {heroRender: sealedHero} : {}),
+            ...(sealedExploded ? {explodedRender: sealedExploded} : {}),
+          };
+        })()
       : undefined;
     let design = result.design;
     if (design) {

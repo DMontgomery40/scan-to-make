@@ -2,7 +2,7 @@ import { withDesktop, desktopButton, press, fillInput, chooseOption, sliceNow } 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { ar, canLocate, isPlacementSurface, gallery, partMesh, drawnColour, drawnParts, pictureFor, photoPicture, still, filePath, stageStill, pictureClock, PICTURE_PATIENCE_MS, NOT_DRAWN_LINE } from "../src/gallery";
+import { ar, canLocate, isPlacementSurface, gallery, partMesh, drawnColour, drawnParts, pictureFor, picturePath, photoPicture, still, filePath, stageStill, pictureClock, PICTURE_PATIENCE_MS, NOT_DRAWN_LINE } from "../src/gallery";
 import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ProjectPage, ProjectView } from "../src/ProjectView";
@@ -113,6 +113,7 @@ test("every client derives the same pictures from the shared gallery cases", () 
     const entries = gallery(item.project as Project);
     assert.deepEqual(entries.map((e) => e.id), item.entries.map((e: { id: string }) => e.id), item.name);
     if (item.photoPicture) assert.equal(photoPicture(item.project as Project), item.photoPicture, item.name);
+    if ("picturePath" in item) assert.equal(picturePath(item.project as Project) ?? null, item.picturePath, item.name);
     if (item.canLocate !== undefined) assert.equal(canLocate(item.project as Project), item.canLocate, item.name);
     entries.forEach((entry, index) => {
       const want = item.entries[index];
@@ -3790,35 +3791,4 @@ test("PrintSheet joins an in-flight slice when objects.cachedEstimate returns st
     const printBtn = [...page.querySelectorAll("button")].find((b) => b.textContent === "Print on Studio");
     assert.ok(printBtn && !printBtn.disabled, "reopening mid-slice should join and enable Print when ready");
   });
-});
-
-test("gallery adds Inside entry and picturePath prefers studio hero when showcase is present", async () => {
-  const { gallery, picturePath, still } = await import("../src/gallery.ts");
-  const withShowcase = {
-    ...project,
-    picture: "pictures/part.png",
-    current: {
-      model: "current/model.stl",
-      renders: ["current/renders/0-hero.png", "current/renders/exploded.png"],
-      showcase: {
-        partCount: 3,
-        parts: [{ name: "Sun Gear", color: "#E0653B", material: "PLA", sizeMm: [24, 24, 8] }],
-        estimatedGrams: 42.5,
-        hardware: ["2x M3x8 screws"],
-        mechanisms: ["rotary"],
-        tagline: "Three-gear spinner.",
-        howItWorks: ["Turn the ring."],
-        highlight: { value: "3x", label: "gear ratio" },
-        heroRender: "current/renders/0-hero.png",
-        explodedRender: "current/renders/exploded.png",
-      },
-    },
-  };
-  assert.equal(picturePath(withShowcase), "renders/0-hero.png");
-  const entries = gallery(withShowcase);
-  assert.deepEqual(entries.map((e) => e.kind), ["part", "inside"]);
-  const inside = entries[1]!;
-  assert.equal(inside.label, "Inside");
-  assert.deepEqual(inside.drawing, { picture: "renders/exploded.png" });
-  assert.deepEqual(still(withShowcase, inside), { picture: "renders/exploded.png" });
 });
