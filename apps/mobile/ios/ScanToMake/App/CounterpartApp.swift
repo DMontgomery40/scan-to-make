@@ -132,16 +132,16 @@ struct CounterpartApp: App {
                     .disabled(app.needsMac)
             }
             CommandMenu("View") {
-                Button("Projects") { app.route = .home }
+                Button("Projects") { app.requestedDestination = .projects }
                     .keyboardShortcut("1", modifiers: .command)
                     .disabled(app.needsMac)
-                Button("Printers") { app.route = .printers }
+                Button("Printers") { app.requestedDestination = .printers }
                     .keyboardShortcut("2", modifiers: .command)
                     .disabled(app.needsMac)
-                Button("Materials") { app.route = .materials }
+                Button("Materials") { app.requestedDestination = .materials }
                     .keyboardShortcut("3", modifiers: .command)
                     .disabled(app.needsMac)
-                Button("Settings") { app.route = .settings }
+                Button("Settings") { app.requestedDestination = .settings }
                     .keyboardShortcut("4", modifiers: .command)
                     .disabled(app.needsMac)
             }

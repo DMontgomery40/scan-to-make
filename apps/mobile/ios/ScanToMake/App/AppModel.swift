@@ -105,6 +105,8 @@ import CounterpartKit
     private(set) var onScreen: [String: Int] = [:]
     /// Which top-level tab is currently active; a retained project in an inactive tab must never suppress notifications.
     var activeDestination: WorkspaceDestination = .projects
+    /// Keyboard-shortcut destination switch (`⌘1`–`⌘4`) that preserves any retained project selection.
+    var requestedDestination: WorkspaceDestination?
     /// A sheet (New, Print, etc.) covers the page: a page under a sheet doesn't disappear, but isn't seen.
     var sheetUp = false
     /// The project whose page or Printing screen the person is looking at now, for `willPresent`.

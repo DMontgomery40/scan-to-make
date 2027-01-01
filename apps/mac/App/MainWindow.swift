@@ -443,6 +443,11 @@ private struct Sidebar: View {
             ProjectRow(object: object, selected: destination == .projects && model.selection == object.id)
                 .searchReason(model.searchReason(object, query: query), indent: 46)
                 .tag(object.id)
+                .simultaneousGesture(TapGesture().onEnded {
+                    newProject = nil
+                    destination = .projects
+                    model.selection = object.id
+                })
                 .contextMenu {
                     if object.words.printRunning && model.capabilities?.printControl == true {
                         let capabilities = model.printer(for: object)?.capabilities

@@ -123,6 +123,12 @@ struct ProjectsRoot: View {
             nav.apply(route)
             if extra != nil { nav.dismissSheet() }
         }
+        .onChange(of: app.requestedDestination, initial: true) { _, target in
+            guard let target else { return }
+            app.requestedDestination = nil
+            if extra == .whatsNew { extra = nil }
+            nav.selectDestination(target)
+        }
         .onChange(of: app.jump, initial: true) { _, jump in
             guard let jump else { return }
             app.jump = nil
