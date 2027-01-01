@@ -3,6 +3,7 @@ export interface QueuedChange {
   projectId: string;
   note: string;
   photos: string[];
+  reasoningEffort?: string;
   state: "queued" | "sending" | "uncertain";
   error?: string;
 }

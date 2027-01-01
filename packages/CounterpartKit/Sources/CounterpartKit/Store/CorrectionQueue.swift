@@ -36,9 +36,10 @@ public struct CorrectionQueue: Equatable, Sendable {
         /// Nil for a queue migrated from a version that did not save the time.
         public var atMs: Double?
         public var photos: [String]?
+        public var reasoningEffort: String?
         /// `id` goes to the Mac with the note, so a note it already has is never recorded twice.
-        public init(text: String, photos: [String]? = nil, atMs: Double? = Date().timeIntervalSince1970 * 1000, id: String = UUID().uuidString) {
-            self.id = id; self.text = text; self.photos = photos; self.atMs = atMs
+        public init(text: String, photos: [String]? = nil, reasoningEffort: String? = nil, atMs: Double? = Date().timeIntervalSince1970 * 1000, id: String = UUID().uuidString) {
+            self.id = id; self.text = text; self.photos = photos; self.reasoningEffort = reasoningEffort; self.atMs = atMs
         }
     }
     public private(set) var messages: [String: [Message]] = [:]
@@ -63,13 +64,15 @@ public struct CorrectionQueue: Equatable, Sendable {
     public mutating func retry(_ id: String) { failures[id] = nil }
     public func pending(_ id: String) -> String? { entries[id]?.joined(separator: "\n") }
     /// `messageId` when this note was already tried once: the saved copy keeps the id that try used.
-    public mutating func add(_ text: String, for id: String, photos: [String]? = nil, messageId: String? = nil) {
+    public mutating func add(_ text: String, for id: String, photos: [String]? = nil, messageId: String? = nil, reasoningEffort: String? = nil) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        messages[id, default: []].append(Message(text: text, photos: photos, id: messageId ?? UUID().uuidString))
+        messages[id, default: []].append(Message(text: text, photos: photos, reasoningEffort: reasoningEffort, id: messageId ?? UUID().uuidString))
     }
     /// The id to send with the note `due` returns.
     public func dueId(_ id: String) -> String? { messages[id]?.first?.id }
+    /// The optional reasoning effort override queued with the note `due` returns.
+    public func dueReasoningEffort(_ id: String) -> String? { messages[id]?.first?.reasoningEffort }
     /// Newly uploaded photos that have not already been claimed by an earlier local message.
     public func availablePhotos(_ project: Project) -> [String]? {
         guard let pending = project.pendingPhotos else { return nil }

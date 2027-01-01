@@ -405,6 +405,7 @@ private fun ModelAccessSettings(current: ModelPreference, changed: (ModelPrefere
     val scope = rememberCoroutineScope()
     var picking by remember { mutableStateOf(false) }
     var pickingEffort by remember { mutableStateOf(false) }
+    var editingApiKey by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
 
@@ -451,6 +452,13 @@ private fun ModelAccessSettings(current: ModelPreference, changed: (ModelPrefere
         }
         if (current.kind != "none") {
             SecondaryButton("Reasoning level: ${current.effortLabel}", Modifier.fillMaxWidth().testTag("ai-reasoning-effort"), enabled = !saving) { pickingEffort = true }
+        }
+        SecondaryButton(
+            if (current.kind == "api") "Change API key…" else "Use an API key (OpenRouter, Anthropic, OpenAI)…",
+            Modifier.fillMaxWidth().testTag("ai-api-key-button"),
+            enabled = !saving,
+        ) { editingApiKey = true }
+        if (current.kind != "none") {
             Text(when (current.check) {
                 "connected" -> "Connected"
                 "checking" -> "Checking…"
@@ -460,10 +468,85 @@ private fun ModelAccessSettings(current: ModelPreference, changed: (ModelPrefere
             SecondaryButton("Test connection", Modifier.fillMaxWidth(), enabled = !saving && current.check != "checking") {
                 save { companion.testAI(current.revision) }
             }
-            Text("Test sends a small request. Manage keys on your computer.", color = Palette.secondary, fontSize = 13.sp)
+            Text("Test sends a small request. API keys are saved only on your computer.", color = Palette.secondary, fontSize = 13.sp)
         }
         problem?.let { Text(it, color = Palette.failed, fontSize = 13.sp) }
     } }
+    if (editingApiKey) {
+        var provider by remember { mutableStateOf(if (current.kind == "api") (current.provider ?: "openrouter") else "openrouter") }
+        fun suggestedModel(p: String) = when (p) {
+            "anthropic" -> "claude-sonnet-4-6"
+            "openai" -> "gpt-5.4"
+            else -> "anthropic/claude-sonnet-4.6"
+        }
+        var modelName by remember { mutableStateOf(if (current.kind == "api") (current.model ?: suggestedModel(provider)) else suggestedModel(provider)) }
+        var apiKey by remember { mutableStateOf("") }
+        var apiEffort by remember { mutableStateOf(current.reasoningEffort) }
+        var localError by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { if (!saving) { apiKey = ""; editingApiKey = false } },
+            title = { Text("API Key") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val providers = listOf("openrouter" to "OpenRouter", "anthropic" to "Anthropic", "openai" to "OpenAI")
+                Segmented(
+                    options = providers.map { it.second },
+                    selected = providers.indexOfFirst { it.first == provider }.coerceAtLeast(0),
+                    enabled = !saving,
+                    tags = providers.map { "api-provider-${it.first}" },
+                ) { idx ->
+                    val old = provider
+                    val next = providers[idx].first
+                    provider = next
+                    if (modelName.isBlank() || modelName == suggestedModel(old)) modelName = suggestedModel(next)
+                }
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = { Text("API key") },
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth().testTag("api-key-field"),
+                )
+                OutlinedTextField(
+                    value = modelName,
+                    onValueChange = { modelName = it },
+                    label = { Text("Model") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("api-key-model"),
+                )
+                ReasoningEffortPicker(
+                    selected = apiEffort,
+                    enabled = !saving,
+                    tag = "api-key-effort",
+                    onSelect = { apiEffort = it },
+                )
+                Text("Sent over your paired connection and saved only on your computer.", color = Palette.secondary, fontSize = 12.sp)
+                localError?.let { Text(it, color = Palette.failed, fontSize = 13.sp) }
+            } },
+            confirmButton = {
+                TextButton(
+                    enabled = !saving && apiKey.isNotBlank() && modelName.isNotBlank(),
+                    onClick = {
+                        saving = true; localError = null
+                        val keyToSend = apiKey.trim()
+                        val modelToSend = modelName.trim()
+                        scope.launch {
+                            try {
+                                changed(ModelPreference.decode(companion.setAIApiKey(current.revision, provider, modelToSend, keyToSend, apiEffort)))
+                                apiKey = ""
+                                editingApiKey = false
+                            } catch (e: CancellationException) { throw e }
+                            catch (e: Exception) {
+                                localError = e.message ?: "Couldn't save the API key."
+                                try { changed(ModelPreference.decode(companion.settings())) } catch (_: Exception) {}
+                            } finally { saving = false }
+                        }
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = { TextButton(enabled = !saving, onClick = { apiKey = ""; editingApiKey = false }) { Text("Cancel") } },
+        )
+    }
     if (picking) AlertDialog(onDismissRequest = { picking = false },
         title = { Text("AI model jobs") },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) {

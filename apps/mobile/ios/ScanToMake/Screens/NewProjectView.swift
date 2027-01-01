@@ -32,6 +32,7 @@ struct NewObjectView: View {
     @State private var attached: Attached?
     @State private var scanUse: ScanUse?
     @State private var explicitPrinterId: String?
+    @State private var reasoningEffort = ""
     @State private var dimensionSource: DimensionSource = .lookup
     @State private var measuredLongest = ""
     @State private var measuredMiddle = ""
@@ -212,6 +213,9 @@ struct NewObjectView: View {
                         Text("Your Mac will get the designer’s file and keep its credit.").font(.footnote).foregroundStyle(.secondary)
                     }
                     targetPrinterSection.disabled(seededCreated != nil)
+                    if scanUse != .later {
+                        reasoningEffortSection.disabled(seededCreated != nil)
+                    }
                     Text(seed == nil ? "Show it" : "Add photos").font(.headline)
                     if seed == nil {
                         // One way to scan: walking round it and the scan rig are the same capture.
@@ -766,6 +770,21 @@ struct NewObjectView: View {
 
     /// Send: the project is made at once and its page opens; its files follow while it shows Sending.
     /// Everything the send needs is captured now: this sheet is gone by the time the files go.
+    private var reasoningEffortSection: some View {
+        HStack {
+            Label("Reasoning level", systemImage: "slider.horizontal.3").font(.subheadline.weight(.medium))
+            Spacer()
+            Picker("Reasoning level", selection: $reasoningEffort) {
+                ForEach(SettingsSchema.reasoningEfforts, id: \.value) { Text($0.label).tag($0.value) }
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .accessibilityIdentifier("new-reasoning-effort")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .glassEffect(.regular, in: .rect(cornerRadius: 16))
+    }
+
     private func make() async {
         guard canSend else {
             askedForDescription = true
@@ -775,6 +794,7 @@ struct NewObjectView: View {
             return
         }
         describing = false
+        let effort = reasoningEffort.isEmpty ? nil : reasoningEffort
         if let seed, let scanUse, scanUse != .later {
             await run("make") {
                 if let unsupported = makeFromScanPrinterProblem {
@@ -793,7 +813,7 @@ struct NewObjectView: View {
                     seededCreated = made
                 } else {
                     let createTicket = store.startRequest()
-                    do { made = try await store.mac.makeFromScan(seed.id, kind: scanUse.rawValue, instructions: typedInstructions, fit: fitChoice, destinationId: makeFromScanDestinationId, deferStart: deferred) }
+                    do { made = try await store.mac.makeFromScan(seed.id, kind: scanUse.rawValue, instructions: typedInstructions, fit: fitChoice, destinationId: makeFromScanDestinationId, deferStart: deferred, reasoningEffort: deferred ? nil : effort) }
                     catch let failure as CompanionError where failure.code == "not-found" || failure.code == "method-not-allowed" {
                         // A Mac from before this route: the action stays offered, and says how to get it.
                         throw CompanionError(code: "needs-update", message: "Update Counterpart on your Mac to make something else from a scan you already have.")
@@ -808,7 +828,7 @@ struct NewObjectView: View {
                 let needsStart = made.state == .new || ((made.state == .touchingUp || made.state == .failed) && made.scan == nil)
                 if deferred && needsStart {
                     let startTicket = store.startRequest()
-                    made = try await store.mac.start(made.id)
+                    made = try await store.mac.start(made.id, reasoningEffort: effort)
                     store.replace(made, ticket: startTicket)
                 }
                 seededCreated = nil
@@ -835,7 +855,7 @@ struct NewObjectView: View {
             await store.sendAfterUpload(object.id) { [store] in
                 guard store.requestIsCurrent(ticket) else { return }
                 let sendTicket = store.startRequest()
-                store.replace(try await mac.sendProject(object.id, photos: chosen), ticket: sendTicket)
+                store.replace(try await mac.sendProject(object.id, photos: chosen, reasoningEffort: effort), ticket: sendTicket)
             }
         }
     }

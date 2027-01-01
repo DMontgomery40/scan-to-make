@@ -468,8 +468,8 @@ export function createControlDispatcher(services: ControlServices) {
               return {...receipt, object: local(receipt.object)};
             }
             if (method === 'objects.correct') {
-              const {id, note, photos, photoNames, messageId} = parameters[method].parse(raw);
-              return {object: local(await objects.correct(id, note, photos, photoNames, messageId))};
+              const {id, note, photos, photoNames, messageId, reasoningEffort} = parameters[method].parse(raw);
+              return {object: local(await objects.correct(id, note, photos, photoNames, messageId, reasoningEffort))};
             }
             if (method === 'objects.selectPlate') {
               const {id, fileIndex, plateIndex} = parameters[method].parse(raw);

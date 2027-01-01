@@ -7,14 +7,24 @@ import {RuntimeSettings} from '../dist/runtime-settings.js';
 import {tempDir} from './support/temp.mjs';
 const claimantId=randomUUID();
 
-async function fixture(t) {
+async function fixture(t, options = {}) {
   const root=await tempDir('stm-runtime-settings-');
   t.after(()=>rm(root,{recursive:true,force:true}));
-  const ai=await ModelAccessService.open(root,async()=>({exitCode:0,stdout:'{"ok":true}'}));
+  const stored = [];
+  const credentials = options.credentials ?? {
+    async store(choice, secret) {
+      const bound = {...choice, keychainRef: randomUUID()};
+      stored.push({choice: bound, secret});
+      return bound;
+    },
+    async remove() {},
+  };
+  const launches = [];
+  const ai=await ModelAccessService.open(root,async(choice,args)=>{launches.push({choice,args});return {exitCode:0,stdout:args[0]==='project'?'{"toolCalls":0,"seconds":1}':'{"ok":true}'};},{credentials});
   t.after(()=>ai.close());
   let now=1000;const events=[];
   const service=new RuntimeSettings({modelAccess:ai,now:()=>now,emit:async event=>events.push(event)});
-  return {ai,service,events,advance:ms=>{now+=ms;}};
+  return {ai,service,events,stored,launches,advance:ms=>{now+=ms;}};
 }
 test('phone AI projection excludes credentials/references and reuses exact revision checks',async t=>{
   const {ai,service}=await fixture(t);
@@ -38,6 +48,26 @@ test('phone AI projection excludes credentials/references and reuses exact revis
   service.testAI(ai.get().revision);
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(service.snapshot().ai.check.state,'connected');
+});
+
+test('phone API key setup stores secret through helper, hides key/ref, and projectWorker accepts per-pass reasoningEffort override',async t=>{
+  const {ai,service,stored,launches}=await fixture(t);
+  const rev = service.snapshot().ai.revision;
+  await service.setAIApiKey({expectedRevision:rev,provider:'openrouter',model:'anthropic/claude-sonnet-4.6',apiKey:'sk-or-test-123',reasoningEffort:'medium'});
+  assert.equal(stored.length,1);
+  assert.equal(stored[0].secret,'sk-or-test-123');
+  const snap = service.snapshot().ai;
+  assert.deepEqual(snap.choice,{kind:'api',provider:'openrouter',model:'anthropic/claude-sonnet-4.6',reasoningEffort:'medium'});
+  assert(!JSON.stringify(snap).includes('sk-or-test-123'));
+  assert(!JSON.stringify(snap).includes(stored[0].choice.keychainRef));
+  // Per-pass reasoning override overrides choice for that pass only, without changing saved settings.
+  const worker = ai.projectWorker('xhigh');
+  await worker({args:[],cwd:'/tmp',mcpConfig:{mcpServers:{}},redactionEnv:{}},{timeoutMs:5000});
+  assert.equal(launches.at(-1).choice.reasoningEffort,'xhigh');
+  assert.equal(ai.get().choice.reasoningEffort,'medium');
+  // Saving a new API key with Default (omitted reasoningEffort) clears the previous reasoning level instead of inheriting it.
+  await service.setAIApiKey({expectedRevision:snap.revision,provider:'openrouter',model:'openai/gpt-5.4',apiKey:'sk-or-test-456'});
+  assert.equal(service.snapshot().ai.choice.reasoningEffort,undefined);
 });
 test('Fusion is app-owned, claimed once and completion is bound to the current request',async t=>{
   const {service,events,advance}=await fixture(t);
@@ -142,6 +172,17 @@ test('real server and local socket bridge preserve CAS, permissions and Mac-only
   assert.equal((await request('/v1/settings/ai/test','POST',{revision},readOnly)).status,403);
   assert.equal((await request('/v1/settings/ai/test','POST',{revision})).status,409);
   assert.equal((await request('/v1/settings/ai/test','POST',{revision:ai.get().revision})).status,200);
+  // Phone API key endpoint: requires write scope, checks CAS, rejects whitespace keys, hides secret/keychainRef.
+  const apiPayload={expectedRevision:ai.get().revision,provider:'openrouter',model:'anthropic/claude-sonnet-4.6',apiKey:'sk-or-v1-secret-test'};
+  assert.equal((await request('/v1/settings/ai/api-key','POST',apiPayload,readOnly)).status,403);
+  assert.equal((await request('/v1/settings/ai/api-key','POST',{...apiPayload,apiKey:'bad key with spaces'})).status,400);
+  assert.equal((await request('/v1/settings/ai/api-key','POST',{...apiPayload,expectedRevision:revision})).status,409);
+  const apiSaved=await request('/v1/settings/ai/api-key','POST',apiPayload);
+  assert.equal(apiSaved.status,200);
+  assert.equal(apiSaved.body.settings.ai.choice.kind,'api');
+  assert.equal(apiSaved.body.settings.ai.choice.provider,'openrouter');
+  assert(!JSON.stringify(apiSaved.body).includes('sk-or-v1-secret-test'));
+  assert(!JSON.stringify(apiSaved.body).includes('keychainRef'));
   await dispatch('fusion.report',{installed:true,configured:false,running:false});
   assert.equal((await request('/v1/settings/fusion/setup','POST',{},readOnly)).status,403);
   assert.equal((await request('/v1/settings/fusion/setup','POST',{})).status,200);

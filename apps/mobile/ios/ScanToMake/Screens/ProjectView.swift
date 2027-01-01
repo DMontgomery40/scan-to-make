@@ -31,6 +31,7 @@ struct ProjectView: View {
     private var earlierShown: Bool { viewingDesign != nil }
     @State private var section = ProjectSection.result
     @State private var note = ""
+    @State private var changeReasoningEffort = ""
     @State private var attempts = NoteAttempts()
     @State private var showingSettings = false
     @State private var choosingModelFiles = false
@@ -1420,6 +1421,27 @@ struct ProjectView: View {
                                     .submitLabel(.send)
                                     .onSubmit { sendNote(object) }
                                     .accessibilityIdentifier("ask-for-changes")
+                                // Per-send reasoning level override for this change request.
+                                Menu {
+                                    Picker("Reasoning level", selection: $changeReasoningEffort) {
+                                        ForEach(SettingsSchema.reasoningEfforts, id: \.value) { Text($0.label).tag($0.value) }
+                                    }
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "slider.horizontal.3")
+                                        if !changeReasoningEffort.isEmpty {
+                                            Text(SettingsSchema.reasoningEffortLabel(changeReasoningEffort))
+                                                .font(.caption2.weight(.semibold))
+                                        }
+                                    }
+                                    .foregroundStyle(changeReasoningEffort.isEmpty ? Color.secondary : Color.accentColor)
+                                    .frame(minWidth: barEdge != nil ? 44 : nil, minHeight: barEdge != nil ? 44 : nil)
+                                    .contentShape(.rect)
+                                }
+                                .disabled(working || away)
+                                .accessibilityLabel("Reasoning level")
+                                .accessibilityValue(SettingsSchema.reasoningEffortLabel(changeReasoningEffort))
+                                .accessibilityIdentifier("change-reasoning-effort")
                                 // Photos of the part or caliper measurements go with the next change (library or camera).
                                 Menu {
                                     Button("Choose Photos", systemImage: "photo.on.rectangle") { attach(object, camera: false) }
@@ -1488,33 +1510,34 @@ struct ProjectView: View {
         writing = false
         // One id for this note across every try, so the Mac never records it twice.
         let photoNames = store.corrections.availablePhotos(object)
+        let effort = changeReasoningEffort.isEmpty ? nil : changeReasoningEffort
         let messageId = attempts.id(for: text, photos: photoNames ?? [], in: object.id)
         if away {
             // The change is kept on this phone and sent, once, when the Mac answers (the same queue as a busy pass).
-            store.queue(note: text, for: object.id, messageId: messageId)
+            store.queue(note: text, for: object.id, messageId: messageId, reasoningEffort: effort)
             attempts.settled(object.id)
-            note = ""
+            note = ""; changeReasoningEffort = ""
             notice = "Your change is saved on this phone. It goes to your Mac when it answers."
             return
         }
         if object.changesWait {
             // The Mac takes changes between passes; this one is sent the moment the pass ends.
-            store.queue(note: text, for: object.id, messageId: messageId)
+            store.queue(note: text, for: object.id, messageId: messageId, reasoningEffort: effort)
             attempts.settled(object.id)
-            note = ""
+            note = ""; changeReasoningEffort = ""
             return
         }
         act {
             do {
-                let next = try await store.mac.correct(object.id, text, photoNames: photoNames, messageId: messageId)
+                let next = try await store.mac.correct(object.id, text, photoNames: photoNames, messageId: messageId, reasoningEffort: effort)
                 store.corrections.sent(text, for: object.id)
                 attempts.settled(object.id)
-                note = ""; section = .activity
+                note = ""; changeReasoningEffort = ""; section = .activity
                 return next
             } catch let failure as CompanionError where CorrectionQueue.waits(failure) {
-                store.queue(note: text, for: object.id, messageId: messageId)
+                store.queue(note: text, for: object.id, messageId: messageId, reasoningEffort: effort)
                 attempts.settled(object.id)
-                note = ""
+                note = ""; changeReasoningEffort = ""
                 return nil
             }
         }

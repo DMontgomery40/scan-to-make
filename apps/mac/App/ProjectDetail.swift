@@ -19,6 +19,7 @@ struct ProjectDetail: View {
     private var viewingDesign: String? { object.otherDesign(chosenDesign) }
     private var stageObject: Project { object.showingDesign(viewingDesign) }
     @State private var note = ""
+    @State private var reasoningEffort = ""
     @State private var showingSettings = false
     @State private var choosingModelFiles = false
     @State private var renaming = false
@@ -634,6 +635,24 @@ struct ProjectDetail: View {
                             .textFieldStyle(.plain).focused($noteFocused)
                             .onSubmit(send)
                             .disabled(!canCorrect)
+                        Menu {
+                            Picker("Reasoning level", selection: $reasoningEffort) {
+                                ForEach(SettingsSchema.reasoningEfforts, id: \.value) { Text($0.label).tag($0.value) }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "slider.horizontal.3").font(.callout)
+                                if !reasoningEffort.isEmpty {
+                                    Text(SettingsSchema.reasoningEffortLabel(reasoningEffort)).font(.caption.weight(.semibold))
+                                }
+                            }
+                            .foregroundStyle(reasoningEffort.isEmpty ? Color.secondary : Color.filament)
+                        }
+                        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                        .disabled(!canCorrect)
+                        .help("Reasoning level: \(SettingsSchema.reasoningEffortLabel(reasoningEffort))")
+                        .accessibilityLabel("Reasoning level")
+                        .accessibilityIdentifier("change-reasoning-effort")
                         if takesPhotos {
                             Button(action: choosePhotos) {
                                 Image(systemName: "photo.badge.plus").font(.title3).foregroundStyle(.secondary)
@@ -690,8 +709,11 @@ struct ProjectDetail: View {
         let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canCorrect, !text.isEmpty || !photos.isEmpty else { return }
         let sent = photos
+        let effort = reasoningEffort.isEmpty ? nil : reasoningEffort
         Task {
-            if await model.requestChanges(object.id, note: text, photos: sent) { note = ""; photos = [] }
+            if await model.requestChanges(object.id, note: text, photos: sent, reasoningEffort: effort) {
+                note = ""; photos = []; reasoningEffort = ""
+            }
         }
     }
 }

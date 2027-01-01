@@ -589,6 +589,7 @@ function NewProject({
     return () => { mountedRef.current = false; };
   }, []);
   const [inputs, setInputs] = useState<PickedInput[]>([]);
+  const [reasoningEffort, setReasoningEffort] = useState<string>("");
   const [error, setError] = useState("");
   const defaultListedId =
     (defaultDestinationId && printers.some((p) => p.id === defaultDestinationId)
@@ -616,6 +617,24 @@ function NewProject({
             {printerOptionLabel(p)}
           </option>
         ))}
+      </select>
+    </label>
+  );
+  const reasoningEffortField = (
+    <label className="field">
+      Reasoning level
+      <select
+        aria-label="Reasoning level"
+        data-testid="new-project-reasoning-effort"
+        value={reasoningEffort}
+        disabled={!!draft || !!seededDraft || seedSubmitting}
+        onChange={(e) => setReasoningEffort(e.target.value)}
+      >
+        <option value="">Default</option>
+        <option value="low">Low</option>
+        <option value="medium">Medium</option>
+        <option value="high">High</option>
+        <option value="xhigh">Extra high</option>
       </select>
     </label>
   );
@@ -718,6 +737,7 @@ function NewProject({
           </div>
         )}
         {targetPrinterField}
+        {reasoningEffortField}
         <p className="muted">
           {scanUse ? "Your computer copies this scan, its photos and its checked sizes into a new project. The project it came from stays as it is."
             : "Choose what this scan becomes, then add anything your computer should know."}
@@ -754,7 +774,7 @@ function NewProject({
                 } else {
                   const created = await call<{ object: Project }>(
                     "objects.makeFromScan",
-                    makeFromScanParams(seed.id, scanUse!, instructions, fitChoice, targetToSend, deferred),
+                    makeFromScanParams(seed.id, scanUse!, instructions, fitChoice, targetToSend, deferred, deferred ? undefined : (reasoningEffort || undefined)),
                   );
                   object = created.object;
                   if (deferred) setSeededDraft(object);
@@ -779,7 +799,10 @@ function NewProject({
                   finalObject.state === "new" ||
                   ((finalObject.state === "touching-up" || finalObject.state === "failed") && !finalObject.scan);
                 if (deferred && needsStart) {
-                  const started = await call<{ object: Project }>("objects.start", { id: object.id });
+                  const started = await call<{ object: Project }>("objects.start", {
+                    id: object.id,
+                    ...(reasoningEffort ? { reasoningEffort } : {}),
+                  });
                   finalObject = started.object;
                 }
                 setSeededDraft(undefined);
@@ -867,6 +890,7 @@ function NewProject({
         </label>
       )}
       {targetPrinterField}
+      {reasoningEffortField}
       <p className="muted">
         Photos and originals stay with this project. Use your paired phone to
         scan an object.
@@ -949,6 +973,7 @@ function NewProject({
             try {
               const r = await call<{ object: Project }>("objects.start", {
                 id: p.id,
+                ...(reasoningEffort ? { reasoningEffort } : {}),
               });
               onCreated(r.object);
             } catch (e) {

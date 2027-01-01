@@ -30,6 +30,7 @@ struct NewProjectPane: View {
     /// A fit's exact size, as the iPhone's seeded sheet asks it: starts on "Use scan", the thing it must fit.
     @State private var fitChoice = FitChoice()
     @State private var explicitPrinterId: String?
+    @State private var reasoningEffort = ""
 
     init(model: ObjectsModel, draft: NewProjectDraft, close: @escaping () -> Void) {
         self.model = model
@@ -85,6 +86,7 @@ struct NewProjectPane: View {
                     }
                     if let link { LinkCard(url: link) }
                     targetPrinterSection
+                    reasoningEffortSection
                     if !available {
                         Label(ObjectsModel.createUnavailable, systemImage: "iphone").font(.callout).foregroundStyle(.secondary)
                     }
@@ -375,6 +377,21 @@ struct NewProjectPane: View {
         }
     }
 
+    private var reasoningEffortSection: some View {
+        HStack {
+            Label("Reasoning level", systemImage: "slider.horizontal.3").font(.callout.weight(.medium))
+            Spacer()
+            Picker("Reasoning level", selection: $reasoningEffort) {
+                ForEach(SettingsSchema.reasoningEfforts, id: \.value) { Text($0.label).tag($0.value) }
+            }
+            .pickerStyle(.menu).labelsHidden().fixedSize()
+            .disabled(starting)
+            .accessibilityIdentifier("new-project-reasoning-effort")
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .glassEffect(.regular, in: .rect(cornerRadius: 16))
+    }
+
     private func start() {
         starting = true
         problem = nil
@@ -386,14 +403,15 @@ struct NewProjectPane: View {
             return
         }
         let targetPrinter = plan.createDestinationId ?? plan.fallbackSelectPrinterId
+        let effort = reasoningEffort.isEmpty ? nil : reasoningEffort
         Task {
             if let seed, let scanUse {
-                problem = await model.makeFromScan(seed.id, kind: scanUse, instructions: request, fit: fitChoice.fit, destinationId: plan.createDestinationId, photos: seedPhotos)
+                problem = await model.makeFromScan(seed.id, kind: scanUse, instructions: request, fit: fitChoice.fit, destinationId: plan.createDestinationId, photos: seedPhotos, reasoningEffort: effort)
             } else if let link {
                 problem = await model.startProject(instructions: ModelLink.words(in: request, without: link), files: files, kind: "published",
-                                                   url: link.absoluteString, destinationId: targetPrinter)
+                                                   url: link.absoluteString, destinationId: targetPrinter, reasoningEffort: effort)
             } else {
-                problem = await model.startProject(instructions: request, files: files, kind: kind, destinationId: targetPrinter)
+                problem = await model.startProject(instructions: request, files: files, kind: kind, destinationId: targetPrinter, reasoningEffort: effort)
             }
             starting = false
             if problem == nil { close() }

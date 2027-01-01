@@ -79,6 +79,7 @@ export function useChangeQueue(
           // The queued change's own id: the companion records a note once per id, so a retry after an uncertain
           // send cannot become a second message.
           messageId: item.id,
+          ...(item.reasoningEffort ? { reasoningEffort: item.reasoningEffort } : {}),
         });
         await save((q) => q.filter((x) => x.id !== item.id));
       } catch (e) {
@@ -100,11 +101,11 @@ export function useChangeQueue(
     queue,
     error,
     loaded,
-    enqueue: async (projectId: string, note: string, photos: string[]) => {
+    enqueue: async (projectId: string, note: string, photos: string[], reasoningEffort?: string) => {
       if (!loaded) throw new Error("Saved changes have not loaded yet.");
       await save((q) => [
         ...q,
-        { id: crypto.randomUUID(), projectId, note, photos, state: "queued" },
+        { id: crypto.randomUUID(), projectId, note, photos, ...(reasoningEffort ? { reasoningEffort } : {}), state: "queued" },
       ]);
     },
     discard: (id: string) => save((q) => q.filter((x) => x.id !== id)),

@@ -542,6 +542,15 @@ export const PhoneAIChangeSchema = z.union([
     reasoningEffort: ReasoningEffortSchema.nullable(),
   }),
 ]);
+/** Paired phone API key save: sent over pinned TLS, persisted only in the computer's Keychain / Secret Service. */
+export const PhoneAIApiKeySchema = z.strictObject({
+  expectedRevision: z.uuid(),
+  provider: z.enum(['anthropic', 'openai', 'openrouter']),
+  model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/),
+  apiKey: z.string().min(1).max(16384).refine(value => !/[\s\u0000-\u001f\u007f]/.test(value), 'Invalid API key'),
+  reasoningEffort: ReasoningEffortSchema.optional(),
+});
+export type PhoneAIApiKey = z.infer<typeof PhoneAIApiKeySchema>;
 export const CompanionSettingsPatchSchema = z.strictObject({
   milestones: MilestonesSchema.optional(),
   ai: PhoneAIChangeSchema.optional(),

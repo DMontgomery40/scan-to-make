@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
-import {PhoneAIChangeSchema} from '@scan-to-make/contracts/counterpart';
+import {PhoneAIApiKeySchema,PhoneAIChangeSchema} from '@scan-to-make/contracts/counterpart';
 import type {EventDraft} from './printing/monitor.js';
 import {ControlFailure} from './local-control-protocol.js';
 import type {ModelAccessService} from './model-access.js';
@@ -37,6 +37,11 @@ export class RuntimeSettings {
     if(!this.deps.modelAccess)throw new ControlFailure('unavailable','Open AI settings on your Mac to configure model access.');
     if('choice' in input) await this.deps.modelAccess.set(input.expectedRevision,input.choice);
     else await this.deps.modelAccess.setReasoningEffort(input.expectedRevision,input.reasoningEffort);
+  }
+  async setAIApiKey(raw:unknown) {
+    const input=PhoneAIApiKeySchema.parse(raw);
+    if(!this.deps.modelAccess)throw new ControlFailure('unavailable','Open AI settings on your Mac to configure model access.');
+    await this.deps.modelAccess.setApiKey(input.expectedRevision,input);
   }
   testAI(revision:string) {
     if(!this.deps.modelAccess)throw new ControlFailure('unavailable','Open AI settings on your Mac to configure model access.');

@@ -26,14 +26,14 @@ fn stdin_json() -> Result<Value, &'static str> {
 
 /// stdin {choice, secret} → {choice} bound to a fresh reference. The secret is
 /// validated, stored with the exact choice, and never echoed.
-fn store_credential(store: &dyn CredentialStore) -> Result<Value, String> {
+fn store_credential(store: &dyn CredentialStore, interactive: bool) -> Result<Value, String> {
     let input = stdin_json()?;
     let object = input.as_object().filter(|o| o.len() == 2).ok_or(CredentialError::Invalid.message())?;
     let choice = object.get("choice").and_then(|c| choice::Choice::from_value(c).ok()).ok_or(CredentialError::Invalid.message())?;
     let secret = object.get("secret").and_then(Value::as_str).ok_or(CredentialError::Invalid.message())?;
     let reference = uuid::Uuid::new_v4().hyphenated().to_string();
     let bound = choice.with_reference(&reference).map_err(|_| "Only API and endpoint choices take a saved key".to_owned())?;
-    store.save(&bound, secret, true).map_err(|e| e.message().to_owned())?;
+    store.save(&bound, secret, interactive).map_err(|e| e.message().to_owned())?;
     Ok(json!({"choice": bound.to_value()}))
 }
 
@@ -54,10 +54,11 @@ fn run(args: Vec<String>) -> i32 {
     if words.first() == Some(&"--model-worker") {
         return worker::main(args[1..].to_vec(), &SecretService);
     }
-    if let ["credentials", action] = words.as_slice() {
+    if let [cmd @ ("credentials" | "--model-credentials"), action] = words.as_slice() {
         unsafe { libc::umask(0o077) };
+        let interactive = *cmd == "credentials";
         let result = match *action {
-            "store" => store_credential(&SecretService),
+            "store" => store_credential(&SecretService, interactive),
             "remove" => remove_credential(&SecretService),
             _ => Err("Usage: counterpart-host credentials store|remove".into()),
         };

@@ -576,6 +576,7 @@ export function ProjectPage({
   const waits = !!earlier;
   const [note, setNote] = useState("");
   const [attached, setAttached] = useState<string[]>([]);
+  const [changeEffort, setChangeEffort] = useState<string>("");
   const [print, setPrint] = useState(false);
   const [settings, setSettings] = useState(false);
   const [camera, setCamera] = useState(false);
@@ -1021,6 +1022,21 @@ export function ProjectPage({
                     onChange={(e) => setNote(e.target.value)}
                   />
                 </label>
+                <label className="field">
+                  Reasoning level
+                  <select
+                    aria-label="Reasoning level"
+                    data-testid="change-reasoning-effort"
+                    value={changeEffort}
+                    onChange={(e) => setChangeEffort(e.target.value)}
+                  >
+                    <option value="">Default</option>
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high">High</option>
+                    <option value="xhigh">Extra high</option>
+                  </select>
+                </label>
                 <div className="actions">
                   <Action
                     run={async () => {
@@ -1036,10 +1052,12 @@ export function ProjectPage({
                     className="primary"
                     disabled={!!earlier || !note.trim() || uncertain || !changes.loaded}
                     run={async () => {
+                      const effort = changeEffort || undefined;
                       if (active) {
-                        await changes.enqueue(p.id, note.trim(), attached);
+                        await changes.enqueue(p.id, note.trim(), attached, effort);
                         setNote("");
                         setAttached([]);
+                        setChangeEffort("");
                         return;
                       }
                       try {
@@ -1050,10 +1068,12 @@ export function ProjectPage({
                           note: note.trim(),
                           photoNames: attached,
                           messageId: sending.id,
+                          ...(effort ? { reasoningEffort: effort } : {}),
                         });
                         attempt.current = undefined;
                         setNote("");
                         setAttached([]);
+                        setChangeEffort("");
                       } catch (e) {
                         setUncertain(true);
                         throw e;

@@ -95,6 +95,9 @@ protocol ObjectsCompanion: Sendable {
     func refreshPlacement(_ id: String, versionId: String?) async throws -> Project
     /// Make something else from this scan (`objects.makeFromScan`, design §3.3).
     func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit?, destinationId: String?, photos: [URL]) async throws -> Project
+    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit?, destinationId: String?, photos: [URL], reasoningEffort: String?) async throws -> Project
+    func start(_ id: String, reasoningEffort: String?) async throws -> Project
+    func correct(_ id: String, note: String, photos: [String], photoNames: [String]?, messageId: String?, reasoningEffort: String?) async throws -> Project
 }
 
 extension ObjectsCompanion {
@@ -107,6 +110,15 @@ extension ObjectsCompanion {
     func printerFilaments(destinationId: String) async throws -> LoadedSpools { throw ControlClientError.unavailable }
     func setPrinterSlot(destinationId: String, amsId: Int?, trayId: Int?, external: Bool, nozzle: String?, libraryFilamentId: String?, clear: Bool) async throws -> LoadedSpools? { throw ControlClientError.unavailable }
     func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit?, destinationId: String?, photos: [URL]) async throws -> Project { throw ControlClientError.unavailable }
+    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit?, destinationId: String?, photos: [URL], reasoningEffort: String?) async throws -> Project {
+        try await makeFromScan(id, kind: kind, instructions: instructions, fit: fit, destinationId: destinationId, photos: photos)
+    }
+    func start(_ id: String, reasoningEffort: String?) async throws -> Project { try await start(id) }
+    func correct(_ id: String, note: String, photos: [String], photoNames: [String]?, messageId: String?, reasoningEffort: String?) async throws -> Project {
+        if let messageId { return try await correct(id, note: note, photos: photos, photoNames: photoNames, messageId: messageId) }
+        if let photoNames { return try await correct(id, note: note, photos: photos, photoNames: photoNames) }
+        return try await correct(id, note: note, photos: photos)
+    }
 }
 
 extension ObjectsCompanion {
@@ -227,8 +239,11 @@ struct SocketObjects: ObjectsCompanion {
         try await ControlClient(socketPath: path).locateObject(id, versionId: versionId)
     }
     func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit?, destinationId: String?, photos: [URL]) async throws -> Project {
+        try await makeFromScan(id, kind: kind, instructions: instructions, fit: fit, destinationId: destinationId, photos: photos, reasoningEffort: nil)
+    }
+    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit?, destinationId: String?, photos: [URL], reasoningEffort: String?) async throws -> Project {
         try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "objects.makeFromScan"))
-            .makeFromScanObject(id, kind: kind, instructions: instructions, fit: fit, destinationId: destinationId, photos: photos.map(\.path))
+            .makeFromScanObject(id, kind: kind, instructions: instructions, fit: fit, destinationId: destinationId, photos: photos.map(\.path), reasoningEffort: reasoningEffort)
     }
     func fusionAvailable() async -> Bool {
         guard let state = try? await ControlClient(socketPath: path).companionSettings().fusion?.state else { return false }
@@ -249,6 +264,9 @@ struct SocketObjects: ObjectsCompanion {
     func correct(_ id: String, note: String, photos: [String], photoNames: [String]?, messageId: String) async throws -> Project {
         try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "objects.correct")).correctObject(id, note: note, photos: photos, photoNames: photoNames, messageId: messageId)
     }
+    func correct(_ id: String, note: String, photos: [String], photoNames: [String]?, messageId: String?, reasoningEffort: String?) async throws -> Project {
+        try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "objects.correct")).correctObject(id, note: note, photos: photos, photoNames: photoNames, messageId: messageId, reasoningEffort: reasoningEffort)
+    }
     func answerCloseup(_ id: String, bestGuess: Bool) async throws -> Project { try await ControlClient(socketPath:path).answerCloseup(id, bestGuess:bestGuess) }
     func answerSizes(_ id: String, sizes: [AskSizesForm.Answer]) async throws -> Project { try await ControlClient(socketPath:path).answerSizes(id, sizes: sizes) }
     func print(_ id: String, checked: Bool) async throws -> Project {
@@ -261,6 +279,7 @@ struct SocketObjects: ObjectsCompanion {
         try await ControlClient(socketPath: path).startIncompleteCapture(id, capture: capture)
     }
     func start(_ id: String) async throws -> Project { try await ControlClient(socketPath:path).startObject(id) }
+    func start(_ id: String, reasoningEffort: String?) async throws -> Project { try await ControlClient(socketPath:path).startObject(id, reasoningEffort: reasoningEffort) }
     func cancelPass(_ id: String) async throws -> Project { try await ControlClient(socketPath:path).cancelPass(id) }
     func delete(_ id: String) async throws { try await ControlClient(socketPath:path).deleteObject(id) }
     func spareFilaments() async throws -> [SpareFilament] { try await ControlClient(socketPath:path).spareFilaments() }
@@ -732,7 +751,7 @@ struct SocketObjects: ObjectsCompanion {
     /// in as photos; STL, 3MF and USDZ as the thing to copy. Returns one sentence when it didn't go through; the
     /// project is selected when it did. `kind` is only the person's own choice: with none, none is sent and the
     /// companion decides from the words and files (#867).
-    func startProject(instructions: String, files: [URL], kind: String? = nil, url: String? = nil, destinationId: String? = nil) async -> String? {
+    func startProject(instructions: String, files: [URL], kind: String? = nil, url: String? = nil, destinationId: String? = nil, reasoningEffort: String? = nil) async -> String? {
         if url != nil && capabilities?.publishedModels != true { return "Update Counterpart’s companion to get the designer’s model file." }
         guard capabilities?.objectsCreate == true else { return Self.createUnavailable }
         let text = String(instructions.trimmingCharacters(in:.whitespacesAndNewlines).prefix(4000))
@@ -758,7 +777,7 @@ struct SocketObjects: ObjectsCompanion {
                 if published && ["stl", "3mf"].contains(file.pathExtension.lowercased()) { kind = "model" }
                 object = try await companion.addFile(object.id, kind:kind, path:file.path)
             }
-            object = try await companion.start(object.id)
+            object = try await companion.start(object.id, reasoningEffort: reasoningEffort)
             readApplied = startRead()
             if let index = objects.firstIndex(where:{ $0.id == object.id }) { objects[index] = object } else { objects.insert(object, at:0) }
             selection = object.id
@@ -899,7 +918,7 @@ struct SocketObjects: ObjectsCompanion {
     /// Make something else from this scan (design §3.3): the new project appears at once, selected, saying its scan is
     /// being brought over. A fit sends how its exact size is settled (`fit`), as the iPhone does. Returns the problem in
     /// words, or nil.
-    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil, destinationId: String? = nil, photos: [URL] = []) async -> String? {
+    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil, destinationId: String? = nil, photos: [URL] = [], reasoningEffort: String? = nil) async -> String? {
         let requestedPrinter = destinationId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let resolvedPrinter = requestedPrinter.flatMap { printerCatalog?.resolved($0)?.id }
         if resolvedPrinter != nil && capabilities?.targetPrinterOnCreate != true {
@@ -909,7 +928,7 @@ struct SocketObjects: ObjectsCompanion {
             return "Update Counterpart to attach extra photos when making something else from a scan."
         }
         do {
-            let made = try await companion.makeFromScan(id, kind: kind, instructions: instructions, fit: kind == "fit" ? fit : nil, destinationId: resolvedPrinter, photos: photos)
+            let made = try await companion.makeFromScan(id, kind: kind, instructions: instructions, fit: kind == "fit" ? fit : nil, destinationId: resolvedPrinter, photos: photos, reasoningEffort: reasoningEffort)
             readApplied = startRead()
             objects.removeAll { $0.id == made.id }
             objects.insert(made, at: 0)
@@ -1033,23 +1052,23 @@ struct SocketObjects: ObjectsCompanion {
     }
 
     /// Copy evidence to the companion now, so a queued correction survives closing either app.
-    @discardableResult func requestChanges(_ id: String, note: String, photos: [URL] = []) async -> Bool {
+    @discardableResult func requestChanges(_ id: String, note: String, photos: [URL] = [], reasoningEffort: String? = nil) async -> Bool {
         guard let project = objects.first(where: { $0.id == id }), project.canAskForChanges, !working.contains(id) else { return false }
-        if !project.changesWait { return await perform(.correct, on: id, note: note, photos: photos) }
+        if !project.changesWait { return await perform(.correct, on: id, note: note, photos: photos, reasoningEffort: reasoningEffort) }
         operations.insert(id)
         defer {
             operations.remove(id)
             if let current = objects.first(where: { $0.id == id }) { sendQueuedNote(current) }
         }
-        return await queueChanges(id, note: note, photos: photos)
+        return await queueChanges(id, note: note, photos: photos, reasoningEffort: reasoningEffort)
     }
 
-    private func queueChanges(_ id: String, note: String, photos: [URL], messageId: String? = nil) async -> Bool {
+    private func queueChanges(_ id: String, note: String, photos: [URL], messageId: String? = nil, reasoningEffort: String? = nil) async -> Bool {
         do {
             var uploaded: [String] = []
             for photo in photos { uploaded.append(try await companion.addPhotoFile(id, path: photo.path, forMessage: true)) }
             let available = photos.isEmpty ? objects.first(where: { $0.id == id }).flatMap { corrections.availablePhotos($0) } : uploaded
-            corrections.add(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "See the photos I added." : note, for: id, photos: available, messageId: messageId)
+            corrections.add(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "See the photos I added." : note, for: id, photos: available, messageId: messageId, reasoningEffort: reasoningEffort)
             attempts.settled(id)
             if let project = objects.first(where: { $0.id == id }) { sendQueuedNote(project) }
             return true
@@ -1065,7 +1084,10 @@ struct SocketObjects: ObjectsCompanion {
             do {
                 let updated: Project
                 let photos = capabilities?.messagePhotos == true ? corrections.messages[project.id]?.first?.photos : nil
-                if capabilities?.messageIds == true, let messageId = corrections.dueId(project.id) {
+                let effort = corrections.dueReasoningEffort(project.id)
+                if effort != nil {
+                    updated = try await companion.correct(project.id, note: note, photos: [], photoNames: photos, messageId: capabilities?.messageIds == true ? corrections.dueId(project.id) : nil, reasoningEffort: effort)
+                } else if capabilities?.messageIds == true, let messageId = corrections.dueId(project.id) {
                     updated = try await companion.correct(project.id, note: note, photos: [], photoNames: photos, messageId: messageId)
                 } else if let photos {
                     updated = try await companion.correct(project.id, note: note, photoNames: photos)
@@ -1130,7 +1152,7 @@ struct SocketObjects: ObjectsCompanion {
         }
     }
 
-    @discardableResult func perform(_ action: ObjectAction, on id: String, note: String = "", photos: [URL] = []) async -> Bool {
+    @discardableResult func perform(_ action: ObjectAction, on id: String, note: String = "", photos: [URL] = [], reasoningEffort: String? = nil) async -> Bool {
         guard !working.contains(id) else { return false }
         operations.insert(id)
         defer { operations.remove(id) }
@@ -1148,7 +1170,10 @@ struct SocketObjects: ObjectsCompanion {
                 let names = capabilities?.messagePhotos == true && !held ? objects.first(where: { $0.id == id }).map { corrections.availablePhotos($0) ?? [] } : nil
                 // The id is the note's words and its attachments: two photo-only notes are two notes.
                 messageId = capabilities?.messageIds == true ? attempts.id(for: text, photos: photos.map(\.path) + (names ?? []), in: id) : nil
-                if let messageId {
+                if let reasoningEffort, !reasoningEffort.isEmpty {
+                    updated = try await companion.correct(id, note: text.isEmpty ? "See the photos I added." : text,
+                        photos: photos.map(\.path), photoNames: names, messageId: messageId, reasoningEffort: reasoningEffort)
+                } else if let messageId {
                     updated = try await companion.correct(id, note: text.isEmpty ? "See the photos I added." : text,
                         photos: photos.map(\.path), photoNames: names, messageId: messageId)
                 } else
@@ -1168,7 +1193,7 @@ struct SocketObjects: ObjectsCompanion {
             wake()
             return true
         } catch let failure as ControlRemoteError where action == .correct && failure.code == "conflict" && failure.message == "Wait until the current step finishes." {
-            return await queueChanges(id, note: note, photos: photos, messageId: messageId)
+            return await queueChanges(id, note: note, photos: photos, messageId: messageId, reasoningEffort: reasoningEffort)
         } catch {
             problem = Problem(id:id, text:Self.sentence(for:error))
             // A refusal usually means the object moved on (another device, or a finished step): show where it is now.
