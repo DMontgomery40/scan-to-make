@@ -47,6 +47,7 @@ struct ProjectView: View {
     @Environment(\.scenePhase) private var scenePhase
     /// The part's AR file once the stage's AR chip has prepared it, with the model it was written from (Share offers it too).
     @State private var arFile: PreparedAR?
+    @State private var requestedGalleryEntry: String?
     @State private var scanURL: URL?
     /// Work this page starts from `body` as well as from `.task` (#769, `BodyKick`): the page's model download, the
     /// scan still on this phone, and the trace that says which model the page drew.
@@ -390,6 +391,13 @@ struct ProjectView: View {
                 // The design on the stage's own checks, never the newest one's for an earlier design.
                 if let checks = design.current?.designChecks {
                     DesignChecksView(checks: checks).id(checks.id).padding(.horizontal, 20)
+                }
+                if let showcase = design.current?.showcase, showcase.hasDetailContent {
+                    DesignShowcaseView(
+                        showcase: showcase,
+                        onShowInside: showcase.explodedRender?.isEmpty == false ? { requestedGalleryEntry = "inside" } : nil
+                    )
+                    .padding(.horizontal, 20)
                 }
 
                 if object.showsPlates(viewing: chosenDesign) {
@@ -862,7 +870,8 @@ struct ProjectView: View {
                                arFile: $arFile, localScan: scanURL, working: working || away,
                                locate: { let version = viewingDesign
                                    act { try await store.mac.client.locate(object.id, versionId: version) }
-                               })
+                               },
+                               requestedEntry: $requestedGalleryEntry)
             .task(id: scanKey) {
                 _ = scanKick.claim(scanKey); scanURL = object.current == nil ? store.mac.localScan(object.id) : nil
             }

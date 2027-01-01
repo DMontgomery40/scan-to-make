@@ -26,6 +26,7 @@ final class ProjectGalleryTests: XCTestCase {
             let gallery = ProjectGallery(project: project)
             XCTAssertEqual(gallery.entries.map(\.id), expected.map { $0["id"] as! String }, name)
             if let photo = item["photoPicture"] as? String { XCTAssertEqual(project.photoPicture, photo, name) }
+            if item.keys.contains("picturePath") { XCTAssertEqual(project.picturePath, item["picturePath"] as? String, name) }
             if let locate = item["canLocate"] as? Bool { XCTAssertEqual(project.canLocate, locate, name) }
             for (entry, want) in zip(gallery.entries, expected) {
                 XCTAssertEqual(entry.kind.rawValue, want["kind"] as? String, name)
@@ -167,7 +168,7 @@ final class ProjectGalleryTests: XCTestCase {
                             XCTAssertLessThanOrEqual(listed?.bytes ?? 0, Double(CompanionClient.scanLimit), "\(json): \(ar)")
                         }
                         if p.scanModel(limit: Double(CompanionClient.scanLimit)) == .tooLarge { XCTAssertNil(entry.ar, "\(json): too large, no AR") }
-                    case .together, .plate: XCTAssertNil(entry.ar, "\(json)")
+                    case .together, .plate, .inside: XCTAssertNil(entry.ar, "\(json)")
                     }
                     XCTAssertEqual(entry.arMesh, entry.kind == .part ? entry.ar : nil)
                 }

@@ -486,9 +486,25 @@ export function StagePicture({ project, still: shown, label, unavailableLine, ro
  * scanned, a designer's plates), one at a time, chosen by a row of labels under the stage; none for one entry. The
  * part turns in 3D in its spool; the others show the pictures the computer drew of them.
  */
-export function Stage({ project, locate }: { project: Project; locate?: (refresh: boolean) => void }) {
+export function Stage({
+  project,
+  locate,
+  requestedEntry,
+  onHandledRequest,
+}: {
+  project: Project;
+  locate?: (refresh: boolean) => void;
+  requestedEntry?: string;
+  onHandledRequest?: () => void;
+}) {
   const entries = gallery(project);
   const [chosen, setChosen] = useState<string>();
+  useEffect(() => {
+    if (!requestedEntry) return;
+    setChosen(requestedEntry);
+    setMode("still");
+    onHandledRequest?.();
+  }, [requestedEntry, onHandledRequest]);
   const entry = entries.find((e) => e.id === chosen) ?? entries[0];
   const [mode, setMode] = useState<"still" | "3d">("still");
   const [bytes, setBytes] = useState<Uint8Array>();

@@ -167,7 +167,23 @@ export async function sealVersion(object: StmObject, dir: string, result: NonNul
       if (mesh) parts.push({...part, mesh});
     }
     const renders: string[] = [];
-    for (const [index, path] of result.renders.entries()) { const saved = await copy(path, join('renders', `${index}-${basename(path)}`)); if (saved) renders.push(saved); }
+    const renderMap = new Map<string, string>();
+    for (const [index, path] of result.renders.entries()) {
+      const saved = await copy(path, join('renders', `${index}-${basename(path)}`));
+      if (saved) { renders.push(saved); renderMap.set(path, saved); }
+    }
+    const showcase = result.showcase
+      ? (() => {
+          const {heroRender, explodedRender, ...rest} = result.showcase;
+          const sealedHero = heroRender ? renderMap.get(heroRender) : undefined;
+          const sealedExploded = explodedRender ? renderMap.get(explodedRender) : undefined;
+          return {
+            ...rest,
+            ...(sealedHero ? {heroRender: sealedHero} : {}),
+            ...(sealedExploded ? {explodedRender: sealedExploded} : {}),
+          };
+        })()
+      : undefined;
     let design = result.design;
     if (design) {
       const saved: Record<string, string> = {};
@@ -200,7 +216,7 @@ export async function sealVersion(object: StmObject, dir: string, result: NonNul
     }
     return {id, sealedAtMs: pass.endedAtMs, ...(pass.startedAtMs !== undefined ? {passStartedAtMs: pass.startedAtMs} : {}), ...(pass.note ? {note: pass.note} : {}), modelSha256,
       // The merged mesh is listed from disk as the project is read, never copied from `current` (its path is current's).
-      result: {...withoutParts(withoutMergedMesh(result)), model: paths.get(result.model)!, renders, ...(design ? {design} : {}),
+      result: {...withoutParts(withoutMergedMesh(result)), model: paths.get(result.model)!, renders, ...(showcase ? {showcase} : {}), ...(design ? {design} : {}),
         // All of a design's parts or none: a part missing from disk draws the merged mesh instead, never half the parts.
         ...(parts.length && parts.length === result.parts?.length ? {parts} : {})}};
   } catch (error) { await rm(temp, {recursive: true, force: true}); throw error; }

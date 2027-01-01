@@ -6,7 +6,7 @@ import type { Project } from "./types";
  * companion's (`model.stl`, `renders/…`, `scan/…`, `pictures/…`); `filePath` maps them to the project folder this
  * app reads.
  */
-export type GalleryKind = "part" | "plate" | "together" | "scan";
+export type GalleryKind = "part" | "plate" | "inside" | "together" | "scan";
 export type Seat = import("./types").ScanSeat;
 export type Drawing =
   | { model: string }
@@ -41,7 +41,9 @@ const hex = (text?: string) => {
   const match = text ? /^#?([0-9A-Fa-f]{6})/.exec(text.trim()) : null;
   return match ? `#${match[1]!.toUpperCase()}` : undefined;
 };
-const renderPath = (render: string) => `renders/${render.split("/").pop()}`;
+const safeRelPath = (value?: string) =>
+  typeof value === "string" && value.length > 0 && !value.startsWith("/") && !value.split("/").includes("..") ? value : undefined;
+const renderPath = (render: string) => (render.startsWith("versions/") ? render : `renders/${render.split("/").pop()}`);
 
 /** The one spool the result prints in: its last print's spools, else the colour the printer reported printing it. */
 export function spoolColour(p: Project): string | undefined {
@@ -147,6 +149,10 @@ export function gallery(p: Project, parts: PrintablePart[] = printableParts(p)):
     id: part.id, kind: part.plate ? "plate" : "part", label: part.label, drawing: part.drawing, colour: part.colour,
     measures: part.plate ? "Plate" : "Part", ...(part.sizeMm ? { sizeMm: part.sizeMm } : {}),
   }));
+  const exploded = safeRelPath(p.current?.showcase?.explodedRender);
+  if (exploded) {
+    entries.push({ id: "inside", kind: "inside", label: "Inside", drawing: { picture: renderPath(exploded) }, colour: "own", measures: "Inside" });
+  }
   const scans = scanModels(p);
   const pose = p.current?.assembly;
   const seats: Seat[] = (pose ? pose.seats : p.current?.seats) ?? [];
@@ -200,6 +206,8 @@ export function sizeText(entry: GalleryEntry): string | undefined {
  * the room. Undefined shows the placeholder.
  */
 export function picturePath(p: Project): string | undefined {
+  const hero = safeRelPath(p.current?.showcase?.heroRender);
+  if (hero) return renderPath(hero);
   const plate = p.plates?.find((item) => item.selected)?.thumbnail ?? p.plates?.[0]?.thumbnail;
   return p.picture ?? plate ?? (p.current?.renders[0] ? renderPath(p.current.renders[0]) : undefined) ?? p.credit?.thumbnail;
 }
@@ -228,7 +236,7 @@ export type Still = { picture: string } | "waiting" | "not available";
 export function still(p: Project, entry: GalleryEntry): Still {
   const picture = pictureFor(p, entry);
   if (picture) return { picture };
-  if (entry.kind === "plate") return "not available";
+  if (entry.kind === "plate" || entry.kind === "inside") return "not available";
   return p.pictureStates?.[entry.kind === "together" ? "together" : entry.kind === "scan" ? "scan" : "part"] === "failed" ? "not available" : "waiting";
 }
 

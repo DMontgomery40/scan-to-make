@@ -140,6 +140,28 @@ export async function copyDesign(from: CodeDesign, toDir: string, recordedDir = 
 /** A valid STL: every triangle complete and finite. Shared with the runner's own check. */
 type StlCheck = (path: string) => Promise<boolean>;
 
+export interface DesignShowcasePart {
+  name: string;
+  color?: string;
+  filament?: number;
+  material?: string;
+  sizeMm?: [number, number, number];
+  volumeCm3?: number;
+}
+export interface DesignShowcase {
+  partCount: number;
+  parts: DesignShowcasePart[];
+  estimatedGrams?: number;
+  gramsBasis?: string;
+  hardware?: string[];
+  mechanisms?: string[];
+  tagline?: string;
+  howItWorks?: string[];
+  highlight?: {value: string; label: string};
+  heroRender?: string;
+  explodedRender?: string;
+}
+
 /**
  * One run's receipt, as the MCP writes it to `cad-result.json` in each immediate `cad-*` run folder (cad/1): protected
  * from the script, it records whether the run completed, whether the worker selected it (`final`), when, and the full
@@ -150,6 +172,8 @@ interface CadReceipt {
   checks?: unknown; stl_sha256?: unknown; step_sha256?: unknown; three_mf_sha256?: unknown; parameters_sha256?: unknown; lineage_id?: unknown;
   use_stl?: unknown; use_stl_sha256?: unknown;
   stl?: unknown; step?: unknown; script?: unknown; parameters?: unknown; input_manifest?: unknown; input_hashes?: unknown; renders?: unknown;
+  /** Optional: studio hero + exploded Inside breakdown + measured parts/BOM metadata from the CAD engine. */
+  showcase?: unknown;
   /** Engine round 4 (#608), optional: why `final: true` was not recorded, each as the step that fixes it. */
   final_refused?: unknown;
   /** Engine round 4, optional: what the part is for, compiled into requirements (`pass`, `fail`, `not_modelled`). */
@@ -318,8 +342,57 @@ export async function latestCodeCheckpoint(projectDir: string, passDir: string, 
  * ending; a companion stopped mid-pass doesn't collect that attempt, and the resumed attempt starts from its run folders.
  * Nothing the worker made is changed.
  */
+async function parseShowcase(dir: string, raw: unknown): Promise<{showcase: DesignShowcase; heroFile?: string; explodedFile?: string} | undefined> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const rawParts = Array.isArray(r.parts) ? r.parts : [];
+  const parts: DesignShowcasePart[] = [];
+  for (const item of rawParts) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const p = item as Record<string, unknown>;
+    const name = text(p.name);
+    if (!name) continue;
+    const color = text(p.color);
+    const filament = typeof p.filament === 'number' && Number.isInteger(p.filament) && p.filament > 0 ? p.filament : undefined;
+    const material = text(p.material);
+    const size = Array.isArray(p.size_mm) && p.size_mm.length === 3 && p.size_mm.every(v => typeof v === 'number' && Number.isFinite(v))
+      ? p.size_mm as [number, number, number] : undefined;
+    const volumeCm3 = typeof p.volume_cm3 === 'number' && Number.isFinite(p.volume_cm3) && p.volume_cm3 >= 0 ? p.volume_cm3 : undefined;
+    parts.push({name, ...(color ? {color} : {}), ...(filament !== undefined ? {filament} : {}), ...(material ? {material} : {}), ...(size ? {sizeMm: size} : {}), ...(volumeCm3 !== undefined ? {volumeCm3} : {})});
+  }
+  const partCount = typeof r.part_count === 'number' && Number.isInteger(r.part_count) && r.part_count > 0 ? r.part_count : parts.length;
+  if (partCount <= 0 && !parts.length) return undefined;
+  const estimatedGrams = typeof r.estimated_grams === 'number' && Number.isFinite(r.estimated_grams) && r.estimated_grams > 0 ? r.estimated_grams : undefined;
+  const gramsBasis = text(r.grams_basis);
+  const strings = (v: unknown) => Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string' && !!s.trim()).map(s => s.trim()) : [];
+  const hardware = strings(r.hardware);
+  const mechanisms = strings(r.mechanisms);
+  const howItWorks = strings(r.how_it_works);
+  const tagline = text(r.tagline);
+  const hl = r.highlight && typeof r.highlight === 'object' && !Array.isArray(r.highlight) ? r.highlight as Record<string, unknown> : undefined;
+  const highlight = hl && text(hl.value) && text(hl.label) ? {value: text(hl.value)!, label: text(hl.label)!} : undefined;
+  const heroCandidate = await inside(dir, r.hero);
+  const heroFile = heroCandidate && extname(heroCandidate).toLowerCase() === '.png' && await isFile(heroCandidate) ? heroCandidate : undefined;
+  const explodedCandidate = await inside(dir, r.exploded);
+  const explodedFile = explodedCandidate && extname(explodedCandidate).toLowerCase() === '.png' && await isFile(explodedCandidate) ? explodedCandidate : undefined;
+  const showcase: DesignShowcase = {
+    partCount,
+    parts,
+    ...(estimatedGrams !== undefined ? {estimatedGrams} : {}),
+    ...(gramsBasis ? {gramsBasis} : {}),
+    ...(hardware.length ? {hardware} : {}),
+    ...(mechanisms.length ? {mechanisms} : {}),
+    ...(tagline ? {tagline} : {}),
+    ...(howItWorks.length ? {howItWorks} : {}),
+    ...(highlight ? {highlight} : {}),
+    ...(heroFile ? {heroRender: '0-hero.png'} : {}),
+    ...(explodedFile ? {explodedRender: 'exploded.png'} : {}),
+  };
+  return {showcase, ...(heroFile ? {heroFile} : {}), ...(explodedFile ? {explodedFile} : {})};
+}
+
 export async function collectCodeRuns(pass: Pick<TouchupPass, 'dir' | 'outDir' | 'checkpointsDir'>, validStl: StlCheck,
-  opts: {draft?: boolean} = {}): Promise<{assembly?: {mesh: string; sha256: string}; design?: CodeDesign; draft?: CodeDraft; final?: true; project?: unknown; material?: string;
+  opts: {draft?: boolean} = {}): Promise<{assembly?: {mesh: string; sha256: string}; design?: CodeDesign; draft?: CodeDraft; final?: true; project?: unknown; material?: string; showcase?: DesignShowcase;
     artifacts?: {checkpoints: string[]; renders: string[]; hasParts: boolean}}> {
   const readable = await validRuns(passCadDir(pass), validStl);
   const valid = readable.filter(run => !displayOnly(run.receipt));
@@ -345,6 +418,7 @@ export async function collectCodeRuns(pass: Pick<TouchupPass, 'dir' | 'outDir' |
     if (file && extname(file).toLowerCase() === '.png' && await isFile(file)) views.push({view, file});
   }
   views.sort((a, b) => Number(b.view === 'contact') - Number(a.view === 'contact') || a.view.localeCompare(b.view));
+  const parsedShowcase = await parseShowcase(model.dir, model.receipt.showcase);
   const touched = join(pass.outDir, 'touched.stl'), parts = await inside(model.dir, model.receipt.three_mf);
   const declaredThreeMf = model.receipt.three_mf_sha256 != null || (model.receipt.three_mf !== undefined && model.receipt.three_mf !== null)
     || (model.receipt.three_mf_project !== undefined && model.receipt.three_mf_project !== null);
@@ -353,11 +427,27 @@ export async function collectCodeRuns(pass: Pick<TouchupPass, 'dir' | 'outDir' |
   // Only return artifacts copied from the selected runs in this attempt.
   // Resuming a pass can leave an older 3MF, views or checkpoints beside them.
   const checkpoints = runs.map((_, index) => join(pass.checkpointsDir, `${String(index + 1).padStart(3, '0')}.stl`));
-  const rendersOut = views.map(({view}, index) => join(pass.outDir, `${index + 1}-${view}.png`));
+  const rendersOut: string[] = [];
+  const renderCopies: Array<{from: string; to: string}> = [];
+  if (parsedShowcase?.heroFile) {
+    const dest = join(pass.outDir, '0-hero.png');
+    rendersOut.push(dest);
+    renderCopies.push({from: parsedShowcase.heroFile, to: dest});
+  }
+  if (parsedShowcase?.explodedFile) {
+    const dest = join(pass.outDir, 'exploded.png');
+    rendersOut.push(dest);
+    renderCopies.push({from: parsedShowcase.explodedFile, to: dest});
+  }
+  for (const [index, {view, file}] of views.entries()) {
+    const dest = join(pass.outDir, `${index + 1}-${view}.png`);
+    rendersOut.push(dest);
+    renderCopies.push({from: file, to: dest});
+  }
   try {
     await mkdir(pass.checkpointsDir, {recursive: true});
     for (const [index, run] of runs.entries()) await copyChecked(run.stl, checkpoints[index]!, run.receipt.stl_sha256);
-    for (const [index, {file}] of views.entries()) await copyFile(file, rendersOut[index]!);
+    for (const {from, to} of renderCopies) await copyFile(from, to);
     await copyChecked(model.stl, touched, model.receipt.stl_sha256);
     // #858, #859 fix 5: a run whose build() returned project_3mf() made its colour parts with the model, in one run.
     // Its 3MF is the pass's multi-part file, beside the merged mesh it was written with (the STL in the same run).
@@ -383,7 +473,7 @@ export async function collectCodeRuns(pass: Pick<TouchupPass, 'dir' | 'outDir' |
     const bytes = await readModelFile(mesh).catch(() => undefined);
     if (bytes && createHash('sha256').update(bytes).digest('hex') === digest) assembly = {mesh, sha256: digest};
   }
-  const saved = {design, artifacts: {checkpoints, renders: rendersOut, hasParts: !!parts}, ...project, ...(assembly ? {assembly} : {}), ...(material ? {material} : {})};
+  const saved = {design, artifacts: {checkpoints, renders: rendersOut, hasParts: !!parts}, ...project, ...(assembly ? {assembly} : {}), ...(material ? {material} : {}), ...(parsedShowcase ? {showcase: parsedShowcase.showcase} : {})};
   if (!draft) return {...saved,final:true};
   const reasons = draftReasons(draft.receipt);
   return {...saved, draft: reasons.length ? {reasons} : {}};

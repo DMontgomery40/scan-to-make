@@ -72,6 +72,8 @@ export interface TouchupResult {
   partColours?: {name?: string; colour?: string; material?: string}[];
   /** The design material declared by a code run's receipt (`purpose.material_declared === true`). */
   material?: string;
+  /** Structured assembly showcase metadata and studio renders from the CAD engine. */
+  showcase?: import('./code-engine.js').DesignShowcase;
   /** Where the scanned object sits in the model, as the worker said (docs/protocols/seats.md); unchecked here. */
   seats?: import('../objects/seats.js').Seat[];
   componentPoses?: import('../objects/seats.js').Seat[];
@@ -416,6 +418,7 @@ export async function runTouchupWorker(inv: TouchupInvocation, pass: TouchupPass
     && Array.isArray(resultEvent.errors) && resultEvent.errors.includes(`No conversation found with session ID: ${resumeId}`);
   const material = code?.material ? publicText(code.material).slice(0, 64) : undefined;
   const base = {renders, ...(resumeUnavailable ? {resumeUnavailable: true} : {}), checkpoints: validCheckpoints, ...(run.sessionId ? {sessionId: run.sessionId} : {}),
+    ...(code?.showcase ? {showcase: code.showcase} : {}),
     resumable: !!run.sessionId && !resumeUnavailable && stopReason !== 'cancelled'
       && (!resultEvent || (resultEvent.is_error === true && toolCalls > 0 && !resultEvent.structured_output)),
     ...(run.limit ? {limit: run.limit} : {}), ...(parts ? {parts} : {}), ...(plateFile ? {plateFile} : {}), ...(material ? {material} : {}), ...(worker ? {worker} : {}), stats: {seconds: seconds(), toolCalls, ...(resultEvent?.total_cost_usd !== undefined ? {costUsd: resultEvent.total_cost_usd} : {})}};
@@ -443,7 +446,7 @@ export async function runTouchupWorker(inv: TouchupInvocation, pass: TouchupPass
 
   // A code pass whose selected run couldn't be kept says so, and offers no model without its design source.
   if (collectFailed !== undefined) {
-    const {parts: _parts, plateFile: _plates, partColours: _colours, design: _design, assembly: _assembly, seats: _seats, material: _material, ...kept} = base as typeof base & {parts?: string; plateFile?: unknown; partColours?: unknown; design?: unknown; assembly?: unknown; seats?: unknown; material?: string};
+    const {parts: _parts, plateFile: _plates, partColours: _colours, design: _design, assembly: _assembly, seats: _seats, material: _material, showcase: _showcase, ...kept} = base as typeof base & {parts?: string; plateFile?: unknown; partColours?: unknown; design?: unknown; assembly?: unknown; seats?: unknown; material?: string; showcase?: unknown};
     return {...kept, status: 'failed', reason: publicText(`Counterpart couldn't keep this pass's design: ${collectFailed}`)};
   }
   // Never silently downgrade a broken or declared multi-part 3MF to a single-colour STL on any return path
@@ -451,7 +454,7 @@ export async function runTouchupWorker(inv: TouchupInvocation, pass: TouchupPass
   if (!opts.locate && (partsFailure !== undefined || (!parts && declaredParts && declaredParts.length > 0))) {
     const reason = partsFailure ?? 'Counterpart couldn’t keep the multi-part 3MF file this pass declared because none was saved.';
     if (partsFailure === undefined) say(reason);
-    const {parts: _parts, plateFile: _plates, partColours: _colours, design: _design, assembly: _assembly, seats: _seats, material: _material, ...kept} = base as typeof base & {parts?: string; plateFile?: unknown; partColours?: unknown; design?: unknown; assembly?: unknown; seats?: unknown; material?: string};
+    const {parts: _parts, plateFile: _plates, partColours: _colours, design: _design, assembly: _assembly, seats: _seats, material: _material, showcase: _showcase, ...kept} = base as typeof base & {parts?: string; plateFile?: unknown; partColours?: unknown; design?: unknown; assembly?: unknown; seats?: unknown; material?: string; showcase?: unknown};
     if (stopReason === 'cancelled') return {...kept, status: 'failed', reason: 'cancelled'};
     if (answer?.status === 'needs_closeup') return {...kept, ...summary, status: 'needs_closeup', closeup: publicText(answer.closeup ?? 'a part of the object')};
     return {...kept, ...summary, status: 'failed', reason: publicText(reason)};

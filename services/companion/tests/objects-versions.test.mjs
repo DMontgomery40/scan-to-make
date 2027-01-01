@@ -450,3 +450,26 @@ test('review minor 6: two older prints of one bundle are two attempts', async ()
   assert.equal(after.prints.length, 2);
   assert.equal(after.prints[1].monitor, undefined, 'the second does not inherit the first one\'s end');
 });
+
+test('sealing a version remaps copied showcase renders and drops missing ones instead of keeping mutable current paths', async t => {
+  const {sealVersion} = await import('../dist/objects/versions.js');
+  const f = await setup(t);
+  const object = await f.store.get(f.id);
+  const dir = f.store.dir(f.id);
+  const rendersDir = join(dir, 'current', 'renders');
+  await mkdir(rendersDir, {recursive: true});
+  await writeFile(join(rendersDir, '0-hero.png'), 'hero-bytes');
+  const sealed = await sealVersion(object, dir, {
+    model: 'current/model.stl',
+    renders: ['current/renders/0-hero.png', 'current/renders/exploded.png'],
+    showcase: {
+      partCount: 2,
+      parts: [{name: 'Body'}],
+      heroRender: 'current/renders/0-hero.png',
+      explodedRender: 'current/renders/exploded.png',
+    },
+  }, {id: 'showcase-seal-test', endedAtMs: Date.now()});
+  assert.ok(sealed);
+  assert.match(sealed.result.showcase.heroRender, /^versions\/[^/]+\/renders\/0-0-hero\.png$/);
+  assert.equal(sealed.result.showcase.explodedRender, undefined, 'missing render is omitted rather than pointing back to current/');
+});

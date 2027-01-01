@@ -606,16 +606,18 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
         public var parts: [ResultPart]?
         /// What was checked about this design, and what wasn't, as the companion sent it. Absent: the page adds nothing.
         public var designChecks: DesignChecks?
+        /// Studio showcase metadata, exploded "Inside" diagram, parts breakdown, BOM, and "How it works" steps from the CAD engine.
+        public var showcase: Showcase?
         /// The plates of this `model`, for a design laid out on more than one (docs/protocols/objects-api.md).
         public var plateFile: PlateFile?
         public init(model: String, renders: [String], sizeMm: [Double]? = nil, summary: String? = nil, changes: [Change]? = nil, ownSettings: Bool? = nil,
                     filaments: [DeclaredFilament]? = nil, seats: [Seat]? = nil, mergedMesh: String? = nil, draft: DesignDraft? = nil, parts: [ResultPart]? = nil, plateFile: PlateFile? = nil,
-                    designId: String? = nil, designChecks: DesignChecks? = nil) {
+                    designId: String? = nil, designChecks: DesignChecks? = nil, showcase: Showcase? = nil) {
             self.designId = designId; self.model = model; self.renders = renders; self.sizeMm = sizeMm; self.summary = summary; self.changes = changes; self.ownSettings = ownSettings
             self.filaments = filaments; self.seats = seats; self.mergedMesh = mergedMesh; self.draft = draft; self.parts = parts; self.plateFile = plateFile
-            self.designChecks = designChecks
+            self.designChecks = designChecks; self.showcase = showcase
         }
-        private enum CodingKeys: String, CodingKey { case designId, model, renders, sizeMm, summary, changes, engine, ownSettings, filaments, seats, assembly, togetherNotice, versionPlacement, placementLayout, mergedMesh, draft, parts, plateFile, designChecks }
+        private enum CodingKeys: String, CodingKey { case designId, model, renders, sizeMm, summary, changes, engine, ownSettings, filaments, seats, assembly, togetherNotice, versionPlacement, placementLayout, mergedMesh, draft, parts, plateFile, designChecks, showcase }
         /// A malformed optional (say, `changes`) is left out; the model and renders still show.
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -647,6 +649,53 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
                 parts = nil
             }
             designChecks = (try? c.decodeIfPresent(DesignChecks.self, forKey: .designChecks)) ?? nil
+            showcase = (try? c.decodeIfPresent(Showcase.self, forKey: .showcase)) ?? nil
+        }
+    }
+
+    /// Studio showcase metadata, exploded "Inside" diagram, parts breakdown, hardware BOM, and "How it works" steps.
+    public struct Showcase: Codable, Equatable, Sendable {
+        public struct Part: Codable, Equatable, Identifiable, Sendable {
+            public var id: String { "\(name)#\(filament ?? 0)#\(color ?? "")" }
+            public var name: String
+            public var color: String?
+            public var material: String?
+            public var filament: Int?
+            public var sizeMm: [Double]?
+            public var volumeCm3: Double?
+            public init(name: String, color: String? = nil, material: String? = nil, filament: Int? = nil, sizeMm: [Double]? = nil, volumeCm3: Double? = nil) {
+                self.name = name; self.color = color; self.material = material; self.filament = filament; self.sizeMm = sizeMm; self.volumeCm3 = volumeCm3
+            }
+        }
+        public struct Highlight: Codable, Equatable, Sendable {
+            public var value: String
+            public var label: String
+            public init(value: String, label: String) { self.value = value; self.label = label }
+        }
+        public var partCount: Int
+        public var parts: [Part]
+        public var estimatedGrams: Double?
+        public var gramsBasis: String?
+        public var hardware: [String]?
+        public var mechanisms: [String]?
+        public var tagline: String?
+        public var howItWorks: [String]?
+        public var highlight: Highlight?
+        public var heroRender: String?
+        public var explodedRender: String?
+
+        public var hasDetailContent: Bool {
+            tagline?.isEmpty == false || highlight != nil || parts.count > 1 || estimatedGrams != nil
+                || !(hardware ?? []).isEmpty || !(howItWorks ?? []).isEmpty || !(mechanisms ?? []).isEmpty
+                || explodedRender?.isEmpty == false
+        }
+
+        public init(partCount: Int, parts: [Part] = [], estimatedGrams: Double? = nil, gramsBasis: String? = nil,
+                    hardware: [String]? = nil, mechanisms: [String]? = nil, tagline: String? = nil,
+                    howItWorks: [String]? = nil, highlight: Highlight? = nil, heroRender: String? = nil, explodedRender: String? = nil) {
+            self.partCount = partCount; self.parts = parts; self.estimatedGrams = estimatedGrams; self.gramsBasis = gramsBasis
+            self.hardware = hardware; self.mechanisms = mechanisms; self.tagline = tagline; self.howItWorks = howItWorks
+            self.highlight = highlight; self.heroRender = heroRender; self.explodedRender = explodedRender
         }
     }
 

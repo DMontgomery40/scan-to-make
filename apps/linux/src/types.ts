@@ -174,6 +174,28 @@ export type ScanSeat = {
   sizeReference?: { label: string; scanMm: number; measuredMm: number };
 };
 
+export interface ProjectShowcasePart {
+  name: string;
+  color?: string;
+  material?: string;
+  filament?: number;
+  sizeMm?: number[];
+  volumeCm3?: number;
+}
+export interface ProjectShowcase {
+  partCount: number;
+  parts: ProjectShowcasePart[];
+  estimatedGrams?: number;
+  gramsBasis?: string;
+  hardware?: string[];
+  mechanisms?: string[];
+  tagline?: string;
+  howItWorks?: string[];
+  highlight?: { value: string; label: string };
+  heroRender?: string;
+  explodedRender?: string;
+}
+
 export interface Project {
   /**
    * Client-only (#691): how many times an event said this project's design files changed in place (`project.updated`
@@ -220,6 +242,8 @@ export interface Project {
     draft?: { reasons?: string[] };
     /** What was checked about this design, in the checker's own words. Read it with `designChecks` (domain.ts), never as is. */
     designChecks?: DesignChecks;
+    /** Studio showcase metadata, exploded "Inside" diagram, parts breakdown, hardware BOM, and "How it works" steps. */
+    showcase?: ProjectShowcase;
     sizeMm?: number[];
     summary?: string;
     changes?: { tag: string; text: string }[];

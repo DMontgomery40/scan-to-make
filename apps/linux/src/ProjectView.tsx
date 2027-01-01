@@ -44,7 +44,7 @@ import { ReconstructionReviewCard } from "./ReconstructionReview";
 import { Action, Modal, Swatch } from "./ui";
 import { noteAttempt, type NoteAttempt } from "./queue";
 import type { useChangeQueue } from "./useChangeQueue";
-import type { Project, Printer, Ask, DesignChecks } from "./types";
+import type { Project, Printer, Ask, DesignChecks, ProjectShowcase } from "./types";
 type Mutate = (
   method: string,
   params?: object,
@@ -575,6 +575,7 @@ export function ProjectPage({
   const waitNewest = earlier ? (restored ? "Show the current design to print it, answer for it or ask for changes." : NEWEST_WAITS) : undefined;
   const waits = !!earlier;
   const [note, setNote] = useState("");
+  const [requestedEntry, setRequestedEntry] = useState<string>();
   const [attached, setAttached] = useState<string[]>([]);
   const [changeEffort, setChangeEffort] = useState<string>("");
   const [print, setPrint] = useState(false);
@@ -674,7 +675,13 @@ export function ProjectPage({
       </header>
       <div className="project-layout">
         <div className="project-main">
-          <Stage key={earlier?.id ?? "newest"} project={shown} locate={p.state === "printing" || p.state === "touching-up" ? undefined : (refresh) => void mutate("objects.locate", { id: p.id, ...(refresh ? {refresh} : {}), ...(earlier ? { versionId: earlier.id } : {}) })} />
+          <Stage
+            key={earlier?.id ?? "newest"}
+            project={shown}
+            requestedEntry={requestedEntry}
+            onHandledRequest={() => setRequestedEntry(undefined)}
+            locate={p.state === "printing" || p.state === "touching-up" ? undefined : (refresh) => void mutate("objects.locate", { id: p.id, ...(refresh ? {refresh} : {}), ...(earlier ? { versionId: earlier.id } : {}) })}
+          />
           {earlier && (
             <div className="viewing-bar" data-testid="viewing-earlier-design">
               <div>
@@ -739,6 +746,12 @@ export function ProjectPage({
           )}
           {shown.current?.draft && <DraftNote draft={shown.current.draft} line={words(shown) !== DRAFT_LINE} />}
           {checks && <DesignChecksNote key={checks.id} checks={checks} />}
+          {shown.current?.showcase && hasShowcaseContent(shown.current.showcase) && (
+            <DesignShowcaseNote
+              showcase={shown.current.showcase}
+              onShowInside={shown.current.showcase.explodedRender ? () => setRequestedEntry("inside") : undefined}
+            />
+          )}
           {shown.current?.summary && (
             <p className="result-summary">{shown.current.summary}</p>
           )}
@@ -1556,5 +1569,109 @@ function DesignChecksNote({ checks }: { checks: DesignChecks }) {
       ))}
       {list("Limitations", checks.limitations)}
     </details>
+  );
+}
+
+function hasShowcaseContent(showcase: ProjectShowcase): boolean {
+  return Boolean(
+    showcase.tagline
+    || showcase.highlight
+    || showcase.parts.length > 1
+    || (showcase.estimatedGrams && showcase.estimatedGrams > 0)
+    || showcase.hardware?.length
+    || showcase.howItWorks?.length
+    || showcase.mechanisms?.length
+    || showcase.explodedRender,
+  );
+}
+
+function formatShowcaseDims(mm?: number[]): string | undefined {
+  if (!mm || mm.length !== 3 || mm.some((v) => !Number.isFinite(v) || v <= 0)) return undefined;
+  return `${mm.map((v) => (v >= 10 ? Math.round(v).toString() : v.toFixed(1))).join("×")} mm`;
+}
+
+function DesignShowcaseNote({ showcase, onShowInside }: { showcase: ProjectShowcase; onShowInside?: () => void }) {
+  const [showAllParts, setShowAllParts] = useState(false);
+  const limit = 6;
+  const parts = showAllParts ? showcase.parts : showcase.parts.slice(0, limit);
+  const showParts = showcase.parts.length > 1 || showcase.parts.some((part) => part.sizeMm || part.material);
+  return (
+    <section className="design-showcase" data-testid="design-showcase">
+      {(showcase.highlight || showcase.tagline) && (
+        <div className="showcase-header">
+          {showcase.highlight && (
+            <div className="showcase-highlight">
+              <strong>{showcase.highlight.value}</strong>
+              <span>{showcase.highlight.label}</span>
+            </div>
+          )}
+          {showcase.tagline && <p className="showcase-tagline">{showcase.tagline}</p>}
+        </div>
+      )}
+      <div className="showcase-specs">
+        {showcase.partCount > 0 && (
+          <span className="showcase-pill">{showcase.partCount === 1 ? "1 part" : `${showcase.partCount} parts`}</span>
+        )}
+        {showcase.estimatedGrams !== undefined && showcase.estimatedGrams > 0 && (
+          <span className="showcase-pill">
+            {showcase.estimatedGrams >= 10 ? `~${Math.round(showcase.estimatedGrams)} g` : `~${showcase.estimatedGrams.toFixed(1)} g`}
+          </span>
+        )}
+        {showcase.mechanisms && showcase.mechanisms.length > 0 && (
+          <span className="showcase-pill">
+            {showcase.mechanisms.slice(0, 2).map((m) => m.charAt(0).toUpperCase() + m.slice(1)).join(" · ")}
+          </span>
+        )}
+        {showcase.explodedRender && onShowInside && (
+          <button type="button" className="showcase-inside-btn" data-testid="showcase-show-inside" onClick={onShowInside}>
+            Inside
+          </button>
+        )}
+      </div>
+      {showParts && (
+        <div>
+          <div className="showcase-section-head">
+            <span>Parts</span>
+            {showcase.parts.length > limit && (
+              <button type="button" className="link" onClick={() => setShowAllParts(!showAllParts)}>
+                {showAllParts ? "Show fewer" : `Show all ${showcase.parts.length}`}
+              </button>
+            )}
+          </div>
+          <ul className="showcase-parts">
+            {parts.map((part, i) => {
+              const dims = formatShowcaseDims(part.sizeMm);
+              return (
+                <li key={i}>
+                  <span className="showcase-swatch" style={{ background: part.color ?? "rgba(128,128,128,0.45)" }} />
+                  <span className="showcase-part-name">{part.name}</span>
+                  {dims && <span className="showcase-part-dims">{dims}</span>}
+                  {part.material && <span className="showcase-part-mat">{part.material}</span>}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+      {showcase.hardware && showcase.hardware.length > 0 && (
+        <div>
+          <div className="showcase-section-head"><span>Hardware</span></div>
+          <p className="muted" style={{ margin: 0 }}>{showcase.hardware.join(" · ")}</p>
+        </div>
+      )}
+      {showcase.howItWorks && showcase.howItWorks.length > 0 && (
+        <div>
+          <div className="showcase-section-head"><span>How it works</span></div>
+          <ol className="showcase-steps">
+            {showcase.howItWorks.map((step, i) => (
+              <li key={i}>
+                <span className="showcase-step-num">{i + 1}</span>
+                <span>{step}</span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+    </section>
   );
 }

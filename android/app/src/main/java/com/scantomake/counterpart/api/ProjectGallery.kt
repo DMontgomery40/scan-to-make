@@ -7,7 +7,7 @@ import java.util.Locale
  * `ProjectGallery`; both read `packages/contracts/fixtures/project-gallery.json`.
  */
 data class ProjectGallery(val entries: List<Entry>) {
-    enum class Kind(val wire: String) { Part("part"), Plate("plate"), Together("together"), Scan("scan") }
+    enum class Kind(val wire: String) { Part("part"), Plate("plate"), Inside("inside"), Together("together"), Scan("scan") }
 
     sealed interface Drawing {
         /** A model to turn, at a project path. */
@@ -66,6 +66,9 @@ data class ProjectGallery(val entries: List<Entry>) {
         /** `parts` is the seam a project's part list (designed separately) will feed; today it is [printableParts]. */
         fun of(project: Project, parts: List<PrintablePart> = printableParts(project), scanOnThisDevice: Boolean = false): ProjectGallery {
             val entries = parts.map { Entry(it.id, if (it.isPlate) Kind.Plate else Kind.Part, it.label, it.drawing, it.colour, if (it.isPlate) "Plate" else "Part", it.sizeMm) }.toMutableList()
+            project.current?.showcase?.explodedRender?.takeIf { it.isNotEmpty() && !it.startsWith("/") && ".." !in it.split("/") }?.let { exploded ->
+                entries += Entry("inside", Kind.Inside, "Inside", Drawing.Picture(renderPath(exploded)), Colour.Own, "Inside")
+            }
             val scans = scanModels(project, scanOnThisDevice)
             val part = parts.singleOrNull()
             val pose = project.current?.assembly
@@ -206,7 +209,8 @@ data class PrintablePart(
  * alone on the stage by the computer (`picture`); until then a designer's plate or a design's render; never a photo
  * of the room. Null shows the placeholder.
  */
-fun Project.picturePath(): String? = picture ?: selectedPlate?.thumbnail ?: plates?.firstOrNull()?.thumbnail
+fun Project.picturePath(): String? = current?.showcase?.heroRender?.let(ProjectGallery::renderPath)
+    ?: picture ?: selectedPlate?.thumbnail ?: plates?.firstOrNull()?.thumbnail
     ?: current?.renders?.firstOrNull()?.let(ProjectGallery::renderPath)
 
 /** The page's picture while the gallery is empty (photos sent, no model yet): the subject the computer cut out of the photo. */
@@ -217,6 +221,7 @@ fun Project.pictureFor(entry: ProjectGallery.Entry): String? = when (entry.kind)
     ProjectGallery.Kind.Part -> (entry.drawing as? ProjectGallery.Drawing.Picture)?.path ?: pictures["part"] ?: current?.renders?.firstOrNull()?.let(ProjectGallery::renderPath)
     // A plate drawn by its parts (#691) keeps its own picture as the still until they are here.
     ProjectGallery.Kind.Plate -> (entry.drawing as? ProjectGallery.Drawing.Picture)?.path ?: plates?.firstOrNull { "plate-${it.id}" == entry.id }?.thumbnail
+    ProjectGallery.Kind.Inside -> (entry.drawing as? ProjectGallery.Drawing.Picture)?.path
     ProjectGallery.Kind.Together -> pictures["together"]
     ProjectGallery.Kind.Scan -> pictures["scan"] ?: pictures["photo"]
 }?.ifEmpty { null }
@@ -239,7 +244,7 @@ fun Project.still(entry: ProjectGallery.Entry): Still {
         ProjectGallery.Kind.Part -> "part"
         ProjectGallery.Kind.Together -> "together"
         ProjectGallery.Kind.Scan -> "scan"
-        ProjectGallery.Kind.Plate -> return Still.NotAvailable
+        ProjectGallery.Kind.Plate, ProjectGallery.Kind.Inside -> return Still.NotAvailable
     }
     return if (pictureStates[role] == "failed") Still.NotAvailable else Still.Waiting
 }

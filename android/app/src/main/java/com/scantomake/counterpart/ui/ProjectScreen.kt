@@ -327,6 +327,12 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
             shown.current?.draft?.let { DraftDesignNote(it) }
             // The same design's own checks, apart from the draft's reasons above and the plates below.
             shown.current?.designChecks?.let { DesignChecksNote(it) }
+            shown.current?.showcase?.takeIf { it.hasDetailContent }?.let { showcase ->
+                DesignShowcaseCard(
+                    showcase = showcase,
+                    onShowInside = if (!showcase.explodedRender.isNullOrEmpty()) {{ chosen = "inside" }} else null,
+                )
+            }
             // Under What you scanned (design §3.3): make something else from this scan, on any project the computer has a
             // scan for, whatever its kind; where this one's scan came from; what else was made from it.
             val lineage = ScanLineage(project, projects)

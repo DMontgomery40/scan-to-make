@@ -3762,6 +3762,133 @@
     }
    ],
    "canLocate": true
+  },
+  {
+   "name": "a CAD design with studio showcase adds Inside and prefers studio hero",
+   "project": {
+    "id": "00000000-0000-4000-8000-000000000091",
+    "createdAtMs": 1,
+    "updatedAtMs": 2,
+    "state": "ready",
+    "kind": "fit",
+    "photos": [],
+    "picture": "pictures/part.png",
+    "current": {
+     "model": "current/model.stl",
+     "renders": [
+      "current/renders/0-hero.png",
+      "current/renders/exploded.png"
+     ],
+     "showcase": {
+      "partCount": 3,
+      "parts": [
+       {
+        "name": "Sun Gear",
+        "color": "#E0653B",
+        "material": "PLA",
+        "sizeMm": [
+         24,
+         24,
+         8
+        ]
+       },
+       {
+        "name": "Ring",
+        "color": "#2C4975",
+        "material": "PLA",
+        "sizeMm": [
+         64,
+         64,
+         10
+        ]
+       }
+      ],
+      "estimatedGrams": 42.5,
+      "hardware": [
+       "2x M3x8 screws"
+      ],
+      "mechanisms": [
+       "rotary"
+      ],
+      "tagline": "Three-gear fidget spinner.",
+      "howItWorks": [
+       "Turn the rim to spin the planets."
+      ],
+      "highlight": {
+       "value": "3x",
+       "label": "gear ratio"
+      },
+      "heroRender": "current/renders/0-hero.png",
+      "explodedRender": "current/renders/exploded.png"
+     }
+    }
+   },
+   "picturePath": "renders/0-hero.png",
+   "entries": [
+    {
+     "id": "result",
+     "kind": "part",
+     "label": "Your part",
+     "drawing": {
+      "model": "model.stl"
+     },
+     "colour": "neutral",
+     "measures": "Part",
+     "still": "renders/0-hero.png",
+     "ar": "model.stl",
+     "placementSurface": true
+    },
+    {
+     "id": "inside",
+     "kind": "inside",
+     "label": "Inside",
+     "drawing": {
+      "picture": "renders/exploded.png"
+     },
+     "colour": "own",
+     "measures": "Inside",
+     "still": "renders/exploded.png",
+     "ar": null,
+     "placementSurface": false
+    }
+   ]
+  },
+  {
+   "name": "unsafe showcase render paths are ignored by the gallery and thumbnail",
+   "project": {
+    "id": "00000000-0000-4000-8000-000000000092",
+    "createdAtMs": 1,
+    "updatedAtMs": 2,
+    "state": "ready",
+    "kind": "fit",
+    "photos": [],
+    "current": {
+     "model": "current/model.stl",
+     "renders": [],
+     "showcase": {
+      "partCount": 1,
+      "parts": [],
+      "heroRender": "/etc/passwd",
+      "explodedRender": "../secret.png"
+     }
+    }
+   },
+   "picturePath": null,
+   "entries": [
+    {
+     "id": "result",
+     "kind": "part",
+     "label": "Your part",
+     "drawing": {
+      "model": "model.stl"
+     },
+     "colour": "neutral",
+     "measures": "Part",
+     "still": "waiting",
+     "ar": "model.stl",
+     "placementSurface": true
+    }
+   ]
   }
  ]
 }

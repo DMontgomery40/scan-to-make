@@ -2,7 +2,7 @@ import { withDesktop, desktopButton, press, fillInput, chooseOption, sliceNow } 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { ar, canLocate, isPlacementSurface, gallery, partMesh, drawnColour, drawnParts, pictureFor, photoPicture, still, filePath, stageStill, pictureClock, PICTURE_PATIENCE_MS, NOT_DRAWN_LINE } from "../src/gallery";
+import { ar, canLocate, isPlacementSurface, gallery, partMesh, drawnColour, drawnParts, pictureFor, picturePath, photoPicture, still, filePath, stageStill, pictureClock, PICTURE_PATIENCE_MS, NOT_DRAWN_LINE } from "../src/gallery";
 import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ProjectPage, ProjectView } from "../src/ProjectView";
@@ -113,6 +113,7 @@ test("every client derives the same pictures from the shared gallery cases", () 
     const entries = gallery(item.project as Project);
     assert.deepEqual(entries.map((e) => e.id), item.entries.map((e: { id: string }) => e.id), item.name);
     if (item.photoPicture) assert.equal(photoPicture(item.project as Project), item.photoPicture, item.name);
+    if ("picturePath" in item) assert.equal(picturePath(item.project as Project) ?? null, item.picturePath, item.name);
     if (item.canLocate !== undefined) assert.equal(canLocate(item.project as Project), item.canLocate, item.name);
     entries.forEach((entry, index) => {
       const want = item.entries[index];

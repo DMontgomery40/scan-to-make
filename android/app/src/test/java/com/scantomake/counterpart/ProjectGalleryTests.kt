@@ -36,6 +36,7 @@ class ProjectGalleryTests {
             val entries = ProjectGallery.of(project).entries
             assertEquals(name, expected.map { it["id"]!!.jsonPrimitive.content }, entries.map { it.id })
             item["photoPicture"]?.let { assertEquals(name, it.jsonPrimitive.content, project.photoPicture()) }
+            if (item.containsKey("picturePath")) assertEquals(name, (item["picturePath"] as? JsonPrimitive)?.contentOrNull, project.picturePath())
             item["canLocate"]?.let { assertEquals(name, it.jsonPrimitive.boolean, project.canLocate) }
             entries.zip(expected).forEach { (entry, want) ->
                 assertEquals(name, want["kind"]!!.jsonPrimitive.content, entry.kind.wire)
