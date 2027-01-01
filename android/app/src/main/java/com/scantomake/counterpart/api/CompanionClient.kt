@@ -299,15 +299,15 @@ class CompanionClient(
         return one(request("POST", "/v1/objects/$id/start", jsonOf("allowIncompleteCapture" to true, "expectedCapture" to expected)))
     }
 
-    suspend fun start(id: String, captureManifest: JsonObject? = null): Project =
-        one(request("POST", "/v1/objects/$id/start", if (captureManifest != null) jsonOf("captureManifest" to captureManifest) else JsonObject(emptyMap())))
+    suspend fun start(id: String, captureManifest: JsonObject? = null, reasoningEffort: String? = null): Project =
+        one(request("POST", "/v1/objects/$id/start", jsonOf("captureManifest" to captureManifest, "reasoningEffort" to reasoningEffort?.takeIf { it.isNotEmpty() })))
     /** Stops an active or queued pass for this project (`POST /v1/objects/:id/cancel-pass`). */
     suspend fun cancelPass(id: String): Project =
         one(request("POST", "/v1/objects/$id/cancel-pass", JsonObject(emptyMap())))
     /** Ask for changes: a new pass with your text. Upload new photos first. */
     /** [messageId] is this note's own id ([NoteAttempt]): the Mac records a note once per id. */
-    suspend fun correct(id: String, note: String, photoNames: List<String>? = null, messageId: String? = null): Project =
-        one(request("POST", "/v1/objects/$id/corrections", jsonOf("note" to note, "photoNames" to photoNames, "messageId" to messageId)))
+    suspend fun correct(id: String, note: String, photoNames: List<String>? = null, messageId: String? = null, reasoningEffort: String? = null): Project =
+        one(request("POST", "/v1/objects/$id/corrections", jsonOf("note" to note, "photoNames" to photoNames, "messageId" to messageId, "reasoningEffort" to reasoningEffort?.takeIf { it.isNotEmpty() })))
     /** Answers the open Ask with uploaded photos, a best guess, or words. */
     /** `sizes`: a size question's numbers (`AskSizesForm.answer`), which may go with words and photos. */
     suspend fun answerAsk(id: String, bestGuess: Boolean = false, text: String? = null, photoNames: List<String> = emptyList(), sizes: List<AskSizesForm.Answer> = emptyList()): Project {
@@ -350,8 +350,8 @@ class CompanionClient(
     suspend fun rename(id: String, title: String) = changeProjectSettings(id, jsonOf("title" to title))
     suspend fun duplicate(id: String) = one(request("POST", "/v1/objects/$id/duplicate", JsonObject(emptyMap())))
     /** Make something else from this project's scan (design §3.3): the computer copies the scan into a new project. */
-    suspend fun makeFromScan(id: String, kind: String, instructions: String, fit: ProjectFit? = null, destinationId: String? = null, deferStart: Boolean = false) =
-        one(request("POST", "/v1/objects/$id/make-from-scan", makeFromScanBody(kind, instructions, fit, destinationId, deferStart)))
+    suspend fun makeFromScan(id: String, kind: String, instructions: String, fit: ProjectFit? = null, destinationId: String? = null, deferStart: Boolean = false, reasoningEffort: String? = null) =
+        one(request("POST", "/v1/objects/$id/make-from-scan", makeFromScanBody(kind, instructions, fit, destinationId, deferStart, reasoningEffort)))
     /** Where the scanned object sits in a fit part made before passes said: a short pass that changes no geometry (docs/protocols/seats.md). */
     suspend fun locate(id: String, versionId: String? = null, refresh: Boolean = false) = one(request("POST", "/v1/objects/$id/locate",
         JsonObject(buildMap {
@@ -565,6 +565,14 @@ class CompanionClient(
     suspend fun settings(): JsonObject = request("GET", "/v1/settings")["settings"].obj ?: throw invalid()
     suspend fun testAI(revision: String): JsonObject =
         request("POST", "/v1/settings/ai/test", jsonOf("revision" to revision))["settings"].obj ?: throw invalid()
+    suspend fun setAIApiKey(revision: String, provider: String, model: String, apiKey: String, reasoningEffort: String? = null): JsonObject =
+        request("POST", "/v1/settings/ai/api-key", jsonOf(
+            "expectedRevision" to revision,
+            "provider" to provider,
+            "model" to model,
+            "apiKey" to apiKey,
+            "reasoningEffort" to reasoningEffort?.takeIf { it.isNotEmpty() },
+        ))["settings"].obj ?: throw invalid()
 
     suspend fun changeSettings(patch: JsonObject): JsonObject = request("PATCH", "/v1/settings", patch)["settings"].obj ?: throw invalid()
     /** Settings → the code design engine's row, read fresh (the plain settings read never starts the printer MCP). */

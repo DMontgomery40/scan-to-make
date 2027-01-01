@@ -12,6 +12,7 @@ import ControlKit
 @main enum EntryPoint {
     static func main() {
         if CommandLine.arguments.dropFirst().first == "--model-worker" { launchModelWorker(Installation(bundle:.main)) }
+        if CommandLine.arguments.dropFirst().first == "--model-credentials" { handleModelCredentials() }
         if CommandLine.arguments.contains("--companion-agent") { launchAgent(Installation(bundle:.main)) }
         if CommandLine.arguments.contains("--unregister-agent") {
             do { try Installation(bundle:.main).service.unregister(); exit(0) }

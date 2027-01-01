@@ -156,3 +156,63 @@ func launchModelWorker(_ installation: Installation) -> Never {
     }
     exit(2)
 }
+
+/// Headless signed credential helper invoked by the companion for phone-submitted API keys.
+/// Secrets cross stdin only and are never echoed to stdout, stderr, or disk.
+func handleModelCredentials() -> Never {
+    umask(0o077)
+    struct StoreInput: Decodable { let choice: ModelAccessChoice; let secret: String }
+    struct StoreOutput: Encodable { let choice: ModelAccessChoice }
+    struct RemoveInput: Decodable { let reference: UUID }
+    struct RemoveOutput: Encodable { let removed: Bool }
+    func fail(_ message: String) -> Never {
+        fputs(message + "\n", stderr)
+        exit(1)
+    }
+    do {
+        let args = Array(CommandLine.arguments.dropFirst(2))
+        guard args.count == 1, let action = args.first, ["store", "remove"].contains(action) else {
+            fail("Invalid credential request.")
+        }
+        var input = Data()
+        while let chunk = try FileHandle.standardInput.read(upToCount: 4096), !chunk.isEmpty {
+            input.append(chunk)
+            guard input.count <= 65536 else { fail("The request is too large.") }
+        }
+        let keychain = ModelKeychain()
+        if action == "store" {
+            let req = try JSONDecoder().decode(StoreInput.self, from: input)
+            let reference = UUID()
+            let bound: ModelAccessChoice
+            switch req.choice.kind {
+            case let .api(provider, model, _):
+                bound = .api(provider: provider, model: model, keychainRef: reference, reasoningEffort: req.choice.reasoningEffort)
+            case let .endpoint(url, model, _):
+                bound = .endpoint(url: url, model: model, keychainRef: reference, reasoningEffort: req.choice.reasoningEffort)
+            default:
+                fail("Only API and endpoint choices take a saved key.")
+            }
+            try keychain.save(req.secret, for: bound)
+            let encoded = try JSONEncoder().encode(StoreOutput(choice: bound))
+            FileHandle.standardOutput.write(encoded)
+            FileHandle.standardOutput.write(Data("\n".utf8))
+            exit(0)
+        } else {
+            let req = try JSONDecoder().decode(RemoveInput.self, from: input)
+            try keychain.remove(req.reference)
+            let encoded = try JSONEncoder().encode(RemoveOutput(removed: true))
+            FileHandle.standardOutput.write(encoded)
+            FileHandle.standardOutput.write(Data("\n".utf8))
+            exit(0)
+        }
+    } catch let error as ModelAccessError {
+        switch error {
+        case .invalidSecret: fail("That key doesn't look right.")
+        case .invalidChoice: fail("Check the model name and provider.")
+        case .credentialLocked: fail("Unlock your Mac's keychain, then try again.")
+        default: fail("Couldn't save the key in your Mac's keychain.")
+        }
+    } catch {
+        fail("Couldn't save the key in your Mac's keychain.")
+    }
+}

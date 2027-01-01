@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.scantomake.counterpart.MainActivity
 import com.scantomake.counterpart.api.CompanionException
+import com.scantomake.counterpart.api.ModelPreference
 import com.scantomake.counterpart.api.PrinterCatalog
 import com.scantomake.counterpart.api.PrinterDestination
 import com.scantomake.counterpart.api.Project
@@ -90,6 +91,7 @@ fun NewProjectScreen(job: String?, close: () -> Unit, started: (String) -> Unit,
     val catalog by state.catalog.collectAsState()
     // A kept scan (design §3.3): the page's ("Make something else from this scan"), or one chosen below.
     var picked by remember { mutableStateOf(seed) }
+    var reasoningEffort by remember { mutableStateOf<String?>(null) }
     val prefs = app.prefs
     val scope = rememberCoroutineScope()
     val macName by state.macName.collectAsState()
@@ -289,6 +291,14 @@ fun NewProjectScreen(job: String?, close: () -> Unit, started: (String) -> Unit,
                     explicitPrinterPicked = true
                 },
             )
+            if (scanUse != "later") {
+                ReasoningEffortPicker(
+                    selected = reasoningEffort,
+                    enabled = working == null,
+                    tag = "new-reasoning-effort",
+                    onSelect = { reasoningEffort = it },
+                )
+            }
             Text("Describe it, scan it, or both. Your computer can look up published sizes, like a phone or a mic. Paste a MakerWorld or Printables link to print a published model.",
                 color = Palette.secondary, fontSize = 13.sp)
             if (link != null) GlassCard(Modifier.fillMaxWidth()) {
@@ -362,9 +372,10 @@ fun NewProjectScreen(job: String?, close: () -> Unit, started: (String) -> Unit,
             run("make") {
                 val d = draft()
                 val chosen = photos.toList()
+                val effort = reasoningEffort
                 prefs.edit().remove("CounterpartNewDraft").remove("CounterpartNewDraftId").apply()
                 state.sendInBackground(d.id) {
-                    state.show(Media.sendProject(context, app.uploader, app.companion, d.id, chosen) { arrived, total ->
+                    state.show(Media.sendProject(context, app.uploader, app.companion, d.id, chosen, reasoningEffort = effort) { arrived, total ->
                         state.setSendCounts(d.id, arrived, total)
                     })
                 }
@@ -436,6 +447,7 @@ private fun SeededNewProject(source: Project, close: () -> Unit, removable: Bool
     var words by remember { mutableStateOf("") }
     var selectedPrinterId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var explicitPrinterPicked by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var seedReasoningEffort by remember { mutableStateOf<String?>(null) }
     var extraPhotos by remember { mutableStateOf(listOf<File>()) }
     var pickingPhotos by remember { mutableStateOf(false) }
     var createdSeed by remember(source.id) { mutableStateOf<Project?>(null) }
@@ -524,6 +536,12 @@ private fun SeededNewProject(source: Project, close: () -> Unit, removable: Bool
                     explicitPrinterPicked = true
                 },
             )
+            ReasoningEffortPicker(
+                selected = seedReasoningEffort,
+                enabled = !working && !locked,
+                tag = "seed-reasoning-effort",
+                onSelect = { seedReasoningEffort = it },
+            )
             problem?.let { Text(it, color = Palette.failed, fontSize = 14.sp) }
         }
         PrimaryButton(when { use == null -> "Choose what this scan becomes"; use == "fit" && words.isBlank() -> "Say what it should fit"; use == "copy" -> ScanLineage.COPY_CHOICE; else -> "Send" },
@@ -551,7 +569,7 @@ private fun SeededNewProject(source: Project, close: () -> Unit, removable: Bool
                             createdSeed = it
                         }
                     } else {
-                        app.companion.makeFromScan(source.id, use!!, words, if (use == "fit") sizes.fit() else null, destinationId = destinationToSend, deferStart = deferred).also {
+                        app.companion.makeFromScan(source.id, use!!, words, if (use == "fit") sizes.fit() else null, destinationId = destinationToSend, deferStart = deferred, reasoningEffort = if (deferred) null else seedReasoningEffort).also {
                             state.show(it)
                             if (deferred) createdSeed = it
                         }
@@ -563,7 +581,7 @@ private fun SeededNewProject(source: Project, close: () -> Unit, removable: Bool
                     val needsStart = made.state == Project.State.New ||
                         ((made.state == Project.State.TouchingUp || made.state == Project.State.Failed) && made.scan == null)
                     if (deferred && needsStart) {
-                        made = app.companion.start(made.id)
+                        made = app.companion.start(made.id, reasoningEffort = seedReasoningEffort)
                         state.show(made)
                     }
                     createdSeed = null
@@ -592,6 +610,24 @@ fun ExistingScans(projects: List<Project>, pick: (String) -> Unit) {
             }
         }
     }
+}
+
+@Composable
+fun ReasoningEffortPicker(selected: String?, enabled: Boolean, tag: String, onSelect: (String?) -> Unit) {
+    var picking by remember { mutableStateOf(false) }
+    val label = ModelPreference.EFFORTS.firstOrNull { it.value == selected }?.label ?: "Default"
+    SecondaryButton("Reasoning level: $label", Modifier.fillMaxWidth().testTag(tag), enabled = enabled) { picking = true }
+    if (picking) AlertDialog(
+        onDismissRequest = { picking = false },
+        title = { Text("Reasoning level") },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            for (option in ModelPreference.EFFORTS) TextButton(
+                modifier = Modifier.testTag("$tag-${option.value ?: "default"}"),
+                onClick = { picking = false; onSelect(option.value) },
+            ) { Text(option.label) }
+        } },
+        confirmButton = { TextButton(onClick = { picking = false }) { Text("Cancel") } },
+    )
 }
 
 @Composable

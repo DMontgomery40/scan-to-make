@@ -10,7 +10,7 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {ControlFailure} from './local-control-protocol.js';
 import {ModelPreferenceSchema,ModelAccessRecordSchema,type ModelAccessCheck,type ModelAccessRecord} from './model-access-protocol.js';
-import {createModelWorker,type ModelWorker} from './model-access-worker.js';
+import {createModelCredentialHelper,createModelWorker,type ModelCredentialHelper,type ModelWorker} from './model-access-worker.js';
 
 async function writeRecord(path:string,record:ModelAccessRecord,createOnly=false,signal?:AbortSignal) {
   const temporary = path+'.'+randomUUID();
@@ -45,11 +45,13 @@ export class ModelAccessService {
   readonly #closing = new AbortController();
   readonly #workers = new WorkerLifetime();
   private readonly worker:ModelWorker;
-  private constructor(private path:string,private record:ModelAccessRecord,launch:ModelWorker,private readonly select?:LoginDefault) {
+  private readonly credentials:ModelCredentialHelper;
+  private constructor(private path:string,private record:ModelAccessRecord,launch:ModelWorker,private readonly select?:LoginDefault,credentials?:ModelCredentialHelper) {
     this.worker = (choice, args, options) =>
       this.#workers.run(signal => launch(choice, args, {...options, signal}), options.signal);
+    this.credentials = credentials ?? createModelCredentialHelper(process.env.SCAN_TO_MAKE_MODEL_WORKER);
   }
-  static async open(directory:string,worker:ModelWorker = createModelWorker(process.env.SCAN_TO_MAKE_MODEL_WORKER), options:{legacyClaude?:boolean;defaultLogin?:LoginDefault} = {}):Promise<ModelAccessService> {
+  static async open(directory:string,worker:ModelWorker = createModelWorker(process.env.SCAN_TO_MAKE_MODEL_WORKER), options:{legacyClaude?:boolean;defaultLogin?:LoginDefault;credentials?:ModelCredentialHelper} = {}):Promise<ModelAccessService> {
     const parent = await lstat(directory);
     if (!parent.isDirectory() || (parent.mode & 0o077) !== 0 || parent.uid !== process.getuid?.()) throw new Error('Model access requires private storage');
     const path = join(directory,'model-access.json');
@@ -76,7 +78,7 @@ export class ModelAccessService {
         throw failure;
       }
     }
-    return new ModelAccessService(path,record,worker,options.defaultLogin);
+    return new ModelAccessService(path,record,worker,options.defaultLogin,options.credentials);
   }
   get() {
     const {revision,choice,automatic}=this.record;
@@ -127,6 +129,41 @@ export class ModelAccessService {
     this.writes = operation.catch(() => {});
     return operation;
   }
+  async setApiKey(
+    expectedRevision:string,
+    input:{provider:'anthropic'|'openai'|'openrouter';model:string;apiKey:string;reasoningEffort?:ReasoningEffort},
+    request?:AbortSignal,
+  ) {
+    const signal = AbortSignal.any([this.#closing.signal,AbortSignal.timeout(10000),...(request?[request]:[])]);
+    const operation = this.writes.then(async () => {
+      signal.throwIfAborted();
+      if (expectedRevision.toLowerCase() !== this.record.revision) throw new ControlFailure('conflict');
+      const effort = input.reasoningEffort ?? ('reasoningEffort' in this.record.choice ? this.record.choice.reasoningEffort : undefined);
+      const draft = {
+        kind:'api' as const,
+        provider:input.provider,
+        model:input.model,
+        keychainRef:randomUUID(),
+        ...(effort ? {reasoningEffort:effort} : {}),
+      };
+      const bound = await this.credentials.store(draft, input.apiKey, signal);
+      const record:ModelAccessRecord = {version:1,revision:randomUUID(),choice:bound};
+      try {
+        await writeRecord(this.path,record,false,signal);
+      } catch (error) {
+        if ('keychainRef' in bound && bound.keychainRef) await this.credentials.remove(bound.keychainRef).catch(()=>{});
+        throw error;
+      }
+      this.controller?.abort(); this.controller = undefined; this.check = undefined;
+      this.record = record; this.changed();
+      return this.get();
+    }).catch(error=>{
+      if(signal.aborted && !(error instanceof ControlFailure))throw new ControlFailure('unavailable','Saving the key took too long. Try again.');
+      throw error;
+    });
+    this.writes = operation.catch(() => {});
+    return operation;
+  }
   startCheck(revision:string) {
     if (revision.toLowerCase() !== this.record.revision) throw new ControlFailure('conflict');
     if (this.check?.state === 'checking') return this.get();
@@ -148,9 +185,10 @@ export class ModelAccessService {
     return this.get();
   }
   /** Snapshot before any preparation/queue wait. Settings writes cancel checks, never jobs. */
-  projectWorker():ProjectWorker {
+  projectWorker(reasoningEffort?:ReasoningEffort):ProjectWorker {
     const choice = structuredClone(this.record.choice);
     if (choice.kind === 'none') throw new ControlFailure('unavailable','AI is off. Choose an AI provider in Settings before starting a model job.');
+    if (reasoningEffort) choice.reasoningEffort = reasoningEffort;
     // Only Claude Code takes the invocation's own arguments, `--chrome` among them; API, endpoint and Codex workers don't.
     return Object.assign(async (inv: Parameters<ProjectWorker>[0], options: Parameters<ProjectWorker>[1]): Promise<WorkerRun> => {
       options.signal?.throwIfAborted();

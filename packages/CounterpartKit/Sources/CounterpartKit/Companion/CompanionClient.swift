@@ -380,8 +380,10 @@ public final class CompanionClient: @unchecked Sendable {
         json["fit"] = kind == "fit" ? fit?.json ?? NSNull() : NSNull()
         return json
     }
-    public func start(_ id: String, captureManifest: [String: Any]? = nil) async throws -> Project {
-        try await request("POST", "/v1/objects/\(id)/start", json: captureManifest.map { ["captureManifest": $0] } ?? [:], as: One.self).object
+    public func start(_ id: String, captureManifest: [String: Any]? = nil, reasoningEffort: String? = nil) async throws -> Project {
+        var json: [String: Any] = captureManifest.map { ["captureManifest": $0] } ?? [:]
+        if let reasoningEffort, !reasoningEffort.isEmpty { json["reasoningEffort"] = reasoningEffort }
+        return try await request("POST", "/v1/objects/\(id)/start", json: json, as: One.self).object
     }
     /// Separate from normal starts and upload retries. Only the confirmation button uses this path.
     public func startIncompleteCapture(_ id: String, capture: Project.IncompleteCapture) async throws -> Project {
@@ -412,10 +414,11 @@ public final class CompanionClient: @unchecked Sendable {
     }
     /// Ask for changes: a new pass with your text. Upload new photos first.
     /// `messageId` is this note's own id (`NoteAttempts`, `CorrectionQueue.Message.id`): the Mac records it once.
-    public func correct(_ id: String, _ note: String, photoNames: [String]? = nil, messageId: String? = nil) async throws -> Project {
+    public func correct(_ id: String, _ note: String, photoNames: [String]? = nil, messageId: String? = nil, reasoningEffort: String? = nil) async throws -> Project {
         var json: [String: Any] = ["note": note]
         if let photoNames { json["photoNames"] = photoNames }
         if let messageId { json["messageId"] = messageId }
+        if let reasoningEffort, !reasoningEffort.isEmpty { json["reasoningEffort"] = reasoningEffort }
         return try await request("POST", "/v1/objects/\(id)/corrections", json: json, as: One.self).object
     }
     /// Answers the open Ask with explicitly named uploaded photos, a best guess, or words.
@@ -483,10 +486,10 @@ public final class CompanionClient: @unchecked Sendable {
     /// Make something else from this project's scan (design §3.3): a new project of `kind` (`fit` or `copy`) with the
     /// person's words, seeded on the Mac with a copy of this one's scan, photos and checked sizes. Nothing is sent from
     /// this phone. `POST /v1/objects/<id>/make-from-scan`.
-    public func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil, destinationId: String? = nil, deferStart: Bool = false) async throws -> Project {
-        try await request("POST", "/v1/objects/\(id)/make-from-scan", json: Self.makeFromScanBody(kind: kind, instructions: instructions, fit: fit, destinationId: destinationId, deferStart: deferStart), as: One.self).object
+    public func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil, destinationId: String? = nil, deferStart: Bool = false, reasoningEffort: String? = nil) async throws -> Project {
+        try await request("POST", "/v1/objects/\(id)/make-from-scan", json: Self.makeFromScanBody(kind: kind, instructions: instructions, fit: fit, destinationId: destinationId, deferStart: deferStart, reasoningEffort: reasoningEffort), as: One.self).object
     }
-    static func makeFromScanBody(kind: String, instructions: String, fit: ProjectFit?, destinationId: String? = nil, deferStart: Bool = false) -> [String: Any] {
+    static func makeFromScanBody(kind: String, instructions: String, fit: ProjectFit?, destinationId: String? = nil, deferStart: Bool = false, reasoningEffort: String? = nil) -> [String: Any] {
         let text = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
         var json: [String: Any] = ["kind": kind == "fit" ? "fit" : "copy"]
         if !text.isEmpty { json["instructions"] = text }
@@ -495,6 +498,7 @@ public final class CompanionClient: @unchecked Sendable {
             json["destinationId"] = destinationId
         }
         if deferStart { json["deferStart"] = true }
+        if let reasoningEffort, !reasoningEffort.isEmpty { json["reasoningEffort"] = reasoningEffort }
         return json
     }
     public func duplicate(_ id: String) async throws -> Project {
@@ -793,6 +797,12 @@ public final class CompanionClient: @unchecked Sendable {
     public func setMilestones(_ value: String) async throws -> CompanionSettings { try await changeSettings(SettingsPatch.milestones(value)) }
     /// Tests the AI choice at `revision`; its progress shows in `settings.ai.check`.
     public func testAI(revision: String) async throws { _ = try await send("POST", "/v1/settings/ai/test", body: try JSONSerialization.data(withJSONObject: ["revision": revision])).checked(path: "/v1/settings/ai/test") }
+    /// Sends an API key over the paired TLS connection to be stored only in the computer's Keychain / Secret Service.
+    public func setAIApiKey(revision: String, provider: String, model: String, apiKey: String, reasoningEffort: String? = nil) async throws -> CompanionSettings {
+        var json: [String: Any] = ["expectedRevision": revision, "provider": provider, "model": model, "apiKey": apiKey]
+        if let reasoningEffort, !reasoningEffort.isEmpty { json["reasoningEffort"] = reasoningEffort }
+        return try await request("POST", "/v1/settings/ai/api-key", json: json, as: SettingsReply.self).settings
+    }
     /// Asks the Mac to set up Fusion (it installs an add-in there).
     public func setUpFusion() async throws { _ = try await send("POST", "/v1/settings/fusion/setup", body: Data("{}".utf8)).checked(path: "/v1/settings/fusion/setup") }
     /// The code design engine's row: its own fresh read (the plain settings read never starts the printer MCP), or

@@ -127,12 +127,13 @@ object Media {
         client: CompanionClient,
         id: String,
         photos: List<File>,
+        reasoningEffort: String? = null,
         onCounts: ((Int, Int) -> Unit)? = null,
     ): Project {
         val frames = if (captureFinished(context, id)) captureFrames(context, id) else emptyList()
         if (frames.isEmpty()) {
             sendPhotos(uploader, id, photos, onCounts = onCounts)
-            return client.start(id)
+            return client.start(id, reasoningEffort = reasoningEffort)
         }
         ReconstructionAnswers.hostRefusal({ client.health() }, { kotlinx.coroutines.delay(it) })?.let { throw it }
         val ar = captureKind(context, id) == "ar"
@@ -156,7 +157,7 @@ object Media {
             photos,
             onCounts = onCounts?.let { cb -> { arrived, _ -> cb(frames.size + arrived, total) } },
         )
-        return client.start(id, ReconstructionAnswers.captureManifest(frames.map { it.name }, cameraMetadataRequired = ar))
+        return client.start(id, ReconstructionAnswers.captureManifest(frames.map { it.name }, cameraMetadataRequired = ar), reasoningEffort = reasoningEffort)
     }
 
     suspend fun sendPhotos(

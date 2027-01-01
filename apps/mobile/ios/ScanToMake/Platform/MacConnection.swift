@@ -101,16 +101,16 @@ typealias MacError = CompanionError
         }
         return try await client.create(instructions, kind: link == nil ? kind : "published", url: link, fit: link == nil ? fit : nil, destinationId: destinationId)
     }
-    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil, destinationId: String? = nil, deferStart: Bool = false) async throws -> StmObject {
-        try await client.makeFromScan(id, kind: kind, instructions: instructions, fit: fit, destinationId: destinationId, deferStart: deferStart)
+    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil, destinationId: String? = nil, deferStart: Bool = false, reasoningEffort: String? = nil) async throws -> StmObject {
+        try await client.makeFromScan(id, kind: kind, instructions: instructions, fit: fit, destinationId: destinationId, deferStart: deferStart, reasoningEffort: reasoningEffort)
     }
     func updateDraft(_ id: String, instructions: String, kind: String? = nil, fit: ProjectFit? = nil) async throws -> StmObject {
         try await requireFitFields(fit)
         return try await client.updateDraft(id, instructions: instructions, kind: kind, fit: fit)
     }
-    func start(_ id: String, captureManifest: [String: Any]? = nil) async throws -> StmObject { try await client.start(id, captureManifest: captureManifest) }
+    func start(_ id: String, captureManifest: [String: Any]? = nil, reasoningEffort: String? = nil) async throws -> StmObject { try await client.start(id, captureManifest: captureManifest, reasoningEffort: reasoningEffort) }
     func cancelPass(_ id: String) async throws -> StmObject { try await client.cancelPass(id) }
-    func correct(_ id: String, _ note: String, photoNames: [String]? = nil, messageId: String? = nil) async throws -> StmObject { try await client.correct(id, note, photoNames: photoNames, messageId: messageId) }
+    func correct(_ id: String, _ note: String, photoNames: [String]? = nil, messageId: String? = nil, reasoningEffort: String? = nil) async throws -> StmObject { try await client.correct(id, note, photoNames: photoNames, messageId: messageId, reasoningEffort: reasoningEffort) }
     func closeup(_ id: String, bestGuess: Bool, photoNames: [String] = []) async throws -> StmObject { try await client.answerAsk(id, bestGuess: bestGuess, photoNames: photoNames) }
     func answerPrintConfirmation(_ id: String, response: PrintConfirmationResponse) async throws -> StmObject {
         try await client.answerPrintConfirmation(id, response: response)
@@ -146,7 +146,7 @@ typealias MacError = CompanionError
     /// Sends a new project's files and starts it: a finished capture for it first (sent as it was, never
     /// recaptured), then the chosen photos, then start. Everything it needs is on disk, so a send cut short
     /// finishes from the project page or on the next launch, without the sheet that began it.
-    func sendProject(_ id: String, photos: [ChosenPhoto]) async throws -> StmObject {
+    func sendProject(_ id: String, photos: [ChosenPhoto], reasoningEffort: String? = nil) async throws -> StmObject {
         Self.markSendRequested(id)
         if !photos.isEmpty { Self.savePending(id, photos) }
         let chosen = photos.isEmpty ? Self.pendingPhotos(id) : photos
@@ -154,7 +154,7 @@ typealias MacError = CompanionError
         if HandheldCapture.finished(id) {
             let (manifest, uploadedCount) = try await uploadHandheldWithCount(id, extraTotal: chosen.count)
             try await sendChosen(id, chosen, offset: uploadedCount, total: uploadedCount + chosen.count, reportProgress: true)
-            sent = try await start(id, captureManifest: manifest)
+            sent = try await start(id, captureManifest: manifest, reasoningEffort: reasoningEffort)
         } else if let kept = keptScan(id) {
             // A stopped scan goes like a finished one, as its photos (#791): Send never leaves it on the phone.
             let manifest: [String: Any]?, run: String, uploadedCount: Int
@@ -164,10 +164,10 @@ typealias MacError = CompanionError
             }
             try await sendChosen(id, chosen, offset: uploadedCount, total: uploadedCount + chosen.count, reportProgress: true)
             try Self.ensureStillSending(id, run: run)
-            sent = try await start(id, captureManifest: manifest)
+            sent = try await start(id, captureManifest: manifest, reasoningEffort: reasoningEffort)
         } else {
             try await sendChosen(id, chosen, reportProgress: true)
-            sent = try await start(id)
+            sent = try await start(id, reasoningEffort: reasoningEffort)
         }
         Self.clearPending(id)
         Self.setPendingDeclare(project: id, run: nil)   // the send declared it itself

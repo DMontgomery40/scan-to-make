@@ -14,7 +14,8 @@ import {acceptsGzip, addVaryAcceptEncoding, GZIP_MIN_BYTES, gzipStream, sendJson
 import type {RemoteScope} from '../remote-auth.js';
 import {InvalidAnswerError, InvalidCaptureCameraError, InvalidCaptureManifestError, InvalidStateError, passKind, projectStatus, type ObjectService} from './service.js';
 import {CameraUnavailableError, type CameraFrame} from '../printing/camera.js';
-import {CompanionSettingsPatchSchema, FitSchema, SizesAnswerSchema, type CaptureDeclaration, type ObjectStatus} from '@scan-to-make/contracts/counterpart';
+import {CompanionSettingsPatchSchema, FitSchema, PhoneAIApiKeySchema, SizesAnswerSchema, type CaptureDeclaration, type ObjectStatus} from '@scan-to-make/contracts/counterpart';
+import {ReasoningEffortSchema} from '@scan-to-make/contracts/model-access';
 import {fitRequest} from './fit.js';
 import {askKind, closedByPrint} from './asks.js';
 import {withNotesOnce} from './notes.js';
@@ -503,6 +504,14 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           catch (error) { if (error instanceof CadSetupRefused) throw new HttpFailure(409, 'conflict', error.message); throw error; }
           return send(response, 200, {settings: await service.settings()});
         }
+        if (url.pathname === '/v1/settings/ai/api-key') {
+          if (request.method !== 'POST') throw new HttpFailure(405, 'method-not-allowed');
+          await authorize(SETTINGS);
+          const input = await json<unknown>(request, 32 * 1024);
+          const parsed = PhoneAIApiKeySchema.safeParse(input);
+          if (!parsed.success) throw new HttpFailure(400, 'invalid-request');
+          return send(response, 200, {settings: await service.setAIApiKey(parsed.data)});
+        }
         if (url.pathname === '/v1/settings/ai/test' || url.pathname === '/v1/settings/fusion/setup') {
           if (request.method !== 'POST') throw new HttpFailure(405, 'method-not-allowed');
           await authorize(SETTINGS);
@@ -852,12 +861,14 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           case 'start': {
             const input = await json<unknown>(request, 128 * 1024);
             if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpFailure(400, 'invalid-request');
-            const {captureManifest, allowIncompleteCapture, expectedCapture} = input as Record<string, unknown>;
+            const {captureManifest, allowIncompleteCapture, expectedCapture, reasoningEffort: rawEffort} = input as Record<string, unknown>;
+            const effort = rawEffort === undefined ? undefined : ReasoningEffortSchema.safeParse(rawEffort);
+            if (effort && !effort.success) throw new HttpFailure(400, 'invalid-request');
             if (allowIncompleteCapture === undefined || allowIncompleteCapture === false) {
-              object = await service.start(id, captureManifest, sender);
+              object = await service.start(id, captureManifest, sender, effort ? {reasoningEffort: effort.data} : {});
               break;
             }
-            const options = parameters['objects.start'].safeParse({id, allowIncompleteCapture, expectedCapture});
+            const options = parameters['objects.start'].safeParse({id, allowIncompleteCapture, expectedCapture, ...(effort ? {reasoningEffort: effort.data} : {})});
             if (!options.success || captureManifest !== undefined) throw new HttpFailure(400, 'invalid-request');
             // Only local control can act without the identity of the declaring phone.
             object = await service.start(id, undefined, sender ?? '', options.data);
@@ -892,12 +903,14 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
             object=await service.locate(id,versionId,value?.refresh);break;
           }
           case 'corrections': {
-            const {note, photoNames, messageId} = await json<{note?: unknown; photoNames?: unknown; messageId?: unknown}>(request);
+            const {note, photoNames, messageId, reasoningEffort: rawEffort} = await json<{note?: unknown; photoNames?: unknown; messageId?: unknown; reasoningEffort?: unknown}>(request);
             if (typeof note !== 'string' || !note.trim() || note.length > 4000) throw new HttpFailure(400, 'invalid-request');
             // The client's own id for this note, so the same note sent again is never recorded twice.
             if (messageId !== undefined && (typeof messageId !== 'string' || !/^[A-Za-z0-9-]{8,64}$/.test(messageId))) throw new HttpFailure(400, 'invalid-request');
             if (photoNames !== undefined && (!Array.isArray(photoNames) || photoNames.length > 100 || photoNames.some(name => typeof name !== 'string' || name.length > 128))) throw new HttpFailure(400, 'invalid-request');
-            object = await service.correct(id, note, [], photoNames as string[] | undefined, messageId as string | undefined);
+            const effort = rawEffort === undefined ? undefined : ReasoningEffortSchema.safeParse(rawEffort);
+            if (effort && !effort.success) throw new HttpFailure(400, 'invalid-request');
+            object = await service.correct(id, note, [], photoNames as string[] | undefined, messageId as string | undefined, effort?.data);
             break;
           }
           case 'closeup': {

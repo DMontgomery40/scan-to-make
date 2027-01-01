@@ -455,8 +455,10 @@ public extension ControlClient {
         return result.activity
     }
     /// Starts the touch-up again, after one that failed without a model.
-    func startObject(_ id: String) async throws -> Project {
-        let result: ObjectReply = try await call("objects.start", ["id": .string(id)]); return result.object
+    func startObject(_ id: String, reasoningEffort: String? = nil) async throws -> Project {
+        var params: [String: JSONValue] = ["id": .string(id)]
+        if let reasoningEffort, !reasoningEffort.isEmpty { params["reasoningEffort"] = .string(reasoningEffort) }
+        let result: ObjectReply = try await call("objects.start", params); return result.object
     }
     func startIncompleteCapture(_ id: String, capture: Project.IncompleteCapture) async throws -> Project {
         guard capture.enough, capture.canStart else { throw ControlClientError.invalidResponse }
@@ -474,11 +476,12 @@ public extension ControlClient {
     /// Sends a correction back to the touch-up; the object returns to touching up. `photos` are absolute paths on
     /// this Mac, sent only to a companion with `objectsCreate` (it copies them into the project).
     /// `messageId` (this note's own id) only to a companion with `messageIds`; an older one refuses the field.
-    func correctObject(_ id: String, note: String, photos: [String] = [], photoNames: [String]? = nil, messageId: String? = nil) async throws -> Project {
+    func correctObject(_ id: String, note: String, photos: [String] = [], photoNames: [String]? = nil, messageId: String? = nil, reasoningEffort: String? = nil) async throws -> Project {
         var params: [String: JSONValue] = ["id": .string(id), "note": .string(note)]
         if let messageId { params["messageId"] = .string(messageId) }
         if !photos.isEmpty { params["photos"] = .array(photos.map(JSONValue.string)) }
         if let photoNames { params["photoNames"] = .array(photoNames.map(JSONValue.string)) }
+        if let reasoningEffort, !reasoningEffort.isEmpty { params["reasoningEffort"] = .string(reasoningEffort) }
         let client = try ControlClient(socketPath: socketPath, timeout: max(timeout, Self.timeout(for: "objects.correct")))
         let result: ObjectReply = try await client.call("objects.correct", params); return result.object
     }
@@ -646,12 +649,12 @@ public extension ControlClient {
     /// Make something else from this project's scan (design §3.3): a new project of `kind` with these words, seeded on
     /// this Mac with a copy of the scan, its photos and checked sizes. `objects.makeFromScan`.
     /// A fit carries `fit` (how its exact size is settled), as the iPhone's request does (`CompanionClient.makeFromScanBody`).
-    func makeFromScanObject(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil, destinationId: String? = nil, photos: [String] = []) async throws -> Project {
-        let result: ObjectReply = try await call("objects.makeFromScan", Self.makeFromScanParameters(id, kind: kind, instructions: instructions, fit: fit, destinationId: destinationId, photos: photos))
+    func makeFromScanObject(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil, destinationId: String? = nil, photos: [String] = [], reasoningEffort: String? = nil) async throws -> Project {
+        let result: ObjectReply = try await call("objects.makeFromScan", Self.makeFromScanParameters(id, kind: kind, instructions: instructions, fit: fit, destinationId: destinationId, photos: photos, reasoningEffort: reasoningEffort))
         return result.object
     }
     /// `objects.makeFromScan`'s parameters: `fit` only with a fit's words, like the iPhone's body.
-    static func makeFromScanParameters(_ id: String, kind: String, instructions: String, fit: ProjectFit?, destinationId: String? = nil, photos: [String] = []) -> [String: JSONValue] {
+    static func makeFromScanParameters(_ id: String, kind: String, instructions: String, fit: ProjectFit?, destinationId: String? = nil, photos: [String] = [], reasoningEffort: String? = nil) -> [String: JSONValue] {
         var parameters: [String: JSONValue] = ["id": .string(id), "kind": .string(kind == "fit" ? "fit" : "copy")]
         let words = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
         if !words.isEmpty { parameters["instructions"] = .string(words) }
@@ -667,6 +670,9 @@ public extension ControlClient {
         }
         if !photos.isEmpty {
             parameters["photos"] = .array(photos.map { .string($0) })
+        }
+        if let reasoningEffort, !reasoningEffort.isEmpty {
+            parameters["reasoningEffort"] = .string(reasoningEffort)
         }
         return parameters
     }

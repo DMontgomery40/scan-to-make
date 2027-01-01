@@ -2,6 +2,7 @@ import {z} from 'zod';
 import {materialLabRequest} from './objects/material-lab.js';
 import {spareEdit} from './settings.js';
 import {ModelPreferenceSchema} from './model-access-protocol.js';
+import {ReasoningEffortSchema} from '@scan-to-make/contracts/model-access';
 import {ObtainRequestSchema, PrinterFormSchema} from './printing/setup.js';
 import {CompanionSettingsPatchSchema, FitSchema, ProjectSettingsPatchSchema, SizesAnswerSchema, PrintColourSchema, PrintQualitySchema, PrintStrengthSchema, PrintSettingsSchema} from '@scan-to-make/contracts/counterpart';
 import {ReconstructionAnswerSchema} from '@scan-to-make/contracts/reconstruction';
@@ -107,17 +108,18 @@ export const parameters = {
     items: z.array(z.strictObject({id:z.uuid(), updatedAtMs:z.number().int().nonnegative(), filament:z.number().int().min(1).max(64)})).min(2).max(64),
   }),
   /** A new project made from this one's scan: the scan, photos, capture and checked sizes are copied into it. */
-  'objects.makeFromScan': z.strictObject({id: z.uuid(), kind: z.enum(['fit', 'copy']), instructions: z.string().max(8000).optional(), fit: FitSchema.optional(), destinationId: z.string().min(1).max(256).optional(), photos: z.array(z.string().min(2).max(4096)).max(24).optional(), deferStart: z.boolean().optional()}),
+  'objects.makeFromScan': z.strictObject({id: z.uuid(), kind: z.enum(['fit', 'copy']), instructions: z.string().max(8000).optional(), fit: FitSchema.optional(), destinationId: z.string().min(1).max(256).optional(), photos: z.array(z.string().min(2).max(4096)).max(24).optional(), deferStart: z.boolean().optional(), reasoningEffort: ReasoningEffortSchema.optional()}),
   'objects.locate': z.strictObject({id: z.uuid(),versionId:z.uuid().optional(),refresh:z.boolean().optional()}),
   'objects.passActivity': z.strictObject({id: z.uuid(), index: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)}),
   'objects.start': z.strictObject({
     id: z.uuid(), allowIncompleteCapture: z.boolean().optional(),
     expectedCapture: z.strictObject({received: z.int().nonnegative(), total: z.int().positive(), run: z.string().optional()}).optional(),
+    reasoningEffort: ReasoningEffortSchema.optional(),
   }),
   'objects.cancelPass': z.strictObject({id: z.uuid()}),
   'objects.delete': z.strictObject({id: z.uuid()}),
   'objects.correct': z.strictObject({id: z.uuid(), note: z.string().trim().min(1).max(4000), photoNames: z.array(z.string().min(1).max(128)).max(100).optional(), photos: z.array(z.string().min(2).max(4096)).max(24).optional(),
-    messageId: z.string().regex(/^[A-Za-z0-9-]{8,64}$/).optional()}),
+    messageId: z.string().regex(/^[A-Za-z0-9-]{8,64}$/).optional(), reasoningEffort: ReasoningEffortSchema.optional()}),
   'objects.addStarter': z.strictObject({starterId: z.enum(['scan-platform', 'long-vernier-caliper'])}),
   'objects.create': z.strictObject({instructions: z.string().max(8000).optional(), kind: z.enum(['fit', 'copy', 'published']).optional(), url: z.string().max(2048).optional(), destinationId: z.string().min(1).max(256).optional()}),
   'objects.selectPlate': z.strictObject({id: z.uuid(), fileIndex: z.number().int().nonnegative(), plateIndex: z.number().int().nonnegative()}),

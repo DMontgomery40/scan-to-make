@@ -50,6 +50,30 @@ import CounterpartKit
         await change("ai.effort", SettingsPatch.aiReasoningEffort(effort.isEmpty ? nil : effort, expectedRevision: revision))
     }
 
+    @discardableResult func saveAIApiKey(provider: String, model: String, apiKey: String, reasoningEffort: String?) async -> Bool {
+        guard let revision = settings?.ai?.revision, working == nil else { return false }
+        working = "ai.api-key"; refusal = nil
+        defer { working = nil }
+        do {
+            settings = try await store.mac.client.setAIApiKey(
+                revision: revision,
+                provider: provider,
+                model: model.trimmingCharacters(in: .whitespacesAndNewlines),
+                apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
+                reasoningEffort: reasoningEffort?.isEmpty == false ? reasoningEffort : nil
+            )
+            readFailure = nil
+            return true
+        } catch let failure as CompanionError {
+            refusal = failure.message
+            await load()
+            return false
+        } catch {
+            refusal = CompanionError.unreachable.message
+            return false
+        }
+    }
+
     func testAI() async {
         guard let revision = settings?.ai?.revision, working == nil else { return }
         working = "ai.test"; refusal = nil
@@ -168,6 +192,7 @@ struct MacSettingsSections: View {
     let model: MacSettingsModel
     var openProject: ((String) -> Void)? = nil
     @State private var confirmRemoveAll = false
+    @State private var showingApiKey = false
     private var deviceKind: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
 
     var body: some View {
@@ -284,6 +309,29 @@ struct MacSettingsSections: View {
                 .accessibilityIdentifier("ai-reasoning-effort")
                 .disabled(model.working != nil || ai.revision == nil)
             }
+            Button {
+                showingApiKey = true
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(ai.choice?.kind == "api" ? "Change API key…" : "Use an API key…")
+                        if ai.choice?.kind == "api", let provider = ai.choice?.provider, let modelName = ai.choice?.model {
+                            Text("\(SettingsSchema.apiProviderLabel(provider)) · \(modelName)")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text("OpenRouter, Anthropic, or OpenAI")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Image(systemName: "key").foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityIdentifier("ai-api-key-button")
+            .disabled(model.working != nil || ai.revision == nil)
+            .sheet(isPresented: $showingApiKey) {
+                AIApiKeySheet(model: model, ai: ai, deviceKind: deviceKind)
+            }
             if ai.choice?.kind == "antigravity-cli" {
                 Text("Uses your Antigravity plan quota. Credit overages are off.")
                     .font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("ai-credit-policy")
@@ -305,7 +353,7 @@ struct MacSettingsSections: View {
                 }
             }
         } header: { Text("AI model jobs") } footer: {
-            Text("Automatic uses the first available login on \(model.macName) in the order shown. Choose a login to keep using it. Test sends a small request. Running jobs keep their provider. Manage keys and endpoints on the Mac.")
+            Text("Automatic uses the first available login on \(model.macName) in the order shown. Test sends a small request. Running jobs keep their provider. API keys are saved only on \(model.macName).")
         }
     }
 
@@ -505,5 +553,113 @@ struct MCPCopiesView: View {
         do { store.recordMCPUpdate(id, MCPUpdateProgress(try await store.mac.client.updateMCP(id, fresh: fresh))); await store.loadMCPCopies() }
         catch let failure as CompanionError { problem = failure.message }
         catch { problem = CompanionError.unreachable.message }
+    }
+}
+
+/// Sheet for saving an OpenRouter, Anthropic, or OpenAI API key into the paired computer's Keychain / keyring.
+private struct AIApiKeySheet: View {
+    let model: MacSettingsModel
+    let ai: CompanionSettings.AI
+    let deviceKind: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var provider: String
+    @State private var modelName: String
+    @State private var apiKey = ""
+    @State private var reasoningEffort: String
+    @State private var saving = false
+    @State private var problem: String?
+
+    init(model: MacSettingsModel, ai: CompanionSettings.AI, deviceKind: String) {
+        self.model = model
+        self.ai = ai
+        self.deviceKind = deviceKind
+        let initialProvider = ai.choice?.kind == "api" ? (ai.choice?.provider ?? "openrouter") : "openrouter"
+        _provider = State(initialValue: initialProvider)
+        _modelName = State(initialValue: ai.choice?.kind == "api" ? (ai.choice?.model ?? Self.suggestedModel(for: initialProvider)) : Self.suggestedModel(for: initialProvider))
+        _reasoningEffort = State(initialValue: ai.choice?.reasoningEffort ?? "")
+    }
+
+    private static func suggestedModel(for provider: String) -> String {
+        switch provider {
+        case "anthropic": return "claude-sonnet-4-6"
+        case "openai": return "gpt-5.4"
+        default: return "anthropic/claude-sonnet-4.6"
+        }
+    }
+
+    private var canSave: Bool {
+        !saving && !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Provider") {
+                    Picker("Provider", selection: $provider) {
+                        Text("OpenRouter").tag("openrouter")
+                        Text("Anthropic").tag("anthropic")
+                        Text("OpenAI").tag("openai")
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("api-key-provider")
+                }
+                Section {
+                    SecureField("API key", text: $apiKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("api-key-field")
+                    TextField("Model", text: $modelName, prompt: Text(Self.suggestedModel(for: provider)))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("api-key-model")
+                    Picker("Reasoning level", selection: $reasoningEffort) {
+                        ForEach(SettingsSchema.reasoningEfforts, id: \.value) { Text($0.label).tag($0.value) }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("api-key-effort")
+                } footer: {
+                    Text("Sent over your paired encrypted connection and saved only in \(model.macName)’s Keychain. Never stored on this \(deviceKind).")
+                }
+                if let problem {
+                    Section {
+                        Label(problem, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red).font(.subheadline)
+                    }
+                }
+            }
+            .navigationTitle("API Key")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { apiKey = ""; dismiss() }.disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { save() }.disabled(!canSave).accessibilityIdentifier("api-key-save")
+                }
+            }
+            .onChange(of: provider) { old, next in
+                let trimmed = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty || trimmed == Self.suggestedModel(for: old) {
+                    modelName = Self.suggestedModel(for: next)
+                }
+            }
+            .interactiveDismissDisabled(saving)
+        }
+    }
+
+    private func save() {
+        guard canSave else { return }
+        saving = true; problem = nil
+        let keyToSend = apiKey
+        Task {
+            defer { saving = false }
+            let ok = await model.saveAIApiKey(provider: provider, model: modelName, apiKey: keyToSend, reasoningEffort: reasoningEffort)
+            if ok {
+                apiKey = ""
+                dismiss()
+            } else {
+                problem = model.refusal ?? "Couldn't save the API key. Try again."
+            }
+        }
     }
 }

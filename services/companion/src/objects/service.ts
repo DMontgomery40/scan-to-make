@@ -15,6 +15,7 @@ import {basename, dirname, extname, isAbsolute, join, relative} from 'node:path'
 import {advertisedSliceDiameter, type PrintAsk, DispatchedPrintError, PrinterMcpError, STATUS_ONLY_MESSAGE, inspectModelFile, type McpModelPlates, readModelFile, type ModelFileInfo, type ModelFilament, packageLabel, readPrintReport, readPrintRoute, routeArgs, setPrintRoute, timeoutsFor, type PrintRoute,
   type PrintProgress, type PendingElicitation, type PrinterHandoffConfig, type PrinterSelection, type PrinterSlicer, type PrintReport, type PrinterSession, type FilamentProposalInput, type FilamentPresetMatch} from '@scan-to-make/printer-handoff';
 import type {PrintEstimate, PrintSettings, ProjectStatus, ProjectSettingsPatch} from '@scan-to-make/contracts/counterpart';
+import type {ReasoningEffort} from '@scan-to-make/contracts/model-access';
 import {PrintMonitorRunner, matchJob, milestonesFor, type EventDraft, type MonitorClock, type MonitorEnd, type MonitorTarget} from '../printing/monitor.js';
 import {checkPrintFrame, claudeVisionJudge} from '../printing/camera-check.js';
 import {CameraFrames, CameraUnavailableError, type CameraFrame, type CameraSize} from '../printing/camera.js';
@@ -176,11 +177,13 @@ export type CaptureSource = 'object-capture';
 interface StartOptions {
   allowIncompleteCapture?: boolean;
   expectedCapture?: {received: number; total: number; run?: string};
+  reasoningEffort?: ReasoningEffort;
 }
 interface PassOptions {
   note?: string; messageId?: string; photos?: string[]; trigger?: NonNullable<StmObject['passes'][number]['trigger']>; locate?: boolean;
   locateTarget?: {versionId?:string;mesh:string;sha256:string;frame:'model'|'use';modelSha256:string;scanSha256:string};
   partialCapture?: NonNullable<StmObject['captureCompletion']>;
+  reasoningEffort?: ReasoningEffort;
 }
 export interface CaptureManifest {version: 1; images: string[]; depthRequired: boolean; cameraMetadataRequired?: boolean; scaleQualificationRequired?: boolean; source?: CaptureSource}
 
@@ -958,6 +961,7 @@ export class ObjectService {
     return remove ? this.#deps.cadSettings.takeOut() : this.#deps.cadSettings.setUp();
   }
   testAI(revision: string) { return this.runtimeSettings().testAI(revision); }
+  async setAIApiKey(input: unknown) { await this.runtimeSettings().setAIApiKey(input); return this.settings(); }
   setupFusion() { this.admitSetup(); return this.runtimeSettings().requestFusion(); }
   private runtimeSettings() {
     if (!this.#deps.runtimeSettings) throw new InvalidStateError('Open an updated Counterpart on your Mac.');
@@ -1425,7 +1429,7 @@ export class ObjectService {
    * project saying the scan is being brought over; the files follow (an APFS clone where it can, a copy elsewhere), and
    * its pass starts when they are all here. The source is not changed.
    */
-  makeFromScan(sourceId: string, request: {kind: 'fit' | 'copy'; instructions?: string; fit?: Fit; destinationId?: string; photos?: string[]; deferStart?: boolean}): Promise<StmObject> {
+  makeFromScan(sourceId: string, request: {kind: 'fit' | 'copy'; instructions?: string; fit?: Fit; destinationId?: string; photos?: string[]; deferStart?: boolean; reasoningEffort?: ReasoningEffort}): Promise<StmObject> {
     return this.#gate(sourceId, async () => {
       const source = await this.get(sourceId);
       if (!source.scan) throw new InvalidStateError(source.capture?.length
@@ -1452,7 +1456,7 @@ export class ObjectService {
       // Busy while the files come: nothing can start, change or delete it halfway, and a restart says it was interrupted.
       const seeded = await this.#deps.store.update(created.id, o => ({...o, state: 'touching-up', progress: bringingScan(title), scanFrom: {id: sourceId, title}, inherited: inheritHistory(source, title)}));
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: seeded.id, data: {keys: ['created']}});
-      const bring = this.#gate(seeded.id, () => this.#bringScan(seeded.id, {deferStart: request.deferStart})).catch(() => undefined);
+      const bring = this.#gate(seeded.id, () => this.#bringScan(seeded.id, {deferStart: request.deferStart, reasoningEffort: request.reasoningEffort})).catch(() => undefined);
       this.#bringing.set(seeded.id, bring);
       void bring.finally(() => { if (this.#bringing.get(seeded.id) === bring) this.#bringing.delete(seeded.id); });
       return this.#emitChanged(seeded);
@@ -1464,7 +1468,7 @@ export class ObjectService {
    * the project in `new` so a remote client can upload extra photos first). On failure the project says so in words
    * that name the source, and Try Again (start) runs this again. Called inside this project's gate.
    */
-  async #bringScan(id: string, opts: {deferStart?: boolean} = {}): Promise<StmObject> {
+  async #bringScan(id: string, opts: {deferStart?: boolean; reasoningEffort?: ReasoningEffort} = {}): Promise<StmObject> {
     const object = await this.get(id);
     const from = object.scanFrom;
     if (!from) throw new InvalidStateError('This project has no scan to bring over.');
@@ -1551,7 +1555,7 @@ export class ObjectService {
       copied = true;
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['scan']}});
       if (opts.deferStart) return this.#emitChanged(await this.get(id));
-      return await this.#start(id);
+      return await this.#start(id, undefined, undefined, opts.reasoningEffort);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       const failure = copied || error instanceof InvalidStateError ? reason
@@ -2940,7 +2944,7 @@ export class ObjectService {
   /** Normal starts still require every declared frame. Only an explicit confirmation can seal a subset. */
   start(id: string, captureManifest?: unknown, sender?: string, options: StartOptions = {}): Promise<StmObject> {
     return this.#gate(id, async () => {
-      if (options.allowIncompleteCapture !== true) return this.#start(id, captureManifest, sender);
+      if (options.allowIncompleteCapture !== true) return this.#start(id, captureManifest, sender, options.reasoningEffort);
       if (captureManifest !== undefined) throw new InvalidCaptureManifestError();
       this.#requireUploadIdle(id);
       const object = await this.get(id), declared = object.captureDeclared, images = object.capture ?? [];
@@ -2969,17 +2973,17 @@ export class ObjectService {
       const partialCapture = {version: 1 as const, source: declared.source, depthRequired: false, frameCount: images.length,
         sha256: captureDigest(object, false, false, false, declared.source), completedAtMs: this.#now()};
       // Validate the candidate through the usual pass checks. Commit it only together with the running state.
-      return this.#pass({...object, captureDeclared: undefined, captureCompletion: partialCapture}, {partialCapture});
+      return this.#pass({...object, captureDeclared: undefined, captureCompletion: partialCapture}, {partialCapture, ...(options.reasoningEffort ? {reasoningEffort: options.reasoningEffort} : {})});
     });
   }
-  async #start(id: string, captureManifest?: unknown, sender?: string): Promise<StmObject> {
+  async #start(id: string, captureManifest?: unknown, sender?: string, reasoningEffort?: ReasoningEffort): Promise<StmObject> {
     let object = await this.get(id);
     // Made from another project's scan whose files never all came (a failure, or a restart halfway): Try Again brings them.
     if (object.scanFrom && !object.scan && (object.state === 'failed' || object.state === 'new') && captureManifest === undefined) {
       const waiting = await this.#deps.store.update(id, o => ({...o, state: 'touching-up', failure: undefined, progress: bringingScan(object.scanFrom!.title)}));
       this.#changed(waiting);
       // After this start's own turn: the copy runs in this project's gate, like the first one.
-      const bring = this.#gate(id, () => this.#bringScan(id)).catch(() => undefined);
+      const bring = this.#gate(id, () => this.#bringScan(id, {reasoningEffort})).catch(() => undefined);
       this.#bringing.set(id, bring);
       void bring.finally(() => { if (this.#bringing.get(id) === bring) this.#bringing.delete(id); });
       return waiting;
@@ -3051,11 +3055,12 @@ export class ObjectService {
         return this.#emitChanged(await this.#keepPublished(id, found.files, {...(object.credit ? {credit: object.credit} : {})}));
       }
     }
-    if (object.state === 'needs-closeup') return this.#pass(object, {});
+    const passOpts: PassOptions = reasoningEffort ? {reasoningEffort} : {};
+    if (object.state === 'needs-closeup') return this.#pass(object, passOpts);
     // A walk-around whose rebuild failed is on the phone's preview: starting it again (no note) retries the rebuild.
-    if (object.state === 'ready' && object.scanSource === 'phone-preview' && object.captureCompletion?.source === 'object-capture') return this.#pass(object, {});
+    if (object.state === 'ready' && object.scanSource === 'phone-preview' && object.captureCompletion?.source === 'object-capture') return this.#pass(object, passOpts);
     if (object.state !== 'new' && object.state !== 'failed') throw new InvalidStateError('This object has already been touched up.');
-    return this.#pass(object, {});
+    return this.#pass(object, passOpts);
   }
 
   /**
@@ -3094,7 +3099,7 @@ export class ObjectService {
 
   /** Asks for changes; `photos` are files on this Mac added first (the Mac app's drop target). */
   /** `messageId` is the client's own id for this note: asking again with it never records the note twice. */
-  correct(id: string, note: string, photos: string[] = [], photoNames?: string[], messageId?: string): Promise<StmObject> { return this.#gate(id, () => this.#correct(id, note, photos, photoNames, messageId)); }
+  correct(id: string, note: string, photos: string[] = [], photoNames?: string[], messageId?: string, reasoningEffort?: ReasoningEffort): Promise<StmObject> { return this.#gate(id, () => this.#correct(id, note, photos, photoNames, messageId, reasoningEffort)); }
 
   /**
    * Where the scanned object sits in a fit part made before passes said (docs/protocols/seats.md): a short pass that
@@ -3140,7 +3145,7 @@ export class ObjectService {
     const frame=result.assembly ? result.assembly.frame??'use' : 'model';
     return this.#pass(object,{trigger:'locate',locate:true,locateTarget:{mesh,sha256,versionId,scanSha256,modelSha256,frame}});
   }
-  async #correct(id: string, note: string, photos: string[], photoNames?: string[], messageId?: string): Promise<StmObject> {
+  async #correct(id: string, note: string, photos: string[], photoNames?: string[], messageId?: string, reasoningEffort?: ReasoningEffort): Promise<StmObject> {
     let object = await this.get(id);
     // The same note arriving again (its first reply was lost, or the client queued it and sent it when the step
     // ended): it is already recorded and its pass has started or ended. Answer with the project as it is. A message
@@ -3184,7 +3189,7 @@ export class ObjectService {
       }
     }
     return this.#pass(object, {note: note.trim(), messageId: message.id, photos: message.photos,
-      trigger: message.photos.length ? 'late-photos' : 'changes'});
+      trigger: message.photos.length ? 'late-photos' : 'changes', ...(reasoningEffort ? {reasoningEffort} : {})});
   }
 
   /** Record only known attachment ownership. Retry of a held message keeps its identity and timestamp. */
@@ -5728,7 +5733,7 @@ export class ObjectService {
     // The AI worker only for passes that use it: a scan kept as it is works with AI off.
     const usesAI = touchup || kind === 'published';
     if (usesAI && this.#deps.requireModelAccess && !this.#deps.modelAccess) throw new InvalidStateError('AI settings are unavailable. Open AI Settings on your Mac and retry.');
-    const worker = usesAI ? this.#deps.modelAccess?.projectWorker() : undefined;
+    const worker = usesAI ? this.#deps.modelAccess?.projectWorker(opts.reasoningEffort) : undefined;
     const store = this.#deps.store, dir = store.dir(object.id);
     const fromCurrent = opts.note !== undefined && object.current !== undefined;
     // Keep the decision: once this pass makes a model, a copy with nothing scanned would otherwise read as a copy again.

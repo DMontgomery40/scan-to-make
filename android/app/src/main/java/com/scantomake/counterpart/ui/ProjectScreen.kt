@@ -586,8 +586,15 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
 
             // Ask for changes: a new pass with your words (and photos from library or camera).
             if (ProjectAction.Correct in words.actions) GlassCard(Modifier.fillMaxWidth()) { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                var changeReasoningEffort by remember(id) { mutableStateOf<String?>(null) }
                 Text("Ask for changes", fontWeight = FontWeight.SemiBold)
                 OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth().focusRequester(noteFocus).testTag("change-note"), minLines = 2, placeholder = { Text("Make the hole 2 mm wider…") })
+                ReasoningEffortPicker(
+                    selected = changeReasoningEffort,
+                    enabled = acts && !pickingPhotos,
+                    tag = "change-reasoning-effort",
+                    onSelect = { changeReasoningEffort = it },
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     SecondaryButton("Choose Photos", Modifier.weight(1f).testTag("choose-change-photos"), enabled = acts && !pickingPhotos && messagePhotos.value.size < 24, icon = CIcons.Photo) {
                         forAsk = false; pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -607,8 +614,8 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
                     run("correct") {
                         val attempt = NoteAttempt.of(noteAttempt, note.trim(), messagePhotos.value.map { it.path }).also { noteAttempt = it }
                         val names = Media.sendPhotos(app.uploader, id, messagePhotos.value, forMessage = true)
-                        state.show(app.companion.correct(id, note.trim(), names.ifEmpty { null }, attempt.id))
-                        noteAttempt = null; note = ""; messagePhotos.value = emptyList()
+                        state.show(app.companion.correct(id, note.trim(), names.ifEmpty { null }, attempt.id, reasoningEffort = changeReasoningEffort))
+                        noteAttempt = null; note = ""; changeReasoningEffort = null; messagePhotos.value = emptyList()
                     }
                 }
             } }
