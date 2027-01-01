@@ -15,7 +15,7 @@ import { PrintSheet } from "./PrintSheet";
 import { Library } from "./FilamentLibrary";
 import { WhatsNew, useReleaseNotes } from "./WhatsNew";
 import { ProjectView } from "./ProjectView";
-import { Settings, Pairing } from "./Settings";
+import { Settings, Pairing, Printers } from "./Settings";
 import { Question } from "./Question";
 import { Action, Modal } from "./ui";
 import {
@@ -52,10 +52,10 @@ export function App() {
   const [checking, setChecking] = useState(true);
   const [preview, setPreview] = useState<Uint8Array>();
   const [selected, setSelected] = useState<string>();
+  const [destination, setDestination] = useState<"projects" | "printers" | "materials">("projects");
   const [plan,setPlan] = useState<PlatePlan>();
   const [plate,setPlate] = useState<Project>();
-  const [library,setLibrary] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<"General" | "Printers">();
+  const [settingsTab, setSettingsTab] = useState<string>();
   const [creating, setCreating] = useState(false);
   /** New, holding a project's scan (design §3.3). */
   const [seed, setSeed] = useState<Project>();
@@ -97,8 +97,26 @@ export function App() {
       }
       if ((e.ctrlKey || e.metaKey) && e.key === "f") {
         e.preventDefault();
+        setDestination("projects");
         setSelected(undefined);
         setTimeout(() => document.getElementById("project-search")?.focus(), 0);
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === "1") {
+        e.preventDefault();
+        setDestination("projects");
+        setPreview(undefined);
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === "2") {
+        e.preventDefault();
+        setDestination("printers");
+        setSelected(undefined);
+        setPreview(undefined);
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === "3") {
+        e.preventDefault();
+        setDestination("materials");
+        setSelected(undefined);
+        setPreview(undefined);
       }
       if ((e.ctrlKey || e.metaKey) && e.key === ",") {
         e.preventDefault();
@@ -110,6 +128,7 @@ export function App() {
   }, [status?.running]);
   const open = (p: Project) => {
     workspace.apply(p);
+    setDestination("projects");
     setSelected(p.id);
   };
   const eligible = workspace.projects.filter(
@@ -123,9 +142,14 @@ export function App() {
     workspace.printers.some(p => p.state === "printing") ||
     workspace.projects.some(p => p.state === "printing" || p.printConfirmation);
   const news = useReleaseNotes(status, !!status?.running && workspace.connected && workspace.activityReady &&
-    !printing && !workspace.questions.length && !selected && !preview && !settingsTab && !creating &&
-    !invitation && !plan && !plate && !library);
+    destination === "projects" && !printing && !workspace.questions.length && !selected && !preview && !settingsTab && !creating &&
+    !invitation && !plan && !plate);
   const visible = eligible.filter((p) => searchProject(p, search));
+  const defaultPrinterControl = workspace.capabilities?.defaultPrinter === true ? {
+    id: workspace.defaultDestinationId,
+    choose: workspace.setDefaultPrinter,
+    reload: workspace.reloadPrinters,
+  } : undefined;
   return (
     <div className="app">
       <aside className="sidebar">
@@ -133,8 +157,9 @@ export function App() {
           ◈ <span>Counterpart</span>
         </div>
         <button
-          className={`nav ${filter === "all" && !selected ? "selected" : ""}`}
+          className={`nav ${destination === "projects" && !selected ? "selected" : ""}`}
           onClick={() => {
+            setDestination("projects");
             setSelected(undefined);
             setFilter("all");
             setPreview(undefined);
@@ -143,27 +168,28 @@ export function App() {
           ⌂ Projects
         </button>
         <button
-          className={`nav ${filter === "working" ? "selected" : ""}`}
+          className={`nav ${destination === "printers" ? "selected" : ""}`}
+          aria-label={printerStatus.label}
           onClick={() => {
+            setDestination("printers");
             setSelected(undefined);
-            setFilter("working");
+            setPreview(undefined);
           }}
         >
-          ◌ In progress{" "}
-          <span>
-            {workspace.projects.filter(
-              (p) => p.state === "printing" || p.state === "touching-up",
-            ).length || ""}
-          </span>
+          Printers{" "}
+          {printerStatus.problems > 0 && (
+            <span className="attention-badge">{printerStatus.problems}</span>
+          )}
         </button>
         <button
-          className={`nav ${filter === "archived" ? "selected" : ""}`}
+          className={`nav ${destination === "materials" ? "selected" : ""}`}
           onClick={() => {
+            setDestination("materials");
             setSelected(undefined);
-            setFilter("archived");
+            setPreview(undefined);
           }}
         >
-          ▤ Archive
+          ◈ Materials
         </button>
         {status?.running && (
           <button className="new-sidebar" onClick={() => setCreating(true)}>
@@ -179,8 +205,12 @@ export function App() {
               {group.projects.map((p) => (
                 <button
                   key={p.id}
-                  className={selected === p.id ? "selected" : ""}
-                  onClick={() => setSelected(p.id)}
+                  className={destination === "projects" && selected === p.id ? "selected" : ""}
+                  onClick={() => {
+                    setDestination("projects");
+                    setSelected(p.id);
+                    setPreview(undefined);
+                  }}
                 >
                   {p.title}
                   <small>{rowWords(p)}</small>
@@ -208,16 +238,6 @@ export function App() {
                   : "Computer not set up"}
           </p>
           <p>{printerStatus.status}</p>
-          <button
-            className="nav"
-            aria-label={printerStatus.label}
-            onClick={() => setSettingsTab("Printers")}
-          >
-            Printers{" "}
-            {printerStatus.problems > 0 && (
-              <span className="attention-badge">{printerStatus.problems}</span>
-            )}
-          </button>
           <button className="nav" onClick={() => setSettingsTab("General")}>
             ⚙ Settings
           </button>
@@ -304,6 +324,37 @@ export function App() {
               </small>
             </section>
           </>
+        ) : destination === "printers" ? (
+          <>
+            <header>
+              <div>
+                <h1>Printers</h1>
+                <p>{printerStatus.status}</p>
+              </div>
+              <div className="toolbar">
+                <button onClick={() => setSettingsTab("Printer Software")}>
+                  Printer Software…
+                </button>
+              </div>
+            </header>
+            <section className="home">
+              <Printers
+                printers={workspace.printers}
+                defaultPrinter={defaultPrinterControl}
+                onRefresh={workspace.refresh}
+                notices={workspace.mcpNotices}
+                settingsVersion={workspace.settingsVersion}
+                setNotice={workspace.recordMcpNotice}
+              />
+            </section>
+          </>
+        ) : destination === "materials" ? (
+          <Library
+            embedded
+            settingsVersion={workspace.settingsVersion}
+            printers={workspace.printers}
+            defaultDestinationId={workspace.defaultDestinationId}
+          />
         ) : selected ? (
           current ? (
             <ProjectView
@@ -361,6 +412,42 @@ export function App() {
             </header>
             <section className="home">
               <div className="home-tools">
+                <div className="filter-bar" role="tablist" aria-label="Project filters">
+                  <button
+                    role="tab"
+                    aria-selected={filter === "all"}
+                    className={filter === "all" ? "selected" : ""}
+                    onClick={() => setFilter("all")}
+                  >
+                    All
+                  </button>
+                  <button
+                    role="tab"
+                    aria-selected={filter === "working"}
+                    className={filter === "working" ? "selected" : ""}
+                    onClick={() => setFilter("working")}
+                  >
+                    In progress
+                    {workspace.projects.filter(
+                      (p) => p.state === "printing" || p.state === "touching-up",
+                    ).length > 0 && (
+                      <span>
+                        {" "}
+                        {workspace.projects.filter(
+                          (p) => p.state === "printing" || p.state === "touching-up",
+                        ).length}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    role="tab"
+                    aria-selected={filter === "archived"}
+                    className={filter === "archived" ? "selected" : ""}
+                    onClick={() => setFilter("archived")}
+                  >
+                    Archive
+                  </button>
+                </div>
                 <input
                   id="project-search"
                   type="search"
@@ -477,16 +564,8 @@ export function App() {
         )}
       </main>
       {news.open && <WhatsNew onClose={()=>news.setOpen(false)}
-        library={()=>{news.setOpen(false); setLibrary(true);}}
-        printers={()=>{news.setOpen(false); setSettingsTab("Printers");}} />}
-      {library && (
-        <Library
-          settingsVersion={workspace.settingsVersion}
-          printers={workspace.printers}
-          defaultDestinationId={workspace.defaultDestinationId}
-          onClose={() => setLibrary(false)}
-        />
-      )}
+        library={()=>{news.setOpen(false); setDestination("materials"); setSelected(undefined);}}
+        printers={()=>{news.setOpen(false); setDestination("printers"); setSelected(undefined);}} />}
       {plan && <PlatePlanner plan={plan} printers={workspace.printers} finish={made=>{
         setPlan(undefined);
         if (made) { open(made); setPlate(made); }
@@ -507,11 +586,7 @@ export function App() {
             void readHost();
           }}
           onRefresh={workspace.refresh}
-          defaultPrinter={workspace.capabilities?.defaultPrinter === true ? {
-            id: workspace.defaultDestinationId,
-            choose: workspace.setDefaultPrinter,
-            reload: workspace.reloadPrinters,
-          } : undefined}
+          defaultPrinter={defaultPrinterControl}
           onPair={pair}
         />
       )}{" "}

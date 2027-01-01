@@ -132,13 +132,14 @@ private fun chooseScopedPrinter(
  * the list is read again before another change.
  */
 @Composable
-fun FilamentLibraryScreen(back: () -> Unit) {
+fun FilamentLibraryScreen(back: () -> Unit, isTab: Boolean = false) {
     var lab by remember { mutableStateOf(false) }
     val client = Counterpart.instance.companion
     val state = AppState.of(LocalContext.current)
     val scope = rememberCoroutineScope()
     val changes by state.settingsChanges.collectAsState()
     val capabilities by state.capabilities.collectAsState()
+    val capabilitiesLoaded by state.capabilitiesLoaded.collectAsState()
     val catalog by state.catalog.collectAsState()
     val offersPresets = "filamentPresets" in capabilities
     val destinations = catalog?.destinations.orEmpty()
@@ -148,6 +149,17 @@ fun FilamentLibraryScreen(back: () -> Unit) {
         chooseScopedPrinter(destinations, selectedPrinterId, defaultPrinterId)
     }
     val scopedPrinterId = scopedPrinter?.id
+    if (isTab && capabilitiesLoaded && "filamentLibrary" !in capabilities) {
+        Column(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Materials", fontWeight = FontWeight.Bold, fontSize = 22.sp, modifier = Modifier.semantics { heading() })
+            Text(
+                "Update Counterpart on your computer to manage saved filament profiles and Material Lab here.",
+                color = Palette.secondary,
+                fontSize = 14.sp,
+            )
+        }
+        return
+    }
     if (lab) {
         MaterialLabScreen(initialDestinationId = scopedPrinterId ?: defaultPrinterId) { lab = false }
         return
@@ -285,14 +297,33 @@ fun FilamentLibraryScreen(back: () -> Unit) {
         }
     }
 
-    BackHandler { if (form != null && !busy) { form = null; problem = null } else if (!busy) back() }
+    if (!isTab || form != null) {
+        BackHandler { if (form != null && !busy) { form = null; problem = null } else if (!busy) back() }
+    }
 
-    Column(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding().navigationBarsPadding().testTag("filament-library-screen")) {
-        Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { if (form != null) { form = null; problem = null } else back() }, enabled = !busy) { Icon(CIcons.Back, "Back") }
+    Column(
+        Modifier.fillMaxSize().background(Color.Black).statusBarsPadding()
+            .then(if (isTab) Modifier else Modifier.navigationBarsPadding())
+            .testTag("filament-library-screen")
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = if (isTab && form == null) 16.dp else 4.dp, vertical = if (isTab && form == null) 12.dp else 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!isTab || form != null) {
+                IconButton(onClick = { if (form != null) { form = null; problem = null } else back() }, enabled = !busy) { Icon(CIcons.Back, "Back") }
+            }
             val editing = form
-            Text(when { editing == null -> "Filament Library"; editing.id == null -> "Add Profile"; else -> "Edit Profile" },
-                Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+            Text(
+                when {
+                    editing == null -> if (isTab) "Materials" else "Filament Library"
+                    editing.id == null -> "Add Profile"
+                    else -> "Edit Profile"
+                },
+                Modifier.weight(1f).semantics { heading() },
+                fontWeight = if (isTab && editing == null) FontWeight.Bold else FontWeight.SemiBold,
+                fontSize = if (isTab && editing == null) 22.sp else 17.sp,
+            )
             if (busy || reading) CircularProgressIndicator(Modifier.size(18.dp).padding(end = 4.dp), color = Palette.filament, strokeWidth = 2.dp)
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

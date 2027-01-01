@@ -110,7 +110,7 @@ final class ProjectsNavigationTests: XCTestCase {
     /// A tapped notification or link must not throw away an unsent New draft or a prepared Print sheet. Its
     /// navigation still happens underneath; its own sheet, if it has one, is dropped.
     func testARouteNeverReplacesANewOrPrintSheetThatIsUp() {
-        let routes: [AppRoute] = [.home, .project(bracket), .print(bracket), .camera(bracket), .printing(bracket), .printers, .newProject, .pair("scantomake://pair")]
+        let routes: [AppRoute] = [.home, .project(bracket), .print(bracket), .camera(bracket), .printing(bracket), .printers, .materials, .settings, .newProject, .pair("scantomake://pair")]
         for held in [ProjectsNavigation.Sheet.new(job: "fit"), .print(ring)] {
             for route in routes {
                 var nav = ProjectsNavigation()
@@ -124,7 +124,7 @@ final class ProjectsNavigationTests: XCTestCase {
                 case .project, .print, .camera: XCTAssertEqual(nav.detail, .init(project: bracket, page: .project), "\(route)")
                 case .printing: XCTAssertEqual(nav.detail, .init(project: bracket, page: .printing), "\(route)")
                 case .home, .pair: XCTAssertNil(nav.detail, "\(route)")
-                case .printers, .newProject: XCTAssertEqual(nav.project, ring, "\(route)")
+                case .printers, .materials, .settings, .newProject: XCTAssertEqual(nav.project, ring, "\(route)")
                 }
             }
         }
@@ -153,5 +153,26 @@ final class ProjectsNavigationTests: XCTestCase {
         XCTAssertEqual(nav.column, .sidebar)
         nav.apply(.pair("scantomake://pair"))
         XCTAssertNil(nav.detail)
+    }
+
+    func testSwitchingTabsPreservesProjectSelectionAndUpdatesVisibilityAndRoutes() {
+        var nav = ProjectsNavigation()
+        nav.open(ring)
+        XCTAssertTrue(nav.showsProject(ring))
+        nav.selectDestination(.materials)
+        XCTAssertEqual(nav.destination, .materials)
+        XCTAssertEqual(nav.project, ring, "retained project survives switching tabs")
+        XCTAssertFalse(nav.showsProject(ring), "retained project behind another tab must not suppress notifications")
+        nav.apply(.printing(bracket))
+        XCTAssertEqual(nav.destination, .projects, "a print route from another tab switches back to Projects")
+        XCTAssertEqual(nav.detail, .init(project: bracket, page: .printing))
+        XCTAssertTrue(nav.showsProject(bracket))
+        nav.apply(.printers)
+        XCTAssertEqual(nav.destination, .printers)
+        nav.apply(.settings)
+        XCTAssertEqual(nav.destination, .settings)
+        XCTAssertEqual(AppRoute(url: URL(string: "counterpart://materials")!), .materials)
+        XCTAssertEqual(AppRoute(url: URL(string: "counterpart://filaments")!), .materials)
+        XCTAssertEqual(AppRoute(url: URL(string: "counterpart://settings")!), .settings)
     }
 }

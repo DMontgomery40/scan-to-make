@@ -112,6 +112,20 @@ small,
 .muted {
   color: var(--muted);
 }
+.filter-bar {
+  display: inline-flex;
+  gap: 6px;
+}
+.filter-bar button.selected {
+  background: var(--surface-selected);
+  border-color: var(--accent-border);
+  font-weight: 600;
+}
+.materials-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
 .app {
   height: 100vh;
   display: flex;

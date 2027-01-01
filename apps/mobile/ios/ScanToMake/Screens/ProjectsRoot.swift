@@ -31,8 +31,27 @@ struct ProjectsRoot: View {
     }
 
     var body: some View {
-        split
+        TabView(selection: $nav.destination) {
+            Tab(WorkspaceDestination.projects.title, systemImage: WorkspaceDestination.projects.symbol, value: WorkspaceDestination.projects) {
+                split
+            }
+            Tab(WorkspaceDestination.printers.title, systemImage: WorkspaceDestination.printers.symbol, value: WorkspaceDestination.printers) {
+                PrintersView(store: store, opening: printersPage, isTab: true, isActive: nav.destination == .printers && shown == nil)
+            }
+            .badge(store.printerProblems)
+            Tab(WorkspaceDestination.materials.title, systemImage: WorkspaceDestination.materials.symbol, value: WorkspaceDestination.materials) {
+                MaterialsTabView(store: store, isActive: nav.destination == .materials && shown == nil)
+            }
+            Tab(WorkspaceDestination.settings.title, systemImage: WorkspaceDestination.settings.symbol, value: WorkspaceDestination.settings) {
+                SettingsView(store: store, isTab: true)
+            }
+        }
+        .tabViewStyle(.tabBarOnly)
         .preferredColorScheme(.dark)
+        .onChange(of: nav.destination, initial: true) { _, next in
+            app.activeDestination = next
+            if next != .printers { printersPage = nil }
+        }
         // One sheet at a time. A route's sheet takes the place of Settings or Printers, never of New or Print
         // (`ProjectsNavigation.apply`).
         .sheet(item: Binding(get: { shown }, set: { if $0 == nil { dismissSheet() } })) { shown in
@@ -93,7 +112,7 @@ struct ProjectsRoot: View {
             await store.loadCapabilities()
         }
         #if DEBUG
-        .task { if app.debugSettings != nil { nav.present(.settings) } }
+        .task { if app.debugSettings != nil { nav.selectDestination(.settings) } }
         #endif
         .onChange(of: app.route, initial: true) { _, route in
             guard let route else { return }
@@ -126,9 +145,9 @@ struct ProjectsRoot: View {
         }
     }
 
-    /// Only over the project list at rest: never over a sheet (a scan is one), a project or its print's question, or typing.
+    /// Only over the project list at rest: never over a sheet (a scan is one), another tab, a project or its print's question, or typing.
     private var mayShowNews: Bool {
-        app.whatsNewDue && scenePhase == .active && shown == nil && nav.project == nil && app.route == nil && !app.showPairing && !searching
+        app.whatsNewDue && scenePhase == .active && nav.destination == .projects && shown == nil && nav.project == nil && app.route == nil && !app.showPairing && !searching
     }
 
     /// The one sheet that is up.
@@ -140,10 +159,10 @@ struct ProjectsRoot: View {
     private func present(_ sheet: ProjectsNavigation.Sheet) { extra = nil; nav.present(sheet) }
 
     private func open(_ jump: AppJump) {
-        printersPage = jump == .filamentLibrary ? .filamentLibrary : nil
         switch jump {
-        case .filamentLibrary, .printers: present(.printers)
-        case .printTogether: printTogether()
+        case .filamentLibrary: nav.selectDestination(.materials)
+        case .printers: nav.selectDestination(.printers)
+        case .printTogether: nav.selectDestination(.projects); printTogether()
         }
     }
 
@@ -157,13 +176,7 @@ struct ProjectsRoot: View {
     private func newProject(_ job: NewProjectJob?) { nav.present(.new(job: job?.rawValue)) }
 
     @ToolbarContentBuilder private var railButtons: some ToolbarContent {
-        if barEdge != nil {
-            // A separate bottom bar can disappear when a split collapses, even when explicitly
-            // visible. Keep both groups on the detail's navigation bar so overflow includes both.
-            PrintersAndSettingsButtons(store: store,
-                                       openPrinters: { present(.printers) }, openSettings: { present(.settings) })
-            ToolbarSpacer(.flexible, placement: .topBarTrailing)
-        }
+        EmptyView()
     }
 
     /// One split and one detail stack survive every size-class change. Only the leading column's
@@ -190,6 +203,8 @@ struct ProjectsRoot: View {
             // A new project gets a new stack, built with the path set beside the selection (a Live Activity or print
             // notification opens Printing on top of its project). With only the root keyed, the iPad dropped that push.
             .id(nav.project)
+            // Hide the bottom tab bar on compact iPhone pushed project pages so the composer and Print bar have full room.
+            .toolbar(nav.detail != nil && width == .compact ? .hidden : .visible, for: .tabBar)
         }
         .environment(\.projectReference, comparing != nil ? reference : nil)
         .onChange(of: comparing) { _, project in
@@ -211,14 +226,14 @@ struct ProjectsRoot: View {
                 // A list can clear its own selection during collapse. Only Back or Close leaves the project.
                 SidebarList(store: store, selection: Binding(get: { nav.project }, set: { nav.select($0) }),
                             newProject: { newProject(nil) }, addStarter: addStarter,
-                            openPrinters: { present(.printers) }, openSettings: { present(.settings) },
+                            openPrinters: { nav.selectDestination(.printers) }, openSettings: { nav.selectDestination(.settings) },
                             showsToolbarButtons: barEdge == nil, query: query, searching: searching,
                             showArchived: $showArchived, matches: matches, printTogether: offersTogether ? printTogether : nil)
             } else {
                 HomeView(store: store, openProject: { value in
                     if let id = Page.printingId(value) { nav.openPrinting(id) }
                     else { nav.open(value) }
-                }, newProject: newProject, openPrinters: { present(.printers) }, openSettings: { present(.settings) },
+                }, newProject: newProject, openPrinters: { nav.selectDestination(.printers) }, openSettings: { nav.selectDestination(.settings) },
                          query: query, showArchived: $showArchived, searched: matches, printTogether: offersTogether ? printTogether : nil)
             }
         }
@@ -492,9 +507,7 @@ struct SidebarList: View {
         .navigationTitle("Projects")
         .refreshable { await store.load() }
         .toolbar {
-            if showsToolbarButtons {
-                PrintersAndSettingsButtons(store: store, openPrinters: openPrinters, openSettings: openSettings)
-            } else {
+            if !showsToolbarButtons {
                 // The short sidebar keeps its own New action beside the title. A pinned bar above
                 // the split keyboard would cover the selected row and most of the comparison.
                 ToolbarItem(placement: .topBarLeading) {

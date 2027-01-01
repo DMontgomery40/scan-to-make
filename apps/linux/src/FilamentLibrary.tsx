@@ -125,11 +125,13 @@ export function Library({
   printers = [],
   defaultDestinationId,
   onClose,
+  embedded = false,
 }: {
   settingsVersion: number;
   printers?: Printer[];
   defaultDestinationId?: string;
-  onClose: () => void;
+  onClose?: () => void;
+  embedded?: boolean;
 }) {
   const [lab, showLab] = useState(false);
   const [spools, setSpools] = useState<SpareFilament[]>();
@@ -376,21 +378,18 @@ export function Library({
   const hasAnyLiveSlots = live.filaments.length > 0 || live.unavailable.length > 0;
   const searchActive = search.trim().length > 0;
 
-  return (
-    <Modal
-      title={
-        draft
-          ? draft.id
-            ? "Edit Profile"
-            : "Add Profile"
-          : removing
-            ? "Remove this profile?"
-            : "Filament Library"
-      }
-      onClose={() => {
-        if (!busy) (draft || removing ? cancel : onClose)();
-      }}
-    >
+  const title = draft
+    ? draft.id
+      ? "Edit Profile"
+      : "Add Profile"
+    : removing
+      ? "Remove this profile?"
+      : embedded
+        ? "Materials"
+        : "Filament Library";
+
+  const body = (
+    <>
       {available && !draft?.id && !removing && spools && (
         <button disabled={busy || spools.length >= 256} onClick={() => void scan()}>
           {reading ? "Reading spool label…" : "Choose Spool Photo…"}
@@ -656,9 +655,11 @@ export function Library({
         ) : (
           <>
             <button disabled={busy} onClick={() => showLab(true)}>Material Lab…</button>
-            <button disabled={busy} onClick={onClose}>
-              Done
-            </button>
+            {!embedded && onClose && (
+              <button disabled={busy} onClick={onClose}>
+                Done
+              </button>
+            )}
             {spools ? (
               <button
                 className="primary"
@@ -677,6 +678,31 @@ export function Library({
           </>
         )}
       </div>
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <>
+        <header>
+          <div>
+            <h1>{title}</h1>
+            <p>Filament Library, loaded spools, slicer imports, and Material Lab.</p>
+          </div>
+        </header>
+        <section className="home materials-pane">{body}</section>
+      </>
+    );
+  }
+
+  return (
+    <Modal
+      title={title}
+      onClose={() => {
+        if (!busy) (draft || removing ? cancel : onClose)?.();
+      }}
+    >
+      {body}
     </Modal>
   );
 }

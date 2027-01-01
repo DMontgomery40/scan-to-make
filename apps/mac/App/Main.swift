@@ -154,6 +154,7 @@ private struct MenuBarLabel: View {
 
 struct CounterpartCommands: Commands {
     @FocusedValue(\.newProjectAction) private var newProject
+    @FocusedValue(\.windowActions) private var actions
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
@@ -167,6 +168,77 @@ struct CounterpartCommands: Commands {
             Button("Open…") { OpenedFiles.choose() }
                 .keyboardShortcut("o")
             Button("Add a Phone…") { NSApp.activate(); openWindow(id:"pairing") }
+            Divider()
+            Button("Print…") { actions?.printSelected() }
+                .keyboardShortcut("p")
+                .disabled(actions?.canPrint != true)
+            Menu("Open in Slicer") {
+                Button("Bambu Studio") { actions?.openInSlicer(.bambu) }
+                Button("OrcaSlicer") { actions?.openInSlicer(.orca) }
+                Divider()
+                Button("Choose Another App…") { actions?.openInSlicer(.other) }
+            }
+            .disabled(actions?.hasModel != true)
+            Button("Show in Finder") { actions?.showInFinder() }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .disabled(actions?.hasSelection != true)
+        }
+        CommandGroup(after: .sidebar) {
+            Divider()
+            Button("Projects") { actions?.selectDestination(.projects) }
+                .keyboardShortcut("1")
+                .disabled(actions == nil)
+            Button("Printers") { actions?.selectDestination(.printers) }
+                .keyboardShortcut("2")
+                .disabled(actions == nil)
+            Button("Materials") { actions?.selectDestination(.materials) }
+                .keyboardShortcut("3")
+                .disabled(actions == nil)
+            Divider()
+            Button(actions?.inspectorVisible == true ? "Hide Inspector" : "Show Inspector") {
+                actions?.toggleInspector()
+            }
+            .keyboardShortcut("i", modifiers: [.command, .option])
+            .disabled(actions == nil || actions?.destination != .projects || actions?.hasSelection != true)
+        }
+        CommandMenu("Project") {
+            Button("Make Something Else from This Scan…") { actions?.makeFromScan() }
+                .disabled(actions?.canMakeFromScan != true)
+            Button("Cancel Pass") { actions?.cancelPass() }
+                .disabled(actions?.canCancelPass != true)
+            Divider()
+            Menu("Status") {
+                ForEach(ProjectStatusItems.statuses, id: \.value) { status in
+                    Button { actions?.setStatus(status.value) } label: {
+                        if actions?.currentStatus == status.value {
+                            Label(status.label, systemImage: "checkmark")
+                        } else {
+                            Text(status.label)
+                        }
+                    }
+                }
+            }
+            .disabled(actions?.canEditSettings != true)
+            Button(actions?.isArchived == true ? "Unarchive" : "Archive") { actions?.toggleArchived() }
+                .disabled(actions?.canEditSettings != true)
+            Divider()
+            Button("Delete Project…") { actions?.deleteSelected() }
+                .disabled(actions?.canDelete != true)
+        }
+        CommandMenu("Printer") {
+            Button("Add Printer…") { actions?.addPrinter() }
+                .disabled(actions == nil)
+            Button("Print Together…") { actions?.printTogether() }
+                .disabled(actions?.canPrintTogether != true)
+            Divider()
+            Button("Pause Print") { actions?.pausePrint() }
+                .disabled(actions?.canPause != true)
+            Button("Resume Print") { actions?.resumePrint() }
+                .disabled(actions?.canResume != true)
+            Button("Stop Print…") { actions?.stopPrint() }
+                .disabled(actions?.canStop != true)
+            Divider()
+            Button("Printer Software…") { SettingsTab.open(.printers) }
         }
         CommandGroup(replacing: .help) {
             Button("What’s New…") {

@@ -129,7 +129,7 @@ struct PrintSheet: View {
     }
 }
 
-private struct ChoosePlateProjects: View {
+struct ChoosePlateProjects: View {
     @State var plan: PlatePlan
     @ObservedObject var model: ObjectsModel
     let finish: (Project?) -> Void

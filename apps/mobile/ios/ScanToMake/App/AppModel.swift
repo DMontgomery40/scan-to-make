@@ -103,10 +103,12 @@ import CounterpartKit
     /// Projects whose page or Printing screen is showing now, counted, so a push then a pop never loses one. A
     /// notification about one of them isn't shown again as a banner: the screen already shows it.
     private(set) var onScreen: [String: Int] = [:]
-    /// A sheet (Settings, Printers, New, Print) covers the page: a page under a sheet doesn't disappear, but isn't seen.
+    /// Which top-level tab is currently active; a retained project in an inactive tab must never suppress notifications.
+    var activeDestination: WorkspaceDestination = .projects
+    /// A sheet (New, Print, etc.) covers the page: a page under a sheet doesn't disappear, but isn't seen.
     var sheetUp = false
     /// The project whose page or Printing screen the person is looking at now, for `willPresent`.
-    func isShowing(_ id: String) -> Bool { !sheetUp && onScreen[id] != nil }
+    func isShowing(_ id: String) -> Bool { activeDestination == .projects && !sheetUp && onScreen[id] != nil }
     func showing(_ id: String, _ visible: Bool) {
         if visible { library.opened(id) }
         let count = (onScreen[id] ?? 0) + (visible ? 1 : -1)

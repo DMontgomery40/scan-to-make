@@ -114,8 +114,7 @@ struct HomeView: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                // The last row scrolls clear of the floating New button (F13).
-                .padding(.bottom, 120)
+                .padding(.bottom, 32)
             }
         }
         .background(Color.black)
@@ -125,13 +124,12 @@ struct HomeView: View {
         .navigationSubtitle(store.homeSubtitle)
 
         .toolbar {
-            PrintersAndSettingsButtons(store: store, separate: barEdge == nil, openPrinters: openPrinters, openSettings: openSettings)
-            ToolbarItem(placement: .bottomBar) {
+            ToolbarItem(placement: .topBarTrailing) {
                 Button { newProject(nil) } label: {
                     if barEdge != nil {
                         Label("New Project", systemImage: "plus").labelStyle(.iconOnly)
                     } else {
-                        Label("New", systemImage: "plus").labelStyle(.titleAndIcon).fontWeight(.semibold).padding(.horizontal, 6)
+                        Label("New", systemImage: "plus").labelStyle(.titleAndIcon).fontWeight(.semibold).padding(.horizontal, 4)
                     }
                 }
                 .buttonStyle(.glassProminent)

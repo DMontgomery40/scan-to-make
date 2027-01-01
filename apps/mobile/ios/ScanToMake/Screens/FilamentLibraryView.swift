@@ -45,10 +45,41 @@ struct SpoolPhotoMenu: View {
     }
 }
 
+/// Top-level Materials tab: Filament Library + Material Lab in one permanent workspace destination.
+struct MaterialsTabView: View {
+    let store: ProjectsStore
+    var isActive: Bool = true
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if !store.capabilitiesLoaded {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if !store.macCapabilities.contains("filamentLibrary") {
+                    ContentUnavailableView {
+                        Label("Materials Unavailable", systemImage: "swatchpalette")
+                    } description: {
+                        Text("Update Counterpart on \(store.macName ?? "your Mac") to manage your filament library and Material Lab here.")
+                    }
+                } else {
+                    FilamentLibraryView(store: store, title: "Materials")
+                }
+            }
+            .background(Color.black)
+        }
+        .task(id: isActive) {
+            guard isActive else { return }
+            await store.loadCapabilities()
+            await store.loadPrinters()
+        }
+    }
+}
+
 /// Your filaments, kept on the Mac: what each one is, how it looks and the slicer settings it prints with. Designs can
 /// suggest them, a print can use their settings, and a printer's slot can be set to one.
 struct FilamentLibraryView: View {
     let store: ProjectsStore
+    var title: String = "Filament Library"
     @State private var spools: [SpareFilament]?
     @State private var selectedPrinterId: String?
     @State private var live = LiveSpoolsState()
@@ -172,7 +203,7 @@ struct FilamentLibraryView: View {
             }
         }
         .disabled(scanning)
-        .navigationTitle("Filament Library")
+        .navigationTitle(title)
         .sheet(isPresented: $showLab) {
             MaterialLabView(destination: selectedPrinter?.id ?? store.savedDefaultPrinter) { command in
                 try await store.mac.client.materialLab(command)

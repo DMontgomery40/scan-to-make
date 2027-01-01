@@ -33,6 +33,7 @@ public struct ProjectsNavigation: Equatable, Sendable {
         public let id: Int
     }
 
+    public var destination: WorkspaceDestination = .projects
     public private(set) var detail: Detail?
     public private(set) var column: Column = .sidebar
     public private(set) var presented: Presented?
@@ -44,6 +45,15 @@ public struct ProjectsNavigation: Equatable, Sendable {
     /// The open project. The detail's navigation stack is keyed by it, so a route that opens a project with its
     /// Printing screen builds a new stack with that page already pushed.
     public var project: String? { detail?.project }
+
+    /// Whether this project is actually visible right now (not behind another tab or covered by a sheet).
+    public func showsProject(_ id: String) -> Bool {
+        destination == .projects && sheet == nil && project == id
+    }
+
+    public mutating func selectDestination(_ next: WorkspaceDestination) {
+        destination = next
+    }
 
     // MARK: What can happen
 
@@ -102,12 +112,14 @@ public struct ProjectsNavigation: Equatable, Sendable {
     /// not throw away an unsent draft or a prepared print. That route's own sheet is dropped, not queued.
     public mutating func apply(_ route: AppRoute) {
         switch route {
-        case .project(let id), .camera(let id): open(id)
-        case .printing(let id): openPrinting(id)
-        case .print(let id): open(id); routed(.print(id))
-        case .newProject: routed(.new(job: nil))
-        case .printers: routed(.printers)
-        case .home, .pair: close()
+        case .project(let id), .camera(let id): destination = .projects; open(id)
+        case .printing(let id): destination = .projects; openPrinting(id)
+        case .print(let id): destination = .projects; open(id); routed(.print(id))
+        case .newProject: destination = .projects; routed(.new(job: nil))
+        case .printers: if !sheetHoldsWork { destination = .printers; dismissSheet() }
+        case .materials: if !sheetHoldsWork { destination = .materials; dismissSheet() }
+        case .settings: if !sheetHoldsWork { destination = .settings; dismissSheet() }
+        case .home, .pair: destination = .projects; close()
         }
     }
 

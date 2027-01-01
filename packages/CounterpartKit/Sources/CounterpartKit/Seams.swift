@@ -37,6 +37,33 @@ public enum CloudKitRecords {
     ]
 }
 
+/// The top-level destinations shared across Counterpart clients.
+/// Internal route key for Materials stays `materials` so labels stay decoupled from persistence/links.
+public enum WorkspaceDestination: String, CaseIterable, Hashable, Identifiable, Sendable {
+    case projects
+    case printers
+    case materials
+    case settings
+
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .projects: "Projects"
+        case .printers: "Printers"
+        case .materials: "Materials"
+        case .settings: "Settings"
+        }
+    }
+    public var symbol: String {
+        switch self {
+        case .projects: "square.grid.2x2"
+        case .printers: "printer.fill"
+        case .materials: "swatchpalette"
+        case .settings: "gearshape"
+        }
+    }
+}
+
 /// Where a notification, a widget tap or a Live Activity button takes you. The one entry point for
 /// notification routing: the app opens whatever this resolves to.
 public enum AppRoute: Equatable, Sendable {
@@ -48,6 +75,8 @@ public enum AppRoute: Equatable, Sendable {
     case camera(String)
     case printing(String)
     case printers
+    case materials
+    case settings
     case newProject
     case pair(String)
 
@@ -81,7 +110,7 @@ public enum AppRoute: Equatable, Sendable {
     public var projectId: String? {
         switch self {
         case .project(let id), .print(let id), .camera(let id), .printing(let id): id
-        case .home, .printers, .newProject, .pair: nil
+        case .home, .printers, .materials, .settings, .newProject, .pair: nil
         }
     }
 
@@ -94,6 +123,8 @@ public enum AppRoute: Equatable, Sendable {
         switch (parts.first, parts.count > 1 ? parts[1] : nil) {
         case ("new", _): self = .newProject
         case ("printers", _): self = .printers
+        case ("materials", _), ("filaments", _): self = .materials
+        case ("settings", _): self = .settings
         case ("project", let id?): self = .project(id)
         case ("print", let id?): self = .print(id)
         case ("printing", let id?): self = .printing(id)
