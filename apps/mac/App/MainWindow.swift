@@ -230,20 +230,22 @@ struct MainWindow: View {
 
     private func defaultPlatePlan() -> PlatePlan? {
         guard model.availability != .notRunning else { return nil }
-        let destinations = model.printerCatalog?.destinations ?? []
-        let capable = destinations.filter { $0.capabilities?.plateLayout == true }
-        guard !capable.isEmpty else { return nil }
-        let selected = model.selected
-        let starter: Project? = {
-            if let selected, !model.working.contains(selected.id), PlatePlan.canUse(selected) { return selected }
-            return model.ordered.first { !model.working.contains($0.id) && PlatePlan.canUse($0) }
+        func platePrinter(for project: Project) -> PrinterDestination? {
+            guard !model.working.contains(project.id), PlatePlan.canUse(project),
+                  let printer = model.printDestination(for: project),
+                  printer.capabilities?.plateLayout == true else { return nil }
+            return printer
+        }
+        let pair: (Project, PrinterDestination)? = {
+            if let selected = model.selected, let printer = platePrinter(for: selected) {
+                return (selected, printer)
+            }
+            for project in model.ordered {
+                if let printer = platePrinter(for: project) { return (project, printer) }
+            }
+            return nil
         }()
-        guard let starter else { return nil }
-        let preferred = model.printer(for: starter)
-        let printer = (preferred?.capabilities?.plateLayout == true ? preferred : nil)
-            ?? capable.first(where: { $0.id == model.savedDefaultPrinter })
-            ?? capable.first
-        guard let printer else { return nil }
+        guard let (starter, printer) = pair else { return nil }
         let plan = PlatePlan(starting: starter, printer: printer, library: model.ordered, busy: model.working)
         return plan.projects.count >= 1 ? plan : nil
     }
