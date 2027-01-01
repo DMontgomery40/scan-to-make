@@ -132,7 +132,7 @@ private fun chooseScopedPrinter(
  * the list is read again before another change.
  */
 @Composable
-fun FilamentLibraryScreen(back: () -> Unit, isTab: Boolean = false) {
+fun FilamentLibraryScreen(isTab: Boolean = false, back: () -> Unit) {
     var lab by remember { mutableStateOf(false) }
     val client = Counterpart.instance.companion
     val state = AppState.of(LocalContext.current)

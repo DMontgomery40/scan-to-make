@@ -426,9 +426,21 @@ private struct Sidebar: View {
         .accessibilityIdentifier("sidebar-destination-\(target.rawValue)")
     }
 
+    private var projectSelection: Binding<String?> {
+        Binding(
+            get: { destination == .projects ? model.selection : nil },
+            set: { next in
+                guard let next else { return }
+                newProject = nil
+                destination = .projects
+                model.selection = next
+            }
+        )
+    }
+
     private func rows(_ objects: [Project]) -> some View {
         ForEach(objects) { object in
-            ProjectRow(object: object, selected: model.selection == object.id)
+            ProjectRow(object: object, selected: destination == .projects && model.selection == object.id)
                 .searchReason(model.searchReason(object, query: query), indent: 46)
                 .tag(object.id)
                 .contextMenu {
@@ -466,7 +478,7 @@ private struct Sidebar: View {
 
     var body: some View {
         let search = model.groups(matching: query)
-        List(selection: $model.selection) {
+        List(selection: projectSelection) {
             Section {
                 destinationRow(.projects)
                 destinationRow(.printers, badge: model.printerProblems)
@@ -855,7 +867,7 @@ private struct MacPrintersPane: View {
         let projects = model.projects(forPrinter: printer.id)
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
-                Image(systemName: printer.mcpName == "bambu-printer-mcp" ? "printer.fill" : "printer")
+                Image(systemName: "printer.fill")
                     .font(.title2)
                     .foregroundStyle(Color.filament)
                     .frame(width: 34, height: 34)
