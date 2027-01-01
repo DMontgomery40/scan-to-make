@@ -6925,10 +6925,22 @@ export class ObjectService {
         : result.status === 'capped' ? `${result.limit ? limitWords(result.limit) : result.reason ?? 'Stopped at a limit'}; this is the last saved version.${result.summary ? ' ' + result.summary : ''}`
         : result.summary;
       const material = result.material ?? (sameShape && !result.design ? before.current?.material : undefined);
+      const showcase = result.showcase
+        ? {
+            ...result.showcase,
+            ...(result.showcase.heroRender && renders.includes(join('current', 'renders', basename(result.showcase.heroRender)))
+              ? {heroRender: join('current', 'renders', basename(result.showcase.heroRender))}
+              : {heroRender: undefined}),
+            ...(result.showcase.explodedRender && renders.includes(join('current', 'renders', basename(result.showcase.explodedRender)))
+              ? {explodedRender: join('current', 'renders', basename(result.showcase.explodedRender))}
+              : {explodedRender: undefined}),
+          }
+        : sameShape && !result.design ? before.current?.showcase : undefined;
       // An unchanged mesh can have different assumptions, evidence, or inputs. Keep the previous result intact.
       current = {model: join('current', result.parts ? 'model.3mf' : 'model.stl'), renders, ...(designChecks ? {designChecks} : {}), ...(sizeMm ? {sizeMm} : {}), ...(summary ? {summary} : {}),
         ...(arranged ? {arrangedPlate: true as const, filaments} : result.parts && filaments ? {filaments} : {}),
         ...(material ? {material} : {}),
+        ...(showcase ? {showcase} : {}),
         ...(plateFile ? {plateFile} : {}), ...(parts ? {parts} : {}),
         ...(result.changes?.length ? {changes: result.changes} : {}), ...process, engine, ...(design ? {design} : {}),
         ...(before.current?.installation?.source===madeSha256 && !poseChanged &&

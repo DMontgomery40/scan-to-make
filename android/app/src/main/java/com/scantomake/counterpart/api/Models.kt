@@ -208,6 +208,8 @@ data class Project(
                                     @SerialName("parts") val partsRaw: JsonElement? = null,
                                     /** What was checked about this design, read all or nothing ([designChecks]). */
                                     @SerialName("designChecks") val designChecksRaw: JsonElement? = null,
+                                    /** Studio showcase metadata, exploded Inside diagram, parts breakdown, BOM, and "How it works". */
+                                    @SerialName("showcase") val showcaseRaw: JsonElement? = null,
                                     @SerialName("assembly") val assemblyRaw: JsonElement? = null,
                                     val togetherNotice: String? = null,
                                     val versionPlacement: Boolean? = null,
@@ -219,6 +221,8 @@ data class Project(
         }
         /** This design's own checks: never its [draft] reasons, and never one plate's. */
         val designChecks: DesignChecks? get() = DesignChecks.of(designChecksRaw)
+        /** Studio showcase metadata from the CAD engine, parsed leniently. */
+        val showcase: Showcase? get() = Showcase.of(showcaseRaw)
         /**
          * #691: the parts the printer MCP meshed (`counterpart_part_meshes`, packages/contracts/fixtures/project-parts.json):
          * each mesh a project path in the 3MF's build frame, so all of them line up drawn together. All or nothing (review
@@ -239,6 +243,82 @@ data class Project(
     }
     /** One part of a multi-part design (#691): `plate` is 0-based, absent for a plain 3MF (on every plate). `filament` is the 1-based MCP filament index when reported. */
     data class Part(val id: String, val name: String?, val colour: String?, val plate: Int?, val mesh: String, val filament: Int? = null)
+    /** Studio showcase metadata, exploded "Inside" diagram, parts breakdown, hardware BOM, and "How it works" steps. */
+    data class Showcase(
+        val partCount: Int,
+        val parts: List<ShowcasePart> = emptyList(),
+        val estimatedGrams: Double? = null,
+        val gramsBasis: String? = null,
+        val hardware: List<String> = emptyList(),
+        val mechanisms: List<String> = emptyList(),
+        val tagline: String? = null,
+        val howItWorks: List<String> = emptyList(),
+        val highlight: ShowcaseHighlight? = null,
+        val heroRender: String? = null,
+        val explodedRender: String? = null,
+    ) {
+        data class ShowcasePart(
+            val name: String,
+            val color: String? = null,
+            val material: String? = null,
+            val filament: Int? = null,
+            val sizeMm: List<Double>? = null,
+            val volumeCm3: Double? = null,
+        )
+        data class ShowcaseHighlight(val value: String, val label: String)
+
+        val hasDetailContent: Boolean
+            get() = !tagline.isNullOrEmpty() || highlight != null || parts.size > 1 || estimatedGrams != null
+                || hardware.isNotEmpty() || howItWorks.isNotEmpty() || mechanisms.isNotEmpty() || !explodedRender.isNullOrEmpty()
+
+        companion object {
+            private fun safeRelPath(raw: String?): String? =
+                raw?.takeIf { it.isNotEmpty() && !it.startsWith("/") && ".." !in it.split("/") }
+
+            fun of(raw: JsonElement?): Showcase? {
+                val obj = raw as? JsonObject ?: return null
+                fun str(o: JsonObject, key: String) = (o[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.ifEmpty { null }
+                fun num(o: JsonObject, key: String) = (o[key] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toDoubleOrNull()?.takeIf { it.isFinite() }
+                fun strList(key: String) = (obj[key] as? kotlinx.serialization.json.JsonArray)
+                    ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.trim()?.ifEmpty { null } }
+                    .orEmpty()
+                val parts = (obj["parts"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { item ->
+                    val po = item as? JsonObject ?: return@mapNotNull null
+                    val name = str(po, "name") ?: return@mapNotNull null
+                    val size = (po["sizeMm"] as? kotlinx.serialization.json.JsonArray)
+                        ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> !p.isString }?.content?.toDoubleOrNull()?.takeIf { v -> v.isFinite() } }
+                        ?.takeIf { it.size == 3 }
+                    ShowcasePart(
+                        name = name,
+                        color = str(po, "color"),
+                        material = str(po, "material"),
+                        filament = num(po, "filament")?.toInt(),
+                        sizeMm = size,
+                        volumeCm3 = num(po, "volumeCm3"),
+                    )
+                }.orEmpty()
+                val highlight = (obj["highlight"] as? JsonObject)?.let { ho ->
+                    val value = str(ho, "value") ?: return@let null
+                    val label = str(ho, "label") ?: return@let null
+                    ShowcaseHighlight(value, label)
+                }
+                val partCount = num(obj, "partCount")?.toInt() ?: parts.size
+                return Showcase(
+                    partCount = partCount,
+                    parts = parts,
+                    estimatedGrams = num(obj, "estimatedGrams"),
+                    gramsBasis = str(obj, "gramsBasis"),
+                    hardware = strList("hardware"),
+                    mechanisms = strList("mechanisms"),
+                    tagline = str(obj, "tagline"),
+                    howItWorks = strList("howItWorks"),
+                    highlight = highlight,
+                    heroRender = safeRelPath(str(obj, "heroRender")),
+                    explodedRender = safeRelPath(str(obj, "explodedRender")),
+                )
+            }
+        }
+    }
     /**
      * #788: why a design is a draft, in the printer MCP's own words (`final_refused`, or its failing purpose requirements),
      * shown as given and never interpreted. None from an MCP before engine round 4. Reasons that aren't words are left out.

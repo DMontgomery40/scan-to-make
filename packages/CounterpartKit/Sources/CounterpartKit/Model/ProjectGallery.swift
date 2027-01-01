@@ -8,7 +8,7 @@ public struct ProjectGallery: Equatable, Sendable {
     public var entries: [Entry]
 
     public struct Entry: Equatable, Identifiable, Sendable {
-        public enum Kind: String, Sendable { case part, plate, together, scan }
+        public enum Kind: String, Sendable { case part, plate, inside, together, scan }
         public var id: String
         public var kind: Kind
         /// Multi-plate designs have plate entries in place of the single part.
@@ -80,6 +80,12 @@ public struct ProjectGallery: Equatable, Sendable {
             Entry(id: part.id, kind: part.isPlate ? .plate : .part, label: part.label, drawing: part.drawing, colour: part.colour,
                   measures: part.isPlate ? "Plate" : "Part", sizeMm: part.sizeMm, photos: [])
         }
+        if let exploded = project.current?.showcase?.explodedRender,
+           !exploded.isEmpty, !exploded.hasPrefix("/"), !exploded.split(separator: "/").contains("..") {
+            entries.append(Entry(id: "inside", kind: .inside, label: "Inside",
+                                 drawing: .picture(Project.renderPath(exploded)), colour: .own,
+                                 measures: "Inside", sizeMm: nil, photos: []))
+        }
         let scans = project.scanModels(onThisDevice: scanOnThisDevice)
         if let pose = project.current?.assembly, let model = project.current?.model, project.kind == "fit",
            let scan = scans.first, scan.lowercased().hasSuffix(".usdz"),
@@ -146,7 +152,7 @@ public struct ProjectGallery: Equatable, Sendable {
             switch entries[index].kind {
             case .part: entries[index].ar = path.lowercased().hasSuffix(".stl") ? path : nil
             case .scan: entries[index].ar = path.lowercased().hasSuffix(".usdz") ? scanAR : nil
-            case .together, .plate: break
+            case .together, .plate, .inside: break
             }
         }
         // #691, #845: a design drawn part by part opens AR too, written from its parts in their colours. `ar` names the
@@ -294,6 +300,10 @@ extension Project {
     /// (`picture`). Until the Mac has drawn it, a designer's plate or a design's render, which are the object alone
     /// too; never a photo with its room. Nil: the neutral placeholder.
     public var picturePath: String? {
+        if let hero = current?.showcase?.heroRender,
+           !hero.isEmpty, !hero.hasPrefix("/"), !hero.split(separator: "/").contains("..") {
+            return Self.renderPath(hero)
+        }
         if let picture { return picture }
         if let thumbnail = selectedPlate?.thumbnail ?? plates?.first?.thumbnail { return thumbnail }
         if let render = current?.renders.first { return Self.renderPath(render) }
@@ -350,6 +360,7 @@ extension Project {
         case .part: if case .picture(let path) = entry.drawing { path } else { pictures?["part"] ?? current?.renders.first.map(Self.renderPath) }
         // A plate drawn from its parts (#691) keeps the file's picture of it until the parts are drawn.
         case .plate: if case .picture(let path) = entry.drawing { path } else { plates?.first { "plate-\($0.id)" == entry.id }?.thumbnail }
+        case .inside: if case .picture(let path) = entry.drawing { path } else { nil }
         case .together: pictures?["together"]
         case .scan: pictures?["scan"] ?? pictures?["photo"]
         }
@@ -374,7 +385,7 @@ extension Project {
         case .part: "part"
         case .together: "together"
         case .scan: "scan"
-        case .plate: nil
+        case .plate, .inside: nil
         }
         // A plate's picture comes from the file or nowhere (the Mac draws the whole file, the project's picture).
         guard let role else { return .notAvailable }
@@ -463,7 +474,7 @@ public enum ModelUnavailable: Equatable, Sendable {
     /// `device`: the one it's on ("phone", "iPhone", "iPad"), so an iPad never reads "this phone" (review of #831).
     public func line(_ kind: ProjectGallery.Entry.Kind, pictureToo: Bool = false, neverDrawn: Bool = false, device: String = "phone") -> String {
         let onThis = "on this \(device)", onA = "on \(device.first.map { "AEIOUaeiou".contains($0) } == true ? "an" : "a") \(device)"
-        let thing = switch kind { case .part: "this part"; case .plate: "this plate"; case .scan: "your scan"; case .together: "the part and your scan" }
+        let thing = switch kind { case .part: "this part"; case .plate: "this plate"; case .inside: "this inside view"; case .scan: "your scan"; case .together: "the part and your scan" }
         let model = kind == .together ? "\(thing) in 3D" : "\(thing)’s 3D model"
         let Model = model.prefix(1).uppercased() + model.dropFirst()
         if pictureToo && neverDrawn {

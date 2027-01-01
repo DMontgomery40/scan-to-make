@@ -19,6 +19,8 @@ struct ProjectGalleryView: View {
     var working = false
     /// "See it together": asks the Mac where the scanned object sits in a part made before passes said.
     var locate: (() -> Void)? = nil
+    /// External selection request (e.g. jumping to "inside" from the Showcase card).
+    @Binding var requestedEntry: String?
     @State private var selected: String?
     /// Entries whose model is here but can't be drawn (review F7 on #525): their picture stays, and the line says so.
     @State private var undrawable: Set<String> = []
@@ -112,6 +114,12 @@ struct ProjectGalleryView: View {
         .onChange(of: "\(effectiveModelURL?.path ?? "")#\(project.spoolColour ?? "")") { cancelAR(); arFailed = false }
         .onChange(of: scenePhase) { _, phase in if phase != .active { cancelAR() } }
         .onChange(of: selected) { cancelAR(); arFailed = false }
+        .onChange(of: requestedEntry) { _, target in
+            if let target {
+                selected = target
+                requestedEntry = nil
+            }
+        }
         .onDisappear { cancelAR() }
         // On every appear too, not only a new key: coming back to the page starts again a download that failed meanwhile
         // (`want` does nothing for one running or here).
@@ -552,7 +560,7 @@ struct ProjectGalleryView: View {
                 return arFailed ? .failedScan(url) : .show(url)
             }
             return store.away ? .needsMac : waiting(for: path)
-        case .together, .plate:
+        case .together, .plate, .inside:
             return nil
         }
     }

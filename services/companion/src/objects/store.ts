@@ -238,6 +238,8 @@ export interface StmObject {
     filaments?: {name?: string; colour?: string; material?: string}[];
     /** The material explicitly declared by a code design's receipt (`purpose.material_declared === true`). */
     material?: string;
+    /** Studio hero / exploded 'Inside' renders and structured part/BOM/how-it-works metadata from the CAD engine. */
+    showcase?: import('../touchup/code-engine.js').DesignShowcase;
     /** A plate made from separate local projects. Each named group owns exactly one 3MF filament index. */
     arrangedPlate?: true;
     /**

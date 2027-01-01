@@ -5,6 +5,7 @@ import com.scantomake.counterpart.api.ProjectGallery
 import com.scantomake.counterpart.api.canLocate
 import com.scantomake.counterpart.api.drawnColour
 import com.scantomake.counterpart.api.photoPicture
+import com.scantomake.counterpart.api.pictureFor
 import com.scantomake.counterpart.api.picturePath
 import com.scantomake.counterpart.api.showingDesign
 import com.scantomake.counterpart.api.Still
@@ -220,5 +221,43 @@ class ProjectGalleryTests {
         assertEquals(com.scantomake.counterpart.ui.StageShows.Loading, com.scantomake.counterpart.ui.stageShows(Still.Waiting, hasImage = false, failed = false, libraryHas = false))
         assertEquals(com.scantomake.counterpart.ui.StageShows.NotAvailable, com.scantomake.counterpart.ui.stageShows(Still.NotAvailable, hasImage = false, failed = false, libraryHas = true))
         assertEquals("loading", com.scantomake.counterpart.ui.StageShows.Decoding.description)
+    }
+
+    @Test fun showcaseAddsInsideGalleryEntryAndPrefersStudioHero() {
+        val p = Project.decode(parseObject(
+            """{
+                "id":"sc1","createdAtMs":1,"updatedAtMs":2,"state":"ready","kind":"fit",
+                "picture":"pictures/part.png",
+                "current":{
+                    "model":"current/model.stl",
+                    "renders":["current/renders/0-hero.png","current/renders/exploded.png"],
+                    "showcase":{
+                        "partCount":3,
+                        "parts":[
+                            {"name":"Sun Gear","color":"#E0653B","material":"PLA","sizeMm":[24.0,24.0,8.0]},
+                            {"name":"Ring","color":"#2C4975","material":"PLA","sizeMm":[64.0,64.0,10.0]}
+                        ],
+                        "estimatedGrams":42.5,
+                        "hardware":["2x M3x8 screws"],
+                        "mechanisms":["rotary"],
+                        "tagline":"Three-gear fidget spinner.",
+                        "howItWorks":["Turn the rim to spin the planets."],
+                        "highlight":{"value":"3x","label":"gear ratio"},
+                        "heroRender":"current/renders/0-hero.png",
+                        "explodedRender":"current/renders/exploded.png"
+                    }
+                }
+            }"""
+        )!!)!!
+        assertEquals("renders/0-hero.png", p.picturePath())
+        val gallery = ProjectGallery.of(p)
+        assertEquals(listOf(ProjectGallery.Kind.Part, ProjectGallery.Kind.Inside), gallery.entries.map { it.kind })
+        val inside = gallery.entries.first { it.kind == ProjectGallery.Kind.Inside }
+        assertEquals("Inside", inside.label)
+        assertEquals(ProjectGallery.Drawing.Picture("renders/exploded.png"), inside.drawing)
+        assertEquals(null, inside.ar)
+        assertEquals("renders/exploded.png", p.pictureFor(inside))
+        assertEquals(Still.Picture("renders/exploded.png"), p.still(inside))
+        assertEquals("3x", p.current?.showcase?.highlight?.value)
     }
 }

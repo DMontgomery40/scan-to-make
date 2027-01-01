@@ -3791,3 +3791,34 @@ test("PrintSheet joins an in-flight slice when objects.cachedEstimate returns st
     assert.ok(printBtn && !printBtn.disabled, "reopening mid-slice should join and enable Print when ready");
   });
 });
+
+test("gallery adds Inside entry and picturePath prefers studio hero when showcase is present", async () => {
+  const { gallery, picturePath, still } = await import("../src/gallery.ts");
+  const withShowcase = {
+    ...project,
+    picture: "pictures/part.png",
+    current: {
+      model: "current/model.stl",
+      renders: ["current/renders/0-hero.png", "current/renders/exploded.png"],
+      showcase: {
+        partCount: 3,
+        parts: [{ name: "Sun Gear", color: "#E0653B", material: "PLA", sizeMm: [24, 24, 8] }],
+        estimatedGrams: 42.5,
+        hardware: ["2x M3x8 screws"],
+        mechanisms: ["rotary"],
+        tagline: "Three-gear spinner.",
+        howItWorks: ["Turn the ring."],
+        highlight: { value: "3x", label: "gear ratio" },
+        heroRender: "current/renders/0-hero.png",
+        explodedRender: "current/renders/exploded.png",
+      },
+    },
+  };
+  assert.equal(picturePath(withShowcase), "renders/0-hero.png");
+  const entries = gallery(withShowcase);
+  assert.deepEqual(entries.map((e) => e.kind), ["part", "inside"]);
+  const inside = entries[1]!;
+  assert.equal(inside.label, "Inside");
+  assert.deepEqual(inside.drawing, { picture: "renders/exploded.png" });
+  assert.deepEqual(still(withShowcase, inside), { picture: "renders/exploded.png" });
+});

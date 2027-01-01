@@ -227,6 +227,13 @@ struct ProjectDetail: View {
                 if let checks = stageObject.current?.designChecks {
                     DesignChecksView(checks: checks, maxContentHeight: 220).id(checks.id)
                 }
+                if let showcase = stageObject.current?.showcase, showcase.hasDetailContent {
+                    DesignShowcaseView(
+                        showcase: showcase,
+                        maxContentHeight: 240,
+                        onShowInside: showcase.explodedRender?.isEmpty == false ? { picture = "inside" } : nil
+                    )
+                }
                 if let line = model.notAnsweringLine {
                     Label(line, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)

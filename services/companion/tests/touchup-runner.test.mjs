@@ -2,7 +2,7 @@ import {createRequire} from 'node:module';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {readFile, writeFile} from 'node:fs/promises';
+import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {prepareTouchupPass} from '../dist/touchup/inputs.js';
@@ -1119,4 +1119,53 @@ test('resuming a code pass never reuses a previous attempt’s model, plates, vi
   assert.equal(current.parts,undefined);
   assert.deepEqual(current.checkpoints,[join(pass.checkpointsDir,'001.stl')]);
   assert.deepEqual(current.renders,[join(pass.outDir,'1-front.png')]);
+});
+
+test('a code pass collects studio showcase hero, exploded Inside view, and structured metadata while blocking outside paths',async()=>{
+  const root=await tempDir('showcase-collect-');
+  const pass=await prepareTouchupPass({root,objectId:'spinner',scan:[],photos:[],requirePhotos:false});
+  const run=join(pass.dir,'cad','cad-spinner-1');
+  const rendersDir=join(run,'spinner.renders');
+  await mkdir(rendersDir,{recursive:true});
+  const hero=join(rendersDir,'studio_hero.png');
+  const exploded=join(rendersDir,'studio_exploded.png');
+  await writeFile(hero,'hero-png');
+  await writeFile(exploded,'exploded-png');
+  await cadRun(join(pass.dir,'cad'),'cad-spinner-1','spinner',{final:true,renders:['front'],extra:{
+    showcase:{
+      part_count:3,
+      parts:[{name:'Sun Gear',color:'#E0653B',material:'PLA',size_mm:[24,24,8],volume_cm3:2.4}],
+      estimated_grams:42.5,
+      grams_basis:'20% infill estimate',
+      hardware:['2x M3x8 screws'],
+      mechanisms:['rotary'],
+      tagline:'Three-gear spinner.',
+      how_it_works:['Turn the outer ring.'],
+      highlight:{value:'3x',label:'gear ratio'},
+      hero,
+      exploded,
+    },
+  }});
+  const worker=codeInv(pass,codeWorker({status:'done',summary:'Done.'}));
+  const res=await runTouchupWorker(worker,pass);
+  assert.equal(res.status,'done',res.reason);
+  assert.equal(res.renders[0],join(pass.outDir,'0-hero.png'));
+  assert.ok(res.renders.includes(join(pass.outDir,'exploded.png')));
+  assert.equal(res.showcase?.partCount,3);
+  assert.equal(res.showcase?.heroRender,'0-hero.png');
+  assert.equal(res.showcase?.explodedRender,'exploded.png');
+  assert.deepEqual(res.showcase?.highlight,{value:'3x',label:'gear ratio'});
+  assert.deepEqual(res.showcase?.howItWorks,['Turn the outer ring.']);
+
+  // Outside hero/exploded paths must be ignored, never copied
+  const root2=await tempDir('showcase-escape-');
+  const pass2=await prepareTouchupPass({root:root2,objectId:'esc',scan:[],photos:[],requirePhotos:false});
+  await cadRun(join(pass2.dir,'cad'),'cad-esc-1','esc',{final:true,renders:['front'],extra:{
+    showcase:{part_count:1,parts:[{name:'Body'}],hero:'/etc/hosts',exploded:'../../outside.png'},
+  }});
+  const res2=await runTouchupWorker(codeInv(pass2,codeWorker({status:'done',summary:'Done.'})),pass2);
+  assert.equal(res2.status,'done',res2.reason);
+  assert.equal(res2.showcase?.heroRender,undefined);
+  assert.equal(res2.showcase?.explodedRender,undefined);
+  assert.deepEqual(res2.renders,[join(pass2.outDir,'1-front.png')]);
 });
