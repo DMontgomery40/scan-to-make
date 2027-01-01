@@ -30,14 +30,16 @@ struct ChosenPhoto: Equatable { var id: String }
         isFinished = true
         return true
     }
-    static func reset() { frames = []; captures = 0; isFinished = false; MacConnection.pending = [:]; MacConnection.requested = [] }
+    static func reset() { frames = []; captures = 0; isFinished = false; MacConnection.pending = [:]; MacConnection.pendingEfforts = [:]; MacConnection.requested = [] }
 }
 
 /// The Mac side: what it has received, keyed by file, and whether start came before every file.
 @MainActor final class MacConnection {
     static var pending: [String: [ChosenPhoto]] = [:]
+    static var pendingEfforts: [String: String] = [:]
     static var requested: Set<String> = []
     var events: [String] = []
+    var startedEfforts: [String?] = []
     var received: [Int: String] = [:]
     var photos: Set<String> = []
     // KeptScan
@@ -45,7 +47,7 @@ struct ChosenPhoto: Equatable { var id: String }
     var stopped: KeptScan?
     func keptScan(_ id: String) -> KeptScan? { stopped ?? savedRun.map { .finished(run: $0) } }
     var client: MacConnection { self }
-    func makeFromScan(_ id: String, kind: String, instructions: String, fit: String?, destinationId: String? = nil, deferStart: Bool = false) async throws -> Project {
+    func makeFromScan(_ id: String, kind: String, instructions: String, fit: String?, destinationId: String? = nil, deferStart: Bool = false, reasoningEffort: String? = nil) async throws -> Project {
         fatalError("Retrying a draft cannot reuse a different project")
     }
     func get(_ id: String) async throws -> Project { Project(id: id) }
@@ -115,8 +117,9 @@ struct ChosenPhoto: Equatable { var id: String }
             }
         }
     }
-    func start(_ id: String, captureManifest: [String: Any]? = nil) async throws -> StmObject {
+    func start(_ id: String, captureManifest: [String: Any]? = nil, reasoningEffort: String? = nil) async throws -> StmObject {
         events.append("start")
+        startedEfforts.append(reasoningEffort)
         if let check = atStart { atStart = nil; try await check() }
         manifests.append(captureManifest)
         if (HandheldCapture.isFinished || savedRun != nil) && received.count < 3 { startedWithIncompleteCapture = true }
@@ -125,7 +128,9 @@ struct ChosenPhoto: Equatable { var id: String }
     }
     static func pendingPhotos(_ id: String) -> [ChosenPhoto] { pending[id] ?? [] }
     static func savePending(_ id: String, _ photos: [ChosenPhoto]) { pending[id] = photos }
-    static func clearPending(_ id: String) { pending[id] = nil; requested.remove(id) }
+    static func savePendingEffort(_ id: String, _ effort: String) { pendingEfforts[id] = effort }
+    static func pendingEffort(_ id: String) -> String? { pendingEfforts[id] }
+    static func clearPending(_ id: String) { pending[id] = nil; pendingEfforts[id] = nil; requested.remove(id) }
     static func sendRequested(_ id: String) -> Bool { requested.contains(id) }
     static func markSendRequested(_ id: String) { requested.insert(id) }
     // SEND_PROJECT
@@ -197,6 +202,7 @@ struct ChosenPhoto: Equatable { var id: String }
     @FixtureState var describing = false
     @FixtureState var instructions = "A cup holder"
     @FixtureState var draftId = "object-1"
+    @FixtureState var reasoningEffort = ""
     @FixtureState var photos: [ChosenPhoto] = []
     @FixtureState var attached: Attached? = nil
     @FixtureState var captureWarning: String? = nil
