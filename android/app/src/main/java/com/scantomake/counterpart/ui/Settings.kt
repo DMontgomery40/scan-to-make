@@ -514,6 +514,12 @@ private fun ModelAccessSettings(current: ModelPreference, changed: (ModelPrefere
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("api-key-model"),
                 )
+                ReasoningEffortPicker(
+                    selected = apiEffort,
+                    enabled = !saving,
+                    tag = "api-key-effort",
+                    onSelect = { apiEffort = it },
+                )
                 Text("Sent over your paired connection and saved only on your computer.", color = Palette.secondary, fontSize = 12.sp)
                 localError?.let { Text(it, color = Palette.failed, fontSize = 13.sp) }
             } },

@@ -138,13 +138,12 @@ export class ModelAccessService {
     const operation = this.writes.then(async () => {
       signal.throwIfAborted();
       if (expectedRevision.toLowerCase() !== this.record.revision) throw new ControlFailure('conflict');
-      const effort = input.reasoningEffort ?? ('reasoningEffort' in this.record.choice ? this.record.choice.reasoningEffort : undefined);
       const draft = {
         kind:'api' as const,
         provider:input.provider,
         model:input.model,
         keychainRef:randomUUID(),
-        ...(effort ? {reasoningEffort:effort} : {}),
+        ...(input.reasoningEffort ? {reasoningEffort:input.reasoningEffort} : {}),
       };
       const bound = await this.credentials.store(draft, input.apiKey, signal);
       const record:ModelAccessRecord = {version:1,revision:randomUUID(),choice:bound};

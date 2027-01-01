@@ -65,6 +65,9 @@ test('phone API key setup stores secret through helper, hides key/ref, and proje
   await worker({args:[],cwd:'/tmp',mcpConfig:{mcpServers:{}},redactionEnv:{}},{timeoutMs:5000});
   assert.equal(launches.at(-1).choice.reasoningEffort,'xhigh');
   assert.equal(ai.get().choice.reasoningEffort,'medium');
+  // Saving a new API key with Default (omitted reasoningEffort) clears the previous reasoning level instead of inheriting it.
+  await service.setAIApiKey({expectedRevision:snap.revision,provider:'openrouter',model:'openai/gpt-5.4',apiKey:'sk-or-test-456'});
+  assert.equal(service.snapshot().ai.choice.reasoningEffort,undefined);
 });
 test('Fusion is app-owned, claimed once and completion is bound to the current request',async t=>{
   const {service,events,advance}=await fixture(t);
