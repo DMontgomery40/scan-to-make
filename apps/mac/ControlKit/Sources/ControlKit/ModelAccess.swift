@@ -3,6 +3,7 @@ import AgentKit
 
 public typealias ModelAccessChoice = AgentKit.ModelAccessChoice
 public typealias ModelAPIProvider = AgentKit.ModelAPIProvider
+public typealias ModelReasoningEffort = AgentKit.ModelReasoningEffort
 public typealias ModelKeychain = AgentKit.ModelKeychain
 public typealias ModelAccessError = AgentKit.ModelAccessError
 

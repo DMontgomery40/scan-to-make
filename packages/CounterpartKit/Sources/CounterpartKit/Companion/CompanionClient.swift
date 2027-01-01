@@ -623,9 +623,11 @@ public final class CompanionClient: @unchecked Sendable {
     public func printerConnection(_ destinationId: String) async throws -> PrinterConnection? {
         try await request("GET", Self.printerPath(destinationId, "route"), as: RouteReply.self, timeout: 40).route
     }
-    /// Changes the connection in the MCP's own settings. Refused (409) while the printer prints.
-    public func setPrinterConnection(_ destinationId: String, route: String) async throws -> PrinterConnection {
-        guard let saved = try await request("PUT", Self.printerPath(destinationId, "route"), json: ["route": route], as: RouteReply.self, timeout: 40).route
+    /// Changes the connection in the MCP's own settings (optionally setting it up first). Refused (409) while the printer prints.
+    public func setPrinterConnection(_ destinationId: String, route: String, setup: Bool = false) async throws -> PrinterConnection {
+        var payload: [String: Any] = ["route": route]
+        if setup { payload["setup"] = true }
+        guard let saved = try await request("PUT", Self.printerPath(destinationId, "route"), json: payload, as: RouteReply.self, timeout: setup ? 200 : 40).route
         else { throw CompanionError(code: "invalid-response", message: "Your Mac sent something this app doesn't understand. Update both apps.") }
         return saved
     }

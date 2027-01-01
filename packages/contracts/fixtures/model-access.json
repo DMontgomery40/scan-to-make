@@ -87,5 +87,32 @@
       "SCAN_TO_MAKE_AI_KEY_ENV": "SCAN_TO_MAKE_MODEL_KEY",
       "SCAN_TO_MAKE_MODEL_KEY": "fixture-secret"
     }
+  },
+  {
+    "choice": {
+      "kind": "api",
+      "provider": "openrouter",
+      "model": "anthropic/claude-sonnet-4.6",
+      "keychainRef": "6f3de8c4-83b6-4ad7-9c6f-9b73c7077c73",
+      "reasoningEffort": "medium"
+    },
+    "environment": {
+      "SCAN_TO_MAKE_AI_ACCESS": "api",
+      "SCAN_TO_MAKE_AI_MODEL": "anthropic/claude-sonnet-4.6",
+      "SCAN_TO_MAKE_AI_PROVIDER": "openrouter",
+      "SCAN_TO_MAKE_AI_EFFORT": "medium",
+      "SCAN_TO_MAKE_AI_KEY_ENV": "SCAN_TO_MAKE_MODEL_KEY",
+      "SCAN_TO_MAKE_MODEL_KEY": "fixture-secret"
+    }
+  },
+  {
+    "choice": {
+      "kind": "codex-cli",
+      "reasoningEffort": "high"
+    },
+    "environment": {
+      "SCAN_TO_MAKE_AI_ACCESS": "codex-cli",
+      "SCAN_TO_MAKE_AI_EFFORT": "high"
+    }
   }
 ]

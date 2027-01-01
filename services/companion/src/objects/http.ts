@@ -470,7 +470,7 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           if (kind === 'route') {
             const parsed = parameters['printers.route'].safeParse({...input, destinationId});
             if (!parsed.success || !parsed.data.route) throw new HttpFailure(400, 'invalid-request');
-            const route = await service.printRoute(destinationId, parsed.data.route);
+            const route = await service.printRoute(destinationId, parsed.data.route, {setup: parsed.data.setup});
             if (!route) throw new HttpFailure(409, 'not-supported', 'This printer’s MCP has no connection choice.');
             return send(response, 200, {route});
           }

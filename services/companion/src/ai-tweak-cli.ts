@@ -11,7 +11,7 @@ export async function resolveOptions(env:NodeJS.ProcessEnv=process.env,
  shellPath:(env:NodeJS.ProcessEnv,timeoutMs:number,accept:(path:string)=>boolean)=>Promise<string|undefined>=loginShellPath,
  fallbackDirs:ReadonlySet<string>=SYSTEM_FALLBACK_DIRS):Promise<AiTweakOptions>{
  const options=optionsFromEnv(env),access=options.access;
- if(access.kind==='none')return options;
+ if(access.kind==='none'||(access.kind==='api'&&access.provider==='openrouter'))return options;
  const cli=access.kind==='antigravity-cli'?'agy':access.kind==='claude-code'||access.kind==='api'&&access.provider==='anthropic'?'claude':'codex';
  // An explicit operator path is never second-guessed.
  const key=cli==='agy'?'antigravityPath':cli==='claude'?'claudePath':'codexPath';

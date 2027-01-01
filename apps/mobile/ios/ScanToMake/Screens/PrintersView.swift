@@ -439,8 +439,8 @@ struct PrinterConnectionCard: View {
                 PanelTitle("Printer MCP")
                 card("mcp", footnote: "Prints go through \(printer.via). This printer is set up in both MCPs.") {
                     rows(mcps.map { mcp in
-                        Row(key: "mcp:" + mcp.backend, title: mcp.name, reason: nil, chosen: mcp.backend == printer.backend, available: true)
-                    }) { key in await chooseMcp(String(key.dropFirst(4))) }
+                        Row(key: "mcp:" + mcp.backend, title: mcp.name, reason: nil, chosen: mcp.backend == printer.backend, available: true, canSetUp: false)
+                    }) { key, _ in await chooseMcp(String(key.dropFirst(4))) }
                 }
             }
             if let connection {
@@ -448,8 +448,8 @@ struct PrinterConnectionCard: View {
                 card("route", footnote: connection.current?.controls ?? "Prints, Stop, Pause and Resume go this way.") {
                     rows(connection.shown.map { option in
                         Row(key: "route:" + option.id, title: option.label, reason: option.available ? nil : option.reason,
-                            chosen: option.id == connection.route, available: option.available)
-                    }) { key in await choose(String(key.dropFirst(6))) }
+                            chosen: option.id == connection.route, available: option.available, canSetUp: option.offersSetUp)
+                    }) { key, setup in await choose(String(key.dropFirst(6)), setup: setup) }
                 }
             } else if let problem, problem.kind == "route" {
                 // The Mac didn't answer: say so, and offer to ask again (an MCP without the choice shows nothing).
@@ -471,7 +471,7 @@ struct PrinterConnectionCard: View {
         .task(id: printer.id) { await load() }
     }
 
-    private struct Row: Identifiable { let key: String, title: String, reason: String?, chosen: Bool, available: Bool; var id: String { key } }
+    private struct Row: Identifiable { let key: String, title: String, reason: String?, chosen: Bool, available: Bool, canSetUp: Bool; var id: String { key } }
 
     /// One glass card of rows, with what to know under it as a Settings group footer: why it can't change now,
     /// a refusal, or the MCP's own words about the choice.
@@ -495,14 +495,35 @@ struct PrinterConnectionCard: View {
         .padding(.horizontal, 16)
     }
 
-    @ViewBuilder private func rows(_ rows: [Row], choose: @escaping (String) async -> Void) -> some View {
+    @ViewBuilder private func rows(_ rows: [Row], choose: @escaping (String, Bool) async -> Void) -> some View {
         ForEach(Array(rows.enumerated()), id: \.element.key) { index, row in
             if index > 0 { Divider().padding(.leading, 16) }
             if row.available {
-                Button { Task { await choose(row.key) } } label: { label(row) }
+                Button { Task { await choose(row.key, false) } } label: { label(row) }
                     .buttonStyle(.plain)
                     .disabled(saving != nil || printing)
                     .accessibilityAddTraits(row.chosen ? .isSelected : [])
+            } else if row.canSetUp {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(row.title).font(.body).foregroundStyle(printing ? .secondary : .primary)
+                        if let reason = row.reason { Text(reason).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                    }
+                    Spacer(minLength: 8)
+                    if saving == row.key {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                            Text("Setting up…").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Button("Set Up") { Task { await choose(row.key, true) } }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+                            .disabled(saving != nil || printing)
+                            .accessibilityIdentifier("setup-\(row.key)")
+                    }
+                }
+                .padding(.horizontal, 16).frame(minHeight: 48).padding(.vertical, 6)
             } else {
                 // Not a disabled button: its reason is what to do, so it stays readable.
                 label(row).accessibilityElement(children: .combine).accessibilityHint("Not available")
@@ -531,11 +552,11 @@ struct PrinterConnectionCard: View {
         loaded = true
     }
 
-    private func choose(_ route: String) async {
-        guard saving == nil, route != connection?.route else { return }
+    private func choose(_ route: String, setup: Bool = false) async {
+        guard saving == nil, setup || route != connection?.route else { return }
         saving = "route:" + route; problem = nil
         defer { saving = nil }
-        do { connection = try await store.mac.client.setPrinterConnection(printer.id, route: route) }
+        do { connection = try await store.mac.client.setPrinterConnection(printer.id, route: route, setup: setup) }
         catch let failure as CompanionError { problem = ("route", failure.message) }
         catch { problem = ("route", CompanionError.unreachable.message) }
     }

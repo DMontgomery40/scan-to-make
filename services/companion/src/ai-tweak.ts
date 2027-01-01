@@ -1,4 +1,5 @@
-import {loginModel,ModelAccessEnvironment as accessEnv} from '@scan-to-make/contracts/model-access';
+import {loginModel,ModelAccessEnvironment as accessEnv,OPENROUTER_API_BASE} from '@scan-to-make/contracts/model-access';
+import {modelTransport} from './provider-stream.js';
 import {execFile,spawn} from 'node:child_process';
 import {createHash,randomBytes} from 'node:crypto';
 import {createWriteStream,existsSync,type WriteStream} from 'node:fs';
@@ -14,9 +15,9 @@ const CHECK_PROMPT='Reply with the single word OK.';
 export type ModelAccess=
  |{kind:'none'}
  |{kind:'claude-code';model?:string;reasoningEffort?:string}
- |{kind:'antigravity-cli';model?:string}
+ |{kind:'antigravity-cli';model?:string;reasoningEffort?:string}
  |{kind:'codex-cli';model?:string;reasoningEffort?:string}
- |{kind:'api';provider:'anthropic'|'openai';model?:string;reasoningEffort?:string;keyEnv:string}
+ |{kind:'api';provider:'anthropic'|'openai'|'openrouter';model?:string;reasoningEffort?:string;keyEnv:string}
  /** Any server speaking the OpenAI Responses API (Codex 0.166 dropped chat completions), run through Codex. */
  |{kind:'endpoint';url:string;model:string;keyEnv?:string;reasoningEffort?:string};
 
@@ -68,9 +69,9 @@ export function modelAccessFromEnv(env:NodeJS.ProcessEnv=process.env):ModelAcces
  let access:ModelAccess;
  if(kind==='none')access={kind};
  else if(kind==='claude-code')access=effort!==undefined?{kind,model,reasoningEffort:effort}:{kind,model};
- else if(kind==='antigravity-cli')access={kind,model};
+ else if(kind==='antigravity-cli')access=effort!==undefined?{kind,model,reasoningEffort:effort}:{kind,model};
  else if(kind==='codex-cli')access={kind,model,reasoningEffort:effort};
- else if(kind==='api')access={kind,provider:env[accessEnv.provider] as 'anthropic'|'openai',model,reasoningEffort:effort,keyEnv:env[accessEnv.keyName]??''};
+ else if(kind==='api')access={kind,provider:env[accessEnv.provider] as 'anthropic'|'openai'|'openrouter',model,reasoningEffort:effort,keyEnv:env[accessEnv.keyName]??''};
  else if(kind==='endpoint')access={kind,url:env[accessEnv.endpoint]??'',model:model??'',keyEnv:env[accessEnv.keyName]||undefined,reasoningEffort:effort};
  else throw Error('Invalid SCAN_TO_MAKE_AI_ACCESS');
  validateAccess(access);return access;
@@ -80,7 +81,7 @@ export function validateAccess(access:ModelAccess){
  const fail=()=>{throw Error('Invalid model access');};
  if('model' in access&&access.model!==undefined&&!MODEL.test(access.model))fail();
  if('reasoningEffort' in access&&access.reasoningEffort!==undefined&&!EFFORT.test(access.reasoningEffort))fail();
- if(access.kind==='api'){if(!['anthropic','openai'].includes(access.provider)||!ENV_NAME.test(access.keyEnv))fail();}
+ if(access.kind==='api'){if(!['anthropic','openai','openrouter'].includes(access.provider)||!ENV_NAME.test(access.keyEnv))fail();}
  else if(access.kind==='endpoint'){
   let url:URL;try{url=new URL(access.url);}catch{return fail();}
   if(!['http:','https:'].includes(url.protocol)||url.username||url.password||!MODEL.test(access.model))fail();
@@ -90,7 +91,7 @@ export function validateAccess(access:ModelAccess){
 
 const cliFor=(access:ModelAccess)=>access.kind==='antigravity-cli'?'agy':access.kind==='claude-code'||access.kind==='api'&&access.provider==='anthropic'?'claude':'codex';
 
-type Plan = {cli:'agy';executable:string;env:Record<string,string>;model:string} |
+type Plan = {cli:'agy';executable:string;env:Record<string,string>;model:string;reasoningEffort?:string} |
  {cli:'claude'|'codex';executable:string;args(lastMessage:string,prompt:string):string[];env:Record<string,string>;codexConfig?:string;codexAuth?:string}
 
 function plan(access:Exclude<ModelAccess,{kind:'none'}>,options:AiTweakOptions,binDir:string,tmp:string,codexHome:string,privateHome:string):Plan{
@@ -110,7 +111,7 @@ function plan(access:Exclude<ModelAccess,{kind:'none'}>,options:AiTweakOptions,b
  const key=(name:string)=>{const value=source[name];if(!value)throw new AccessFailure(`Key variable ${name} is empty`);return value;};
  if(cli==='agy'){
   delete env.CLAUDE_CONFIG_DIR;
-  return {cli,executable,env,model:access.model??loginModel('antigravity-cli').model};
+  return {cli,executable,env,model:access.model??loginModel('antigravity-cli').model,reasoningEffort:'reasoningEffort' in access?access.reasoningEffort:undefined};
  }
  if(cli==='claude'){
   Object.assign(env,{CLAUDE_CODE_DISABLE_CLAUDE_MDS:'1',ENABLE_CLAUDEAI_MCP_SERVERS:'false',CLAUDE_CODE_DISABLE_AUTO_MEMORY:'1'});
@@ -518,10 +519,48 @@ async function supervise(p:Exclude<Plan,{cli:'agy'}>,workspace:string,lastMessag
 
 // ---- public entry points ---------------------------------------------------------------------
 
+/** Direct Chat Completions check for OpenRouter, which does not require a local CLI. */
+async function checkOpenRouter(access:Extract<ModelAccess,{kind:'api'}>,options:AiTweakOptions):Promise<{ok:boolean;outcome:AttemptOutcome;reason?:string;seal?:Record<string,unknown>}>{
+ const source=options.env??process.env;
+ const key=source[access.keyEnv];
+ if(!key)return {ok:false,outcome:'auth-failed',reason:`Key variable ${access.keyEnv} is empty`};
+ if(!access.model)return {ok:false,outcome:'failed',reason:'No OpenRouter model configured'};
+ const deadline=AbortSignal.timeout(Math.min(options.timeoutMs??120000,300000));
+ const signal=AbortSignal.any([deadline,...(options.signal?[options.signal]:[])]);
+ const url=`${OPENROUTER_API_BASE}/chat/completions`;
+ const headers={'content-type':'application/json',authorization:`Bearer ${key}`,'http-referer':'https://counterpart.dtmont.com','x-title':'Counterpart'};
+ let includeReasoning=Boolean(access.reasoningEffort);
+ for(let attempt=0;attempt<2;attempt++){
+  const body:Record<string,unknown>={model:access.model,max_tokens:64,messages:[{role:'user',content:CHECK_PROMPT}],
+   ...(includeReasoning&&access.reasoningEffort?{reasoning:{effort:access.reasoningEffort}}:{})};
+  try{
+   const response=await modelTransport.request(url,{method:'POST',headers,body:JSON.stringify(body),signal});
+   const text=await response.text();
+   if(!response.ok){
+    if(response.status===401||response.status===403)return {ok:false,outcome:'auth-failed',reason:'The OpenRouter API key was rejected'};
+    if(includeReasoning&&[400,422].includes(response.status)&&/\breasoning\b/i.test(text)){includeReasoning=false;continue;}
+    return {ok:false,outcome:'failed',reason:`OpenRouter returned HTTP ${response.status}`};
+   }
+   const parsed=JSON.parse(text) as {choices?:Array<{message?:{content?:unknown;reasoning?:unknown}}>;model?:string};
+   const content=parsed?.choices?.[0]?.message?.content;
+   const reply=typeof content==='string'?content:Array.isArray(content)?content.map((p:any)=>typeof p?.text==='string'?p.text:'').join(''):'';
+   const ok=/\bOK\b/i.test(reply);
+   return {ok,outcome:ok?'unchanged':'failed',...(ok?{}:{reason:'OpenRouter did not return OK'}),
+    seal:{model:parsed?.model??access.model,...(access.reasoningEffort?{effort:access.reasoningEffort}:{})}};
+  }catch(error){
+   if(options.signal?.aborted)return {ok:false,outcome:'cancelled'};
+   if(deadline.aborted)return {ok:false,outcome:'timed-out',reason:'Attempt reached its time limit'};
+   return {ok:false,outcome:'failed',reason:error instanceof Error?error.message:'OpenRouter check failed'};
+  }
+ }
+ return {ok:false,outcome:'failed',reason:'OpenRouter check failed'};
+}
+
 /** The app's "Connected" check: one tiny sealed call through the saved AI choice. */
 export async function checkModelAccess(options:AiTweakOptions):Promise<{ok:boolean;outcome:AttemptOutcome|'skipped';reason?:string;cliVersion?:string;seal?:Record<string,unknown>}>{
  validateAccess(options.access);
  if(options.access.kind==='none')return {ok:false,outcome:'skipped'};
+ if(options.access.kind==='api'&&options.access.provider==='openrouter')return checkOpenRouter(options.access,options);
  const out=await mkdtemp(join(tmpdir(),'stm-ai-check-'));
  try{
   const result=await attempt({access:options.access,options:{...options,timeoutMs:Math.min(options.timeoutMs??120000,300000)},out,prompt:CHECK_PROMPT});

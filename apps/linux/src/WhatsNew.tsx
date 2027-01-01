@@ -72,6 +72,18 @@ export function WhatsNew({
 }) {
   return (
     <Modal title="What’s New" onClose={onClose}>
+      <h3>Reasoning level &amp; OpenRouter API keys</h3>
+      <p>
+        Choose the reasoning level (Default, Low, Medium, High, or Extra high)
+        for model jobs, and connect OpenRouter models directly with your own API
+        key.
+      </p>
+      <h3>Open Bamboo Networking</h3>
+      <p>
+        Select the open-source, LAN-only Open Bamboo Networking print route for
+        supported Bambu Lab printers without relying on Bambu’s closed
+        networking plug-in or cloud.
+      </p>
       <h3>Built-in design &amp; scan-cleanup engine</h3>
       <p>
         Designs, scan cleanup, and engineering checks run on Counterpart’s

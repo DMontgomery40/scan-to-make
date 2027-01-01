@@ -71,6 +71,10 @@ internal fun ReleaseActions(state: AppState, @Suppress("UNUSED_PARAMETER") plan:
         title = { Text("What's New") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SectionTitle("Reasoning level & OpenRouter API keys")
+                Text("Choose the reasoning level (Default, Low, Medium, High, or Extra high) for model jobs from your phone or computer, and connect OpenRouter models with an API key on your computer.")
+                SectionTitle("Open Bamboo Networking")
+                Text("Select the open-source, LAN-only Open Bamboo Networking print route for supported Bambu Lab printers without relying on Bambu’s closed networking plug-in or cloud.")
                 SectionTitle("Built-in design & scan-cleanup engine")
                 Text("Designs, scan cleanup, and engineering checks run on Counterpart’s built-in engine on your computer. Autodesk Fusion remains optional.")
                 SectionTitle("Material Lab & Engineering Q&A")

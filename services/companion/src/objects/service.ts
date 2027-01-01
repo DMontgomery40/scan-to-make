@@ -4131,7 +4131,7 @@ export class ObjectService {
    * Cloud), and changing it. The MCP keeps the setting; Counterpart holds no copy. Undefined when
    * the destination has no such choice (mcp-3D-printer-server, older bambu-printer-mcp).
    */
-  async printRoute(destinationId: string, route?: PrintRoute['route']): Promise<PrintRoute | undefined> {
+  async printRoute(destinationId: string, route?: PrintRoute['route'], options: {setup?: boolean} = {}): Promise<PrintRoute | undefined> {
     const session = this.#deps.printers?.session(destinationId);
     if (!session) throw new ObjectNotFoundError();
     const canonical = this.#deps.printerCatalog?.canonical(destinationId) ?? destinationId;
@@ -4148,9 +4148,14 @@ export class ObjectService {
       await session.connect();
       if (!session.hasTool('counterpart_print_route')) return undefined;
       if (!route) return await readPrintRoute(session);
-      const saved = await setPrintRoute(session, route);
-      this.#deps.printers?.invalidateReport(canonical);
-      return saved;
+      try {
+        const saved = await setPrintRoute(session, route, {setup: options.setup === true});
+        this.#deps.printers?.invalidateReport(canonical);
+        return saved;
+      } catch (error) {
+        if (error instanceof PrinterMcpError) throw new InvalidStateError(error.message);
+        throw error;
+      }
     } finally {
       if (route) gate?.endUpdate(ids);
     }

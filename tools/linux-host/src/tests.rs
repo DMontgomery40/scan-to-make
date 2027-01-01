@@ -146,7 +146,7 @@ fn scans_convert_in_the_bundled_python_whatever_python_was_saved() {
 fn unkeyed_requests_keep_only_the_allowlisted_environment() {
     let base: BTreeMap<String, String> = [("HOME", "/h"), ("PATH", "/p"), ("ANTHROPIC_API_KEY", "x"), ("CODEX_HOME", "/c"), ("SCAN_TO_MAKE_SCAN_BLENDER", "/evil")]
         .into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
-    let env = environment(&Choice::CodexCli, &base, &Memory::default(), &account(), &installation()).unwrap();
+    let env = environment(&Choice::CodexCli { reasoning_effort: None }, &base, &Memory::default(), &account(), &installation()).unwrap();
     assert_eq!(env.get("ANTHROPIC_API_KEY"), None);
     assert_eq!(env["CODEX_HOME"], "/c");
     assert_eq!(env.get("SCAN_TO_MAKE_SCAN_BLENDER"), None);
@@ -190,7 +190,7 @@ fn store_binds_a_fresh_reference() {
     let choice = Choice::from_value(&json!({"kind": "endpoint", "url": "http://localhost:1234/v1", "model": "local"})).unwrap();
     let bound = choice.with_reference("0b8f1f8e-1111-4222-8333-444455556666").unwrap();
     assert_eq!(bound.to_value()["keychainRef"], "0b8f1f8e-1111-4222-8333-444455556666");
-    assert!(Choice::ClaudeCode.with_reference(REFERENCE).is_err());
+    assert!(Choice::ClaudeCode { reasoning_effort: None }.with_reference(REFERENCE).is_err());
 }
 
 #[test]

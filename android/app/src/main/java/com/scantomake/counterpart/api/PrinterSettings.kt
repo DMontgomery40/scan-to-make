@@ -12,11 +12,13 @@ import kotlinx.serialization.json.decodeFromJsonElement
 data class PrinterPrintRoute(val route: String, val mode: String, val type: String,
                              val choices: List<String>, val options: List<Option>? = null) {
     @Serializable data class Option(val id: String, val label: String, val available: Boolean,
-                                    val reason: String? = null, val controls: String? = null)
+                                    val canSetUp: Boolean? = null, val reason: String? = null, val controls: String? = null)
     fun label(id: String): String = options?.firstOrNull { it.id == id }?.label ?: when (id) {
-        "lan" -> "Local network"; "cloud" -> "Bambu Cloud"; "developer" -> "Local network, Developer Mode"; else -> id
+        "lan" -> "Local network"; "cloud" -> "Bambu Cloud"; "developer" -> "Local network, Developer Mode"; "open_bamboo_networking" -> "Open Bamboo Networking"; else -> id
     }
+    fun shownIds(): List<String> = options?.takeIf { it.isNotEmpty() }?.map { it.id } ?: choices
     fun available(id: String): Boolean = options?.firstOrNull { it.id == id }?.available ?: true
+    fun canSetUp(id: String): Boolean = options?.firstOrNull { it.id == id }?.let { !it.available && it.canSetUp == true } ?: false
 }
 
 @Serializable
@@ -40,12 +42,13 @@ private fun printerId(id: String) {
     if (!Regex("[A-Za-z0-9_-]{1,256}").matches(id)) throw CompanionException("invalid-request", "That printer isn't valid.")
 }
 
-suspend fun CompanionClient.printerPrintRoute(destinationId: String, route: String? = null): PrinterPrintRoute? {
+suspend fun CompanionClient.printerPrintRoute(destinationId: String, route: String? = null, setup: Boolean = false): PrinterPrintRoute? {
     printerId(destinationId)
     if (route != null && !Regex("[a-z][a-z0-9_-]{0,31}").matches(route))
         throw CompanionException("invalid-request", "That printer connection isn't valid.")
+    val body = route?.let { if (setup) jsonOf("route" to it, "setup" to true) else jsonOf("route" to it) }
     return request(if (route == null) "GET" else "POST", "/v1/objects/printers/$destinationId/route",
-        route?.let { jsonOf("route" to it) }, timeoutMs = 35_000).opt("route")
+        body, timeoutMs = if (setup) 200_000 else 35_000).opt("route")
 }
 
 suspend fun CompanionClient.choosePrinterMcp(destinationId: String, backend: String): PrinterMcpSelection {

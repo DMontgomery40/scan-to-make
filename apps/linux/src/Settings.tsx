@@ -17,6 +17,7 @@ import type {
   ModelRecord,
   Printer,
   PrinterCatalog,
+  ReasoningEffort,
   Route,
   SetupOptions,
 } from "./types";
@@ -298,14 +299,16 @@ function Models() {
 export function ModelAccess() {
   const [record, setRecord] = useState<ModelRecord>();
   const [kind, setKind] = useState("none");
-  const [provider, setProvider] = useState<"anthropic" | "openai">("openai");
+  const [provider, setProvider] = useState<"anthropic" | "openai" | "openrouter">("openai");
   const [model, setModel] = useState("");
   const [url, setUrl] = useState("");
+  const [effort, setEffort] = useState<ReasoningEffort | "">("");
   const [secret, setSecret] = useState("");
   const [error, setError] = useState("");
   const load = (r: ModelRecord) => {
     setRecord(r);
     setKind(r.automatic ? "automatic" : r.choice.kind);
+    setEffort("reasoningEffort" in r.choice && r.choice.reasoningEffort ? r.choice.reasoningEffort : "");
     setError("");
     if (r.choice.kind === "api") {
       setProvider(r.choice.provider);
@@ -392,12 +395,30 @@ export function ModelAccess() {
           <select
             value={provider}
             onChange={(e) => {
-              setProvider(e.target.value as typeof provider);
+              const next = e.target.value as typeof provider;
+              setProvider(next);
               setSecret("");
+              if (next === "openrouter" && !model.trim()) setModel("anthropic/claude-sonnet-4.6");
             }}
           >
             <option value="openai">OpenAI</option>
             <option value="anthropic">Anthropic</option>
+            <option value="openrouter">OpenRouter</option>
+          </select>
+        </label>
+      )}
+      {kind !== "none" && (
+        <label className="field">
+          Reasoning level
+          <select
+            value={effort}
+            onChange={(e) => setEffort(e.target.value as ReasoningEffort | "")}
+          >
+            <option value="">Default</option>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+            <option value="xhigh">Extra high</option>
           </select>
         </label>
       )}
@@ -454,22 +475,27 @@ export function ModelAccess() {
           onError={setError}
           run={async () => {
             if (!record) return;
-            let choice: ModelChoice | {kind: "automatic"};
+            let choice: ModelChoice | { kind: "automatic"; reasoningEffort?: ReasoningEffort };
+            const reasoning = effort ? { reasoningEffort: effort } : {};
             if (kind === "api")
               choice = {
                 kind: "api",
                 provider,
                 model: model.trim(),
                 keychainRef: crypto.randomUUID(),
+                ...reasoning,
               };
             else if (kind === "endpoint")
               choice = {
                 kind: "endpoint",
                 url: url.trim(),
                 model: model.trim(),
+                ...reasoning,
               };
+            else if (kind === "none")
+              choice = { kind: "none" };
             else
-              choice = { kind: kind as "none" | "automatic" | LoginKind };
+              choice = { kind: kind as "automatic" | LoginKind, ...reasoning };
             if (choice.kind === "api" || choice.kind === "endpoint") {
               if (!choice.model)
                 throw new Error("Enter the provider’s model identifier.");
@@ -959,6 +985,7 @@ function PrinterRow({
 }) {
   const [inventory, showInventory] = useState(false);
   const [route, setRoute] = useState<Route | null>();
+  const [routeBusy, setRouteBusy] = useState<string | null>(null);
   const [model, setModel] = useState(p.model ?? "");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -1008,36 +1035,103 @@ function PrinterRow({
         </label>
       )}
       {route && (
-        <label className="field">
-          Connection
-          <select
-            value={route.route}
-            onChange={(e) =>
-              void call<{ route: Route }>("printers.route", {
-                destinationId: p.id,
-                route: e.target.value,
-              }).then(
-                (r) => setRoute(r.route),
-                (e) => setError(String(e)),
-              )
-            }
-          >
-            {(
-              route.options ??
-              route.choices.map((id) => ({
-                id,
-                label: id,
-                available: true,
-                reason: undefined,
-              }))
-            ).map((r) => (
-              <option key={r.id} value={r.id} disabled={r.available === false}>
-                {r.label ?? r.id}
-                {r.reason ? ` · ${r.reason}` : ""}
-              </option>
-            ))}
-          </select>
-        </label>
+        <fieldset className="field">
+          <legend>Connection</legend>
+          {(
+            route.options ??
+            route.choices.map((id) => ({
+              id,
+              route: undefined,
+              value: undefined,
+              label:
+                id === "open_bamboo_networking"
+                  ? "Open Bamboo Networking"
+                  : id === "lan"
+                    ? "Local network"
+                    : id === "cloud"
+                      ? "Bambu Cloud"
+                      : id === "developer"
+                        ? "Local network, Developer Mode"
+                        : id,
+              available: true,
+              canSetUp: undefined,
+              reason: undefined,
+              controls: undefined,
+            }))
+          ).map((r) => {
+            const id = r.id ?? r.route ?? r.value ?? "";
+            const selected = id === route.route;
+            const available = r.available !== false;
+            const offersSetUp = !available && r.canSetUp === true;
+            return (
+              <div key={id} className="route-option">
+                <label>
+                  <input
+                    type="radio"
+                    name={`route-${p.id}`}
+                    value={id}
+                    checked={selected}
+                    disabled={!available || Boolean(routeBusy)}
+                    onChange={() => {
+                      setRouteBusy(id);
+                      setError("");
+                      void call<{ route: Route }>("printers.route", {
+                        destinationId: p.id,
+                        route: id,
+                      }).then(
+                        (reply) => {
+                          setRoute(reply.route);
+                          setRouteBusy(null);
+                        },
+                        (e) => {
+                          setError(String(e));
+                          setRouteBusy(null);
+                        },
+                      );
+                    }}
+                  />{" "}
+                  <span>{r.label ?? id}</span>
+                </label>
+                {offersSetUp && (
+                  <button
+                    type="button"
+                    disabled={Boolean(routeBusy)}
+                    onClick={() => {
+                      setRouteBusy(id);
+                      setError("");
+                      void call<{ route: Route }>("printers.route", {
+                        destinationId: p.id,
+                        route: id,
+                        setup: true,
+                      }).then(
+                        (reply) => {
+                          setRoute(reply.route);
+                          setRouteBusy(null);
+                        },
+                        (e) => {
+                          setError(String(e));
+                          setRouteBusy(null);
+                        },
+                      );
+                    }}
+                  >
+                    {routeBusy === id ? "Setting up…" : "Set Up"}
+                  </button>
+                )}
+                {!available && r.reason && <small>{r.reason}</small>}
+              </div>
+            );
+          })}
+          {route.options?.find((r) => (r.id ?? r.route ?? r.value) === route.route)
+            ?.controls && (
+            <small>
+              {
+                route.options.find((r) => (r.id ?? r.route ?? r.value) === route.route)
+                  ?.controls
+              }
+            </small>
+          )}
+        </fieldset>
       )}
       {route === null && (
         <small>This MCP does not offer a connection choice.</small>

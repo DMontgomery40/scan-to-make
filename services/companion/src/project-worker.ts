@@ -1,5 +1,5 @@
 import {compactToolImages,compactForContext,modelTransport,ProviderOverloaded,ProviderStreamRetryable,streamedTurn} from './provider-stream.js';
-import {loginModel} from '@scan-to-make/contracts/model-access';
+import {loginModel,OPENROUTER_API_BASE} from '@scan-to-make/contracts/model-access';
 import {WorkerLines} from './worker-lines.js';
 import {reapWorkerGroup} from './worker-group.js';
 import {spawn} from 'node:child_process';
@@ -171,7 +171,7 @@ export async function runProjectModel(request:Request,options:AiTweakOptions,sig
     const {antigravitySession}=await import('./antigravity.js');
     const agyPrompt=`Tool environment: terminal/shell commands (run_command) and direct file writes/edits are disabled in this session and will be denied. Use only read_file, web search/fetch, and the configured printer MCP tools.\n\n${prompt}`;
     const result=await antigravitySession({executable:plan.executable,env:plan.env,cwd:request.cwd,
-     model:plan.model,signal:controller.signal,prompt:image?prompt:agyPrompt,image:await inline(),servers:mcpConfig.mcpServers,
+     model:plan.model,reasoningEffort:plan.reasoningEffort,signal:controller.signal,prompt:image?prompt:agyPrompt,image:await inline(),servers:mcpConfig.mcpServers,
      allowTool:(server,tool)=>!image && !toolBlocked(request.args,server,tool),
      onActivity:activity,onTool:(name,calls)=>{
       if(max!==undefined && calls>max){atLimit('tool-calls',max);return;}
@@ -322,8 +322,8 @@ function sleepAbortable(ms:number,signal:AbortSignal):Promise<void>{
  });
 }
 
-type ApiState={anthropic:boolean;stream:boolean};
-async function fetchApiTurn(url:string,headers:Record<string,string>,body:{messages:any[];max_tokens?:number},signal:AbortSignal,state:ApiState,onDelta:()=>void,onRetryWait:()=>void):Promise<any>{
+type ApiState={anthropic:boolean;stream:boolean;disableReasoning?:boolean};
+async function fetchApiTurn(url:string,headers:Record<string,string>,body:{messages:any[];max_tokens?:number;[key:string]:any},signal:AbortSignal,state:ApiState,onDelta:()=>void,onRetryWait:()=>void):Promise<any>{
  let reductions=0,recoveredConnection=false,retries=0;
  async function backoff(after?:number,connectFailure=false) {
   onRetryWait();
@@ -365,6 +365,13 @@ async function fetchApiTurn(url:string,headers:Record<string,string>,body:{messa
      }
      if(state.stream&&/\bstream(?:ing)?\b/i.test(reason)&&/not (?:available|supported|allowed|permitted)|unsupported|unexpected|unrecognized|unknown|extra_forbidden|must be false|disabled/i.test(reason)){
       state.stream=false;continue;
+     }
+     if(!state.disableReasoning&&(body.reasoning_effort!==undefined||body.reasoning!==undefined||body.output_config!==undefined)
+      &&/\b(?:reasoning_effort|reasoning|output_config|effort)\b/i.test(reason)
+      &&/not (?:available|supported|allowed|permitted)|unsupported|unexpected|unrecognized|unknown|extra_forbidden|invalid|does not support/i.test(reason)){
+      state.disableReasoning=true;
+      delete body.reasoning_effort;delete body.reasoning;delete body.output_config;
+      continue;
      }
     }else await response.body?.cancel().catch(()=>{});
     if(API_RETRYABLE_STATUSES.has(response.status)&&retries<API_MAX_TRANSIENT_RETRIES){
@@ -455,9 +462,10 @@ function parseToolUses(anthropic:boolean,result:any,message:any,attachment:boole
 async function runApi(request:Request,options:AiTweakOptions,signal:AbortSignal,onProgress:((progress:TouchupProgress)=>void)|undefined,activity:ToolActivity,attachment?:Pick<Block,"mimeType"|"data">):Promise<Omit<WorkerRun,'publicText'>> {
  const access=options.access;if(access.kind!=='api'&&access.kind!=='endpoint')throw Error('API access required');
  const anthropic=access.kind==='api'&&access.provider==='anthropic';
+ const openrouter=access.kind==='api'&&access.provider==='openrouter';
  const key=access.keyEnv?options.env?.[access.keyEnv]??process.env[access.keyEnv]:undefined;
  if(access.keyEnv&&!key)throw Error('API key unavailable. Save the key again in AI Settings.');
- const endpoint=access.kind==='endpoint'?access.url:anthropic?'https://api.anthropic.com/v1':'https://api.openai.com/v1';
+ const endpoint=access.kind==='endpoint'?access.url:anthropic?'https://api.anthropic.com/v1':openrouter?OPENROUTER_API_BASE:'https://api.openai.com/v1';
  const url=endpoint.replace(/\/$/,'')+(anthropic?'/messages':'/chat/completions');
  const privateDir=await mkdtemp(join(tmpdir(),'stm-api-mcp-'));
  const clients=new Map<string,PrinterMcpClient>(),dispatch=new Map<string,{client:PrinterMcpClient;name:string}>();
@@ -509,7 +517,7 @@ async function runApi(request:Request,options:AiTweakOptions,signal:AbortSignal,
    }
    return blocks;
   };
-  const headers:Record<string,string>={'content-type':'application/json',...(anthropic?{'x-api-key':key!,'anthropic-version':'2023-06-01'}:key?{authorization:`Bearer ${key}`}:{})};
+  const headers:Record<string,string>={'content-type':'application/json',...(anthropic?{'x-api-key':key!,'anthropic-version':'2023-06-01'}:key?{authorization:`Bearer ${key}`}:{}),...(openrouter?{'http-referer':'https://counterpart.dtmont.com','x-title':'Counterpart'}:{})};
   const pushErrorResult=(replies:any[],id:string,text:string)=>{
    if(anthropic)replies.push({type:'tool_result',tool_use_id:id,is_error:true,content:[textBlock(text)]});
    else messages.push({role:'tool',tool_call_id:id,content:text});
@@ -530,6 +538,11 @@ async function runApi(request:Request,options:AiTweakOptions,signal:AbortSignal,
      ...(attachment?{tool_choice:{type:'tool',name:'finish'}}:{})}
     :{model:access.model,messages,tools:tools.map(t=>({type:'function',function:{name:t.name,description:t.description,parameters:t.inputSchema}})),
      ...(attachment?{tool_choice:{type:'function',function:{name:'finish'}}}:{})};
+   if(access.reasoningEffort&&!apiState.disableReasoning){
+    if(anthropic)body.output_config={effort:access.reasoningEffort};
+    else if(openrouter)body.reasoning={effort:access.reasoningEffort};
+    else body.reasoning_effort=access.reasoningEffort;
+   }
    const progress=()=>onProgress?.({seconds:Math.round((Date.now()-started)/1000),toolCalls:calls});
    const turn='api-response';
    activity('waiting',turn,undefined);

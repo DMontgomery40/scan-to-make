@@ -133,12 +133,15 @@ public struct PrinterConnection: Codable, Equatable, Sendable {
         public var id: String
         public var label: String
         public var available: Bool
+        /// True when the MCP can install and configure this connection in place (`setup: true`).
+        public var canSetUp: Bool?
         /// Why it can't be chosen, when `available` is false.
         public var reason: String?
         /// What Pause, Resume and Stop do on this connection, in the MCP's words.
         public var controls: String?
-        public init(id: String, label: String, available: Bool = true, reason: String? = nil, controls: String? = nil) {
-            self.id = id; self.label = label; self.available = available; self.reason = reason; self.controls = controls
+        public var offersSetUp: Bool { !available && canSetUp == true }
+        public init(id: String, label: String, available: Bool = true, canSetUp: Bool? = nil, reason: String? = nil, controls: String? = nil) {
+            self.id = id; self.label = label; self.available = available; self.canSetUp = canSetUp; self.reason = reason; self.controls = controls
         }
     }
     /// `lan`, `cloud`, `developer`, or a newer id the MCP names.
@@ -153,13 +156,20 @@ public struct PrinterConnection: Codable, Equatable, Sendable {
         self.route = route; self.mode = mode; self.type = type; self.choices = choices; self.options = options; self.savedTo = savedTo
     }
 
-    /// Every choice with the MCP's words, or the known names for an MCP without `options`.
+    /// Every choice with the MCP's words (including unavailable routes and their setup reasons), or the known names for an MCP without `options`.
     public var shown: [Option] {
-        choices.map { id in options?.first { $0.id == id } ?? Option(id: id, label: Self.fallbackLabel(id)) }
+        if let options, !options.isEmpty { return options }
+        return choices.map { id in Option(id: id, label: Self.fallbackLabel(id)) }
     }
     public var current: Option? { shown.first { $0.id == route } }
     static func fallbackLabel(_ id: String) -> String {
-        switch id { case "lan": "Local network"; case "cloud": "Bambu Cloud"; case "developer": "Local network, Developer Mode"; default: id }
+        switch id {
+        case "lan": "Local network"
+        case "cloud": "Bambu Cloud"
+        case "developer": "Local network, Developer Mode"
+        case "open_bamboo_networking": "Open Bamboo Networking"
+        default: id
+        }
     }
 }
 

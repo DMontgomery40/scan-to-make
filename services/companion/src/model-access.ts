@@ -1,4 +1,4 @@
-import {LOGIN_MODELS,loginModel,type LoginKind} from '@scan-to-make/contracts/model-access';
+import {LOGIN_MODELS,loginModel,type LoginKind,type ReasoningEffort} from '@scan-to-make/contracts/model-access';
 import {WorkerLifetime} from './worker-group.js';
 import {constants} from 'node:fs';
 import {lstat,open,rename,rm,link} from 'node:fs/promises';
@@ -26,9 +26,10 @@ async function writeRecord(path:string,record:ModelAccessRecord,createOnly=false
 }
 
 type LoginDefault = (signal:AbortSignal) => Promise<{kind:LoginKind|'none'}>;
-const automatic = async (select:LoginDefault,signal:AbortSignal) => {
-  const choice = await select(signal);
+const automatic = async (select:LoginDefault,signal:AbortSignal,reasoningEffort?:ReasoningEffort) => {
+  const resolved = await select(signal);
   signal.throwIfAborted();
+  const choice = resolved.kind === 'none' || !reasoningEffort ? resolved : {...resolved, reasoningEffort};
   return {version:1 as const,revision:randomUUID(),choice,automatic:true as const};
 };
 
@@ -62,7 +63,10 @@ export class ModelAccessService {
       } finally { await file.close(); }
       // Resolve again on launch. Never write an inferred preference over an
       // existing choice, including an older record without provenance.
-      if (record.automatic && options.defaultLogin) record = await automatic(options.defaultLogin, new AbortController().signal);
+      if (record.automatic && options.defaultLogin) {
+        const effort = 'reasoningEffort' in record.choice ? record.choice.reasoningEffort : undefined;
+        record = await automatic(options.defaultLogin, new AbortController().signal, effort);
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       record = options.defaultLogin ? await automatic(options.defaultLogin, new AbortController().signal) : {version:1,revision:randomUUID(),choice:{kind:options.legacyClaude?'claude-code':'none'}};
@@ -89,7 +93,29 @@ export class ModelAccessService {
       signal.throwIfAborted();
       if (expectedRevision.toLowerCase() !== this.record.revision) throw new ControlFailure('conflict');
       if (choice.kind === 'automatic' && !this.select) throw new ControlFailure('unavailable');
-      const record:ModelAccessRecord = choice.kind === 'automatic' ? await automatic(this.select!,signal) : {version:1,revision:randomUUID(),choice};
+      const record:ModelAccessRecord = choice.kind === 'automatic' ? await automatic(this.select!,signal,choice.reasoningEffort) : {version:1,revision:randomUUID(),choice};
+      await writeRecord(this.path,record,false,signal);
+      this.controller?.abort(); this.controller = undefined; this.check = undefined;
+      this.record = record; this.changed();
+      return this.get();
+    }).catch(error=>{
+      if(signal.aborted)throw new ControlFailure('unavailable','The change took too long. Check your logins and try again.');
+      throw error;
+    });
+    this.writes = operation.catch(() => {});
+    return operation;
+  }
+  async setReasoningEffort(expectedRevision:string,effort:ReasoningEffort|null,request?:AbortSignal) {
+    const signal = AbortSignal.any([this.#closing.signal,AbortSignal.timeout(7500),...(request?[request]:[])]);
+    const operation = this.writes.then(async () => {
+      signal.throwIfAborted();
+      if (expectedRevision.toLowerCase() !== this.record.revision) throw new ControlFailure('conflict');
+      const current = this.record.choice;
+      if (current.kind === 'none') throw new ControlFailure('invalid-request','Choose an AI provider before setting reasoning level.');
+      const next = structuredClone(current);
+      if (effort) next.reasoningEffort = effort;
+      else delete next.reasoningEffort;
+      const record:ModelAccessRecord = {version:1,revision:randomUUID(),choice:next,...(this.record.automatic?{automatic:true as const}:{})};
       await writeRecord(this.path,record,false,signal);
       this.controller?.abort(); this.controller = undefined; this.check = undefined;
       this.record = record; this.changed();

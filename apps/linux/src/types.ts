@@ -581,15 +581,18 @@ export interface HostStatus {
   controlSocket: string;
 }
 export type LoginKind = "claude-code" | "codex-cli" | "antigravity-cli";
+export type ReasoningEffort = "low" | "medium" | "high" | "xhigh";
 export type ModelChoice =
-  | { kind: "none" | LoginKind }
+  | { kind: "none" }
+  | { kind: LoginKind; reasoningEffort?: ReasoningEffort }
   | {
       kind: "api";
-      provider: "anthropic" | "openai";
+      provider: "anthropic" | "openai" | "openrouter";
       model: string;
       keychainRef: string;
+      reasoningEffort?: ReasoningEffort;
     }
-  | { kind: "endpoint"; url: string; model: string; keychainRef?: string };
+  | { kind: "endpoint"; url: string; model: string; keychainRef?: string; reasoningEffort?: ReasoningEffort };
 export interface ModelRecord {
   revision: string;
   choice: ModelChoice;
@@ -695,7 +698,9 @@ export interface Route {
     label?: string;
     route?: string;
     available?: boolean;
+    canSetUp?: boolean;
     reason?: string;
+    controls?: string;
   }[];
 }
 

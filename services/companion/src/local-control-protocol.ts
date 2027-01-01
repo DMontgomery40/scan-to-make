@@ -148,7 +148,11 @@ export const parameters = {
     libraryFilamentId: z.uuid().optional(),
     clear: z.boolean().optional(),
   }),
-  'printers.route': z.strictObject({destinationId: z.string().min(1).max(256), route: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).optional()}),
+  'printers.route': z.strictObject({
+    destinationId: z.string().min(1).max(256),
+    route: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).optional(),
+    setup: z.literal(true).optional(),
+  }).refine(value => !value.setup || Boolean(value.route), {message: 'setup requires route'}),
   'printers.mcps': z.strictObject({retry: z.boolean().optional()}),
   'printers.installMcp': z.strictObject({package: z.enum(['bambu-printer-mcp', 'mcp-3d-printer-server'])}),
   'printers.discover': empty,

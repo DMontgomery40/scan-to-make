@@ -45,6 +45,11 @@ import CounterpartKit
         await change("ai", SettingsPatch.ai(kind: kind, expectedRevision: revision))
     }
 
+    func chooseReasoningEffort(_ effort: String) async {
+        guard let revision = settings?.ai?.revision else { return }
+        await change("ai.effort", SettingsPatch.aiReasoningEffort(effort.isEmpty ? nil : effort, expectedRevision: revision))
+    }
+
     func testAI() async {
         guard let revision = settings?.ai?.revision, working == nil else { return }
         working = "ai.test"; refusal = nil
@@ -268,6 +273,17 @@ struct MacSettingsSections: View {
                 await model.followCheck(ai)
             }
             .disabled(model.working != nil || ai.revision == nil)
+            if ai.choice?.kind != "none" {
+                Picker("Reasoning level", selection: Binding(
+                    get: { ai.choice?.reasoningEffort ?? "" },
+                    set: { value in Task { await model.chooseReasoningEffort(value) } }
+                )) {
+                    ForEach(SettingsSchema.reasoningEfforts, id: \.value) { Text($0.label).tag($0.value) }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("ai-reasoning-effort")
+                .disabled(model.working != nil || ai.revision == nil)
+            }
             if ai.choice?.kind == "antigravity-cli" {
                 Text("Uses your Antigravity plan quota. Credit overages are off.")
                     .font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("ai-credit-policy")

@@ -371,7 +371,8 @@ export const printRouteSchema = z.object({
   choices: z.array(routeId),
   options: z.array(z.object({
     id: routeId, label: z.string().min(1).max(80), available: z.boolean(),
-    reason: z.string().max(300).optional(), controls: z.string().max(400).optional(),
+    canSetUp: z.boolean().optional(),
+    reason: z.string().max(500).optional(), controls: z.string().max(400).optional(),
   })).optional(),
   savedTo: z.string().nullable(),
 });
@@ -384,10 +385,18 @@ export async function readPrintRoute(session: PrinterSession, options: SessionCa
   return parsed.success ? parsed.data : undefined;
 }
 
-/** Change the MCP's print route. The MCP applies it to the next print and control and saves it in its own config. */
-export async function setPrintRoute(session: PrinterSession, route: PrintRoute['route'], options: SessionCallOptions = {}): Promise<PrintRoute> {
+/** Change the MCP's print route (optionally running its in-app setup first). The MCP applies it to the next print and control and saves it in its own config. */
+export async function setPrintRoute(session: PrinterSession, route: PrintRoute['route'], options: SessionCallOptions & {setup?: boolean} = {}): Promise<PrintRoute> {
   if (!session.hasTool('counterpart_print_route')) throw new PrinterMcpError('route-unavailable');
-  const parsed = printRouteSchema.safeParse(toolResultJson(await session.call('counterpart_print_route', {route}, {timeoutMs: 15000, ...options})));
+  const {setup, ...callOptions} = options;
+  if (setup) {
+    const properties = (session.getTool('counterpart_print_route').inputSchema as {properties?: Record<string, unknown>} | undefined)?.properties;
+    if (!properties || !('setup' in properties)) {
+      throw new PrinterMcpError('route-setup-unsupported', 'Update your printer software in Settings → Printers to set up this connection from Counterpart.');
+    }
+  }
+  const args = setup ? {route, setup: true} : {route};
+  const parsed = printRouteSchema.safeParse(toolResultJson(await session.call('counterpart_print_route', args, {timeoutMs: setup ? 180000 : 15000, ...callOptions})));
   if (!parsed.success) throw new PrinterMcpError('invalid-route');
   return parsed.data;
 }

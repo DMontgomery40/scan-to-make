@@ -548,16 +548,17 @@ private struct PrintRoutePicker: View {
     @State private var problem: String?
     @State private var loadError: String?
     @State private var saving = false
+    @State private var settingUp: String?
     /// Until the first answer: a view with no content never runs `.task`, so something must be shown.
     @State private var loaded = false
     @State private var retry = 0
 
     private static func label(_ choice: String, in route: PrintRoute) -> String {
         if let option = route.options?.first(where: { $0.id == choice }) { return option.label }
-        switch choice { case "lan": return "Local network"; case "cloud": return "Bambu Cloud"; case "developer": return "Local network, Developer Mode"; default: return choice }
+        switch choice { case "lan": return "Local network"; case "cloud": return "Bambu Cloud"; case "developer": return "Local network, Developer Mode"; case "open_bamboo_networking": return "Open Bamboo Networking"; default: return choice }
     }
-    private func client() throws -> ControlClient {
-        try ControlClient(socketPath:ModelAccessModel.socketPath(for:Installation(bundle:.main)), timeout:ControlClient.timeout(for:"printers.route"))
+    private func client(setup: Bool = false) throws -> ControlClient {
+        try ControlClient(socketPath:ModelAccessModel.socketPath(for:Installation(bundle:.main)), timeout: setup ? 200 : ControlClient.timeout(for:"printers.route"))
     }
 
     var body: some View {
@@ -569,27 +570,48 @@ private struct PrintRoutePicker: View {
                         VStack(alignment:.leading, spacing:6) {
                             ForEach(options, id:\.id) { option in
                                 let selected = option.id == route.route
-                                Button { choose(option.id) } label: {
+                                if option.available {
+                                    Button { choose(option.id) } label: {
+                                        HStack(alignment:.firstTextBaseline, spacing:8) {
+                                            Image(systemName:selected ? "largecircle.fill.circle" : "circle")
+                                                .foregroundStyle(selected ? Color.filament : .secondary)
+                                            Text(option.label).foregroundStyle(.primary)
+                                            Spacer(minLength:0)
+                                        }
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(saving)
+                                    .accessibilityAddTraits(selected ? .isSelected : [])
+                                } else {
                                     HStack(alignment:.firstTextBaseline, spacing:8) {
-                                        Image(systemName:selected ? "largecircle.fill.circle" : "circle")
-                                            .foregroundStyle(selected ? Color.filament : .secondary)
+                                        Image(systemName:"circle").foregroundStyle(.secondary)
                                         VStack(alignment:.leading, spacing:2) {
                                             Text(option.label)
-                                                .foregroundStyle(option.available ? .primary : .secondary)
-                                            if !option.available, let reason = option.reason, !reason.isEmpty {
+                                                .foregroundStyle(option.offersSetUp ? .primary : .secondary)
+                                            if let reason = option.reason, !reason.isEmpty {
                                                 Text(reason)
                                                     .font(.caption)
                                                     .foregroundStyle(.secondary)
                                                     .fixedSize(horizontal:false, vertical:true)
                                             }
                                         }
-                                        Spacer(minLength:0)
+                                        Spacer(minLength:8)
+                                        if option.offersSetUp {
+                                            if settingUp == option.id {
+                                                HStack(spacing:4) {
+                                                    ProgressView().controlSize(.small)
+                                                    Text("Setting up…").font(.caption).foregroundStyle(.secondary)
+                                                }
+                                            } else {
+                                                Button("Set Up") { setUp(option.id) }
+                                                    .controlSize(.small)
+                                                    .disabled(saving)
+                                                    .accessibilityIdentifier("route-setup-\(option.id)")
+                                            }
+                                        }
                                     }
-                                    .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
-                                .disabled(saving || !option.available)
-                                .accessibilityAddTraits(selected ? .isSelected : [])
                             }
                         }
                     } else {
@@ -660,6 +682,23 @@ private struct PrintRoutePicker: View {
                 problem = error.message
             } catch {
                 problem = "Counterpart couldn’t change the connection. Try again."
+            }
+        }
+    }
+
+    private func setUp(_ choice: String) {
+        guard !saving else { return }
+        saving = true
+        settingUp = choice
+        Task {
+            defer { saving = false; settingUp = nil }
+            do {
+                route = try await client(setup:true).printRoute(destinationId, route:choice, setup:true)
+                problem = nil
+            } catch let error as ControlRemoteError where !error.message.isEmpty {
+                problem = error.message
+            } catch {
+                problem = "Counterpart couldn’t set up that connection. Try again."
             }
         }
     }
@@ -765,21 +804,33 @@ struct AISettings: View {
         Form {
             Section("AI model jobs") {
                 ModelLoginPicker(model: model, other: $other)
+                if choice.kind != .none {
+                    Picker("Reasoning level", selection: Binding(
+                        get: { model.reasoningEffort?.rawValue ?? "" },
+                        set: { value in Task { await model.setReasoningEffort(ModelReasoningEffort(rawValue: value)) } }
+                    )) {
+                        Text("Default").tag("")
+                        ForEach(ModelReasoningEffort.allCases, id: \.rawValue) { level in
+                            Text(level.displayName).tag(level.rawValue)
+                        }
+                    }
+                    .disabled(model.saving || model.unavailable)
+                }
                 LabeledContent("Status") { status }
-                if model.preference == .automatic {
+                if model.preference.kind == .automatic {
                     Text("Automatic uses the first signed-in option in the list when Counterpart starts.").font(.caption).foregroundStyle(.secondary)
-                    if choice == .none {
+                    if choice.kind == .none {
                         Button("Check for logins") { Task { await model.choose(.automatic) } }.disabled(model.saving)
                     }
                 }
-                if choice == .antigravityCLI {
+                if choice.kind == .antigravityCLI {
                     Text("Uses your Antigravity plan quota. Credit overages are off.").font(.caption).foregroundStyle(.secondary)
                 }
                 LabeledContent("Last test") {
                     HStack(spacing:10) {
                         Text(lastTest).foregroundStyle(.secondary)
                         Button("Test") { testStarted = Date(); Task { await model.checkAgain() } }
-                            .disabled(choice == .none || model.status == .checking)
+                            .disabled(choice.kind == .none || model.status == .checking)
                     }
                 }
                 if let problem = model.problem { Text(problem).font(.caption).foregroundStyle(.red) }
@@ -865,7 +916,7 @@ struct AISettings: View {
         case .connected: Label("Connected", systemImage:"checkmark.circle.fill").foregroundStyle(Color.okGreen)
         case .checking: HStack(spacing:6) { ProgressView().controlSize(.small); Text("Checking…").foregroundStyle(.secondary) }
         case .failed(let text): Label(text, systemImage:"exclamationmark.circle.fill").foregroundStyle(.red)
-        case .idle: Text(choice == .none ? "AI off" : model.unavailable ? "Counterpart isn’t running" : "Not tested yet").foregroundStyle(.secondary)
+        case .idle: Text(choice.kind == .none ? "AI off" : model.unavailable ? "Counterpart isn’t running" : "Not tested yet").foregroundStyle(.secondary)
         }
     }
 
@@ -1051,6 +1102,12 @@ struct MacWhatsNewSheet: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    item("slider.horizontal.3", "Reasoning level & OpenRouter API keys",
+                         "Choose the reasoning level (Default, Low, Medium, High, or Extra high) for model jobs from any device, and connect OpenRouter models directly with your own API key.",
+                         place: "Settings → AI")
+                    item("network", "Open Bamboo Networking",
+                         "Select the open-source, LAN-only Open Bamboo Networking print route for supported Bambu Lab printers without relying on Bambu’s closed networking plug-in or cloud.",
+                         place: "Settings → Printers → Connection")
                     item("cpu.fill", "Built-in design & scan-cleanup engine",
                          "Designs, scan cleanup, and engineering checks run on Counterpart’s built-in engine. Autodesk Fusion remains optional.",
                          place: "New Project, or Settings → AI → Design engine")

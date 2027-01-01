@@ -337,6 +337,7 @@ pub fn validate(method: &str, params: &Value) -> Result<(), String> {
 pub fn deadline(method: &str, params: &Value) -> u64 {
     // Allow delivery time beyond most companion deadlines. Never retry a write.
     match method {
+        "printers.route" if params["setup"] == true => 200_000,
         "objects.correct" | "printers.route" | "printers.setDefault" => 35_000,
         "filaments.lab" if params["action"] == "ask" => 255_000,
         "filaments.lab" | "filaments.identify" | "filaments.import" | "filaments.presets" | "printers.filaments" | "printers.setSlot" => {

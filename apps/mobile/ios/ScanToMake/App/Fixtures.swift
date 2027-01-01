@@ -903,12 +903,21 @@ enum Fixtures {
     nonisolated(unsafe) static var pauses: [Int] = []
     nonisolated(unsafe) static var p1sBackend = "bambu-printer-mcp"
     nonisolated(unsafe) static var p1sRoute = "lan"
+    nonisolated(unsafe) static var p1sObnInstalled = false
     static var route: [String: Any] {
-        ["route": p1sRoute, "mode": p1sRoute == "developer" ? "lan_mqtt_ftps" : "bambu_network", "type": p1sRoute == "cloud" ? "cloud" : "lan",
-         "choices": ["lan", "cloud", "developer"], "savedTo": "/Users/david/bambu-printer-mcp/.env",
-         "options": [["id": "lan", "label": "Local network", "available": true, "controls": "Prints, Pause, Resume and Stop go to the printer on your network through the Bambu plug-in."],
-                     ["id": "cloud", "label": "Bambu Cloud", "available": true, "controls": "Prints, Pause, Resume and Stop go through your Bambu account."],
-                     ["id": "developer", "label": "Local network, Developer Mode", "available": false, "reason": "Turn on LAN Only and Developer Mode on the printer first."]]]
+        let mode = p1sRoute == "open_bamboo_networking" ? "open_bamboo_networking" : (p1sRoute == "developer" ? "lan_mqtt_ftps" : "bambu_network")
+        var obnOption: [String: Any] = ["id": "open_bamboo_networking", "label": "Open Bamboo Networking", "available": p1sObnInstalled,
+                                        "controls": "Uses the open-source Open Bamboo Networking plug-in for Print, Pause, Resume and Stop over your local network."]
+        if !p1sObnInstalled {
+            obnOption["canSetUp"] = true
+            obnOption["reason"] = "Not set up yet. Set up Open Bamboo Networking to use the open-source networking library."
+        }
+        return ["route": p1sRoute, "mode": mode, "type": p1sRoute == "cloud" ? "cloud" : "lan",
+                "choices": p1sObnInstalled ? ["lan", "cloud", "open_bamboo_networking"] : ["lan", "cloud"], "savedTo": "/Users/david/bambu-printer-mcp/.env",
+                "options": [["id": "lan", "label": "Local network", "available": true, "controls": "Prints, Pause, Resume and Stop go to the printer on your network through the Bambu plug-in."],
+                            ["id": "cloud", "label": "Bambu Cloud", "available": true, "controls": "Prints, Pause, Resume and Stop go through your Bambu account."],
+                            ["id": "developer", "label": "Local network, Developer Mode", "available": false, "reason": "Turn on LAN Only and Developer Mode on the printer first."],
+                            obnOption]]
     }
 
     static var catalog: [String: Any] { Fixtures.set == "no-printers" ? ["defaultDestinationId": "current", "destinations": [[String: Any]]()] : [
@@ -1404,6 +1413,7 @@ struct FixtureTransport: HTTPTransport {
         if path.hasPrefix("/v1/objects/printers/"), path.hasSuffix("/route") {
             guard path.contains("/current/") else { return json(["route": NSNull()]) }
             if method == "PUT", let body = request.httpBody.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }), let route = body["route"] as? String {
+                if body["setup"] as? Bool == true, route == "open_bamboo_networking" { Fixtures.p1sObnInstalled = true }
                 Fixtures.p1sRoute = route
             }
             return json(["route": Fixtures.route])

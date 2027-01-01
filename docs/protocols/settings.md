@@ -90,8 +90,12 @@ require explicit setup.
 `GET /v1/settings` includes `ai.logins[]` with `kind`, `provider`, `model`, and `label`.
 The resolved login supplies `modelLabel`. Send a PATCH with the current
 `ai.expectedRevision` and `ai.choice.kind` set to `automatic`, an advertised login
-or `none`. The server answers with a new settings snapshot. An older computer
-without `logins` accepts the original two logins and Off.
+or `none` (optionally with `reasoningEffort`: `low`, `medium`, `high`, or `xhigh`),
+or send `{expectedRevision, reasoningEffort}` (`null` resets to provider default)
+to update reasoning level on any active choice—including Anthropic, OpenAI, or
+OpenRouter API keys and custom endpoints—without touching credentials. The server
+answers with a new settings snapshot. An older computer without `logins` accepts
+the original two logins and Off.
 `POST /v1/settings/ai/test` accepts the saved revision.
 
 ### Printer identity, precision and safety

@@ -404,6 +404,7 @@ private fun ModelAccessSettings(current: ModelPreference, changed: (ModelPrefere
     val companion = Counterpart.instance.companion
     val scope = rememberCoroutineScope()
     var picking by remember { mutableStateOf(false) }
+    var pickingEffort by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
 
@@ -449,6 +450,7 @@ private fun ModelAccessSettings(current: ModelPreference, changed: (ModelPrefere
             }
         }
         if (current.kind != "none") {
+            SecondaryButton("Reasoning level: ${current.effortLabel}", Modifier.fillMaxWidth().testTag("ai-reasoning-effort"), enabled = !saving) { pickingEffort = true }
             Text(when (current.check) {
                 "connected" -> "Connected"
                 "checking" -> "Checking…"
@@ -474,4 +476,16 @@ private fun ModelAccessSettings(current: ModelPreference, changed: (ModelPrefere
             }) { Text(option.label) }
         } },
         confirmButton = { TextButton(onClick = { picking = false }) { Text("Cancel") } })
+    if (pickingEffort) AlertDialog(onDismissRequest = { pickingEffort = false },
+        title = { Text("Reasoning level") },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            for (option in ModelPreference.EFFORTS) TextButton(
+                modifier = Modifier.testTag("effort-" + (option.value ?: "default")),
+                onClick = {
+                    pickingEffort = false
+                    save { companion.changeSettings(current.chooseEffort(option.value)) }
+                },
+            ) { Text(option.label) }
+        } },
+        confirmButton = { TextButton(onClick = { pickingEffort = false }) { Text("Cancel") } })
 }

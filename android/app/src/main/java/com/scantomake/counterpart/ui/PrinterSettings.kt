@@ -57,6 +57,7 @@ fun PrinterSettingsControls(printer: PrinterDestination, state: AppState) {
     var routeLoading by remember(printer.id, printer.backend) { mutableStateOf(true) }
     var routeProblem by remember(printer.id, printer.backend) { mutableStateOf<String?>(null) }
     var routeReload by remember { mutableStateOf(0) }
+    var settingUpRoute by remember(printer.id, printer.backend) { mutableStateOf<String?>(null) }
     var busy by remember(printer.id) { mutableStateOf(false) }
     var problem by remember(printer.id) { mutableStateOf<String?>(null) }
     var update by remember(printer.mcpId) { mutableStateOf<McpUpdate?>(null) }
@@ -105,14 +106,29 @@ fun PrinterSettingsControls(printer: PrinterDestination, state: AppState) {
         if (routeLoading) Text("Reading the connection…", color = Palette.secondary, fontSize = 12.sp)
         if (currentRoute != null) {
             Text("Connection", fontSize = 13.sp)
-            currentRoute.choices.forEach { id ->
+            currentRoute.shownIds().forEach { id ->
                 val detail = currentRoute.options?.firstOrNull { it.id == id }
-                SecondaryButton((if (currentRoute.route == id) "✓ " else "") + currentRoute.label(id), Modifier.fillMaxWidth(),
-                    enabled = !busy && !routeLoading && currentRoute.available(id) && currentRoute.route != id) {
-                    change { route = client.printerPrintRoute(printer.id, id); state.loadPrinters() }
+                if (currentRoute.canSetUp(id)) {
+                    SecondaryButton(
+                        if (settingUpRoute == id) "Setting up ${currentRoute.label(id)}…" else "Set Up ${currentRoute.label(id)}",
+                        Modifier.fillMaxWidth(),
+                        enabled = !busy && !routeLoading
+                    ) {
+                        settingUpRoute = id
+                        change {
+                            try { route = client.printerPrintRoute(printer.id, id, setup = true); state.loadPrinters() }
+                            finally { settingUpRoute = null }
+                        }
+                    }
+                    detail?.reason?.let { Text(it, color = Palette.secondary, fontSize = 12.sp) }
+                } else {
+                    SecondaryButton((if (currentRoute.route == id) "✓ " else "") + currentRoute.label(id), Modifier.fillMaxWidth(),
+                        enabled = !busy && !routeLoading && currentRoute.available(id) && currentRoute.route != id) {
+                        change { route = client.printerPrintRoute(printer.id, id); state.loadPrinters() }
+                    }
+                    if (detail?.available == false) detail.reason?.let { Text(it, color = Palette.secondary, fontSize = 12.sp) }
+                    if (currentRoute.route == id) detail?.controls?.let { Text(it, color = Palette.secondary, fontSize = 12.sp) }
                 }
-                if (detail?.available == false) detail.reason?.let { Text(it, color = Palette.secondary, fontSize = 12.sp) }
-                if (currentRoute.route == id) detail?.controls?.let { Text(it, color = Palette.secondary, fontSize = 12.sp) }
             }
         }
         routeProblem?.let {

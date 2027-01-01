@@ -40,9 +40,12 @@ async function fixture(t, second = false) {
   const load = () => loadPrinterCatalog(config, {homeDirectory: home, sourcePaths: [configPath], profilesPath});
   const catalog = await load();
   const calls = [];
-  let route = 'lan', liveBusy = false, routeBarrier, reloadBarrier;
+  let route = 'lan', obnInstalled = false, liveBusy = false, routeBarrier, reloadBarrier;
   const sessions = new Map(catalog.entries().map(entry => [entry.id, new PrinterSession(entry.id, entry.config, {clientFactory: () => ({
-    connect: async () => ({server: {name: entry.config.backend, version: '1.0.0'}, tools: ['counterpart_print_route', 'counterpart_print_progress'].map(name => ({name, inputSchema: {type: 'object'}}))}),
+    connect: async () => ({server: {name: entry.config.backend, version: '1.0.0'}, tools: [
+      {name: 'counterpart_print_route', inputSchema: {type: 'object', properties: {route: {type: 'string'}, setup: {type: 'boolean'}}}},
+      {name: 'counterpart_print_progress', inputSchema: {type: 'object'}},
+    ]}),
     callTool: async (name, args) => {
       calls.push({name, args});
       if (name === 'counterpart_print_progress') return {content: [{type: 'text', text: JSON.stringify({contract: 'counterpart/1', observedAt: new Date().toISOString(), state: liveBusy ? 'printing' : 'idle', problems: []})}]};
@@ -50,9 +53,17 @@ async function fixture(t, second = false) {
         const barrier = routeBarrier; routeBarrier = undefined;
         barrier.started.resolve(); await barrier.finished.promise;
       }
+      if (args?.setup === true && args?.route === 'open_bamboo_networking') obnInstalled = true;
       if (args?.route) route = args.route;
-      return {content: [{type: 'text', text: JSON.stringify({route, mode: 'bambu_network', type: route, choices: ['lan', 'cloud'],
-        options: [{id: 'lan', label: 'Local network', available: true}, {id: 'cloud', label: 'Bambu Cloud', available: true, controls: 'Controls use Bambu Cloud.'}], savedTo: null})}]};
+      const choices = obnInstalled ? ['lan', 'cloud', 'open_bamboo_networking'] : ['lan', 'cloud'];
+      return {content: [{type: 'text', text: JSON.stringify({route, mode: route === 'open_bamboo_networking' ? 'open_bamboo_networking' : 'bambu_network', type: route === 'cloud' ? 'cloud' : 'lan', choices,
+        options: [
+          {id: 'lan', label: 'Local network', available: true},
+          {id: 'cloud', label: 'Bambu Cloud', available: true, controls: 'Controls use Bambu Cloud.'},
+          {id: 'open_bamboo_networking', label: 'Open Bamboo Networking', available: obnInstalled,
+            ...(obnInstalled ? {} : {canSetUp: true, reason: 'Not set up yet.'}),
+            controls: 'Uses Open Bamboo Networking.'},
+        ], savedTo: null})}]};
     }, close: async () => {},
   })})]));
   const directory = new PrinterDirectory(catalog, id => sessions.get(id));
@@ -100,6 +111,13 @@ test('paired phone reads and changes the actual MCP route and switches the exist
   const read = await f.call(path + '/route');
   assert.equal(read.status, 200);
   assert.equal(read.body.route.route, 'lan');
+  assert.equal(read.body.route.options[2].canSetUp, true);
+  assert.equal(read.body.route.options[2].available, false);
+  const setupObn = await f.call(path + '/route', 'PUT', {route: 'open_bamboo_networking', setup: true});
+  assert.equal(setupObn.status, 200);
+  assert.equal(setupObn.body.route.route, 'open_bamboo_networking');
+  assert.equal(setupObn.body.route.options[2].available, true);
+  assert.equal(setupObn.body.route.options[2].canSetUp, undefined);
   const changed = await f.call(path + '/route', 'POST', {route: 'cloud'});
   assert.equal(changed.status, 200);
   assert.equal(changed.body.route.options[1].controls, 'Controls use Bambu Cloud.');
