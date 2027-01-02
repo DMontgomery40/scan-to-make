@@ -14,7 +14,7 @@ const releases = 'https://github.com/DMontgomery40/scan-to-make/releases/';
 const currentTag = 'v2.0-beta.15';
 const RELEASE_LINKS = new Set([
   releases + 'tag/' + currentTag,
-  ...['Counterpart-202701011955.zip', 'Counterpart-android.apk', 'Counterpart-linux-amd64.deb', 'Counterpart-linux-x86_64.AppImage']
+  ...['Counterpart-202701020203.zip', 'Counterpart-android.apk', 'Counterpart-linux-amd64.deb', 'Counterpart-linux-x86_64.AppImage']
     .map(name => releases + 'download/' + currentTag + '/' + name),
 ]);
 const fail = message => failures.push(message);

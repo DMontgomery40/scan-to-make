@@ -46,13 +46,14 @@
 
 <section id="v2-0-beta-15" aria-labelledby="v2-0-beta-15-title">
 <h2 id="v2-0-beta-15-title">2.0 Beta 15 · January 1, 2027</h2>
-<p>Matches <strong>bambu-printer-mcp 1.1.152</strong> and <strong>mcp-3d-printer-server 1.2.120</strong>. Ships on Mac (build 202701011955), TestFlight 2.0 (15) for iPhone and iPad, Android (version code 11) and Linux (.deb and AppImage).</p>
+<p>Matches <strong>bambu-printer-mcp 1.1.152</strong> and <strong>mcp-3d-printer-server 1.2.120</strong>. Ships on Mac (build 202701020203), TestFlight 2.0 (15) for iPhone and iPad, Android (version code 11) and Linux (.deb and AppImage).</p>
 <ul>
 <li><strong>CAD Studio Showcase &amp; Exploded “Inside” View.</strong> The built-in design engine now renders multi-color studio hero shots and automatic exploded <strong>Inside</strong> assembly diagrams with leader lines and part callouts. Project pages across iPhone, iPad, Mac, Android and Linux add the <strong>Inside</strong> gallery tab and a structured Showcase card with highlight callouts, tagline, parts/weight/mechanism pills, color-coded parts breakdown, hardware BOM and numbered “How it works” steps.</li>
 <li><strong>Unified App Navigation &amp; Scoped Settings.</strong> Persistent <strong>Projects · Printers · Materials · Settings</strong> navigation across all five clients, main-pane Printers and Materials views, expanded Mac and iPad menu commands, and Settings reorganized by device scope.</li>
 <li><strong>Per-Send Reasoning Level &amp; Phone API Key Setup.</strong> Choose reasoning effort directly on New Project, project revision and Material Lab requests, and configure Anthropic, OpenAI or OpenRouter API keys from your phone over pinned TLS.</li>
+<li><strong>Automatic Mac Companion Recovery After Updates.</strong> Counterpart on Mac now detects stale <code>SMAppService</code> LaunchAgent registrations and <code>EX_CONFIG</code> spawn failures after app updates and automatically re-registers the background companion so paired phones reconnect immediately.</li>
 </ul>
-<p><em>Verification note:</em> Mac build 202701011955 is Developer ID signed, notarized and stapled; TestFlight 2.0 (15) uploaded to App Store Connect; Android version code 11 is signed and verified; Linux .deb and AppImage packages built on Ubuntu with bundled Python and LightUSD. Studio hero and exploded Inside renders were visually verified against the pinned CAD engine runtime, and full CI passed across all three repositories. We didn’t run a physical print with this build.</p>
+<p><em>Verification note:</em> Mac build 202701020203 is Developer ID signed, notarized and stapled, and verified live against stale <code>EX_CONFIG 78</code> and version-mismatch LaunchAgent upgrades; TestFlight 2.0 (15) uploaded to App Store Connect; Android version code 11 is signed and verified; Linux .deb and AppImage packages built on Ubuntu with bundled Python and LightUSD. Studio hero and exploded Inside renders were visually verified against the pinned CAD engine runtime, and full CI passed across all three repositories. We didn’t run a physical print with this build.</p>
 </section>
 
 <section id="v2-0-beta-14" aria-labelledby="v2-0-beta-14-title">
