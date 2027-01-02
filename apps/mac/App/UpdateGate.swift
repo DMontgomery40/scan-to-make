@@ -181,6 +181,81 @@ enum UpdateGate {
         /// Whether that file is still there: an app replaced by hand leaves the old process running a deleted file.
         var executableExists: Bool
     }
+    /// The companion's `launchd` / `SMAppService` registration state from `launchctl print`.
+    /// When an app is replaced across builds or signing categories (e.g. Apple Development -> Developer ID),
+    /// `smd` keeps the old `parent bundle version` and `LWCR`, causing `launchd` to fail spawns with
+    /// `EX_CONFIG` (78) until `SMAppService.agent` is unregistered and registered again from the new bundle.
+    struct Registration: Equatable, Sendable {
+        var present: Bool
+        var active: Bool
+        var parentBundleVersion: String?
+        var lastExitCode: Int?
+        var spawnFailed: Bool = false
+        var needsLWCRUpdate: Bool = false
+        /// True when this Mac already completed setup (auth.json + installed marker) and has no legacy plist.
+        var configured: Bool = false
+        /// True when macOS Login Items currently blocks registration (`SMAppService.Status.requiresApproval`).
+        var requiresApproval: Bool = false
+
+        nonisolated func reregisterReason(for appBuild: String) -> String? {
+            if requiresApproval { return nil }
+            if present, let version = parentBundleVersion, !version.isEmpty, version != appBuild {
+                return "launchd registration still pins build \(version), not \(appBuild)"
+            }
+            if present, !active, needsLWCRUpdate {
+                return "launchd registration needs LWCR update"
+            }
+            if present, !active, (lastExitCode == 78 || spawnFailed) {
+                return "launchd failed to spawn the companion (exit \(lastExitCode.map(String.init) ?? "unknown"))"
+            }
+            if !present, configured {
+                return "companion LaunchAgent is not registered for an already-configured Mac"
+            }
+            return nil
+        }
+    }
+    nonisolated static func parseRegistration(_ printed: String?, configured: Bool = false, requiresApproval: Bool = false) -> Registration {
+        guard let printed else {
+            return Registration(present: false, active: false, parentBundleVersion: nil, lastExitCode: nil,
+                                spawnFailed: false, needsLWCRUpdate: false,
+                                configured: configured, requiresApproval: requiresApproval)
+        }
+        var depth = 0
+        var active = false
+        var parentBundleVersion: String?
+        var lastExitCode: Int?
+        var spawnFailed = false
+        var needsLWCRUpdate = false
+        for rawLine in printed.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if depth == 1 {
+                if line.hasPrefix("pid = ") {
+                    active = true
+                } else if line.hasPrefix("active count = ") {
+                    let value = line.dropFirst("active count = ".count).trimmingCharacters(in: .whitespaces)
+                    if let count = Int(value), count > 0 { active = true }
+                } else if line.hasPrefix("parent bundle version = ") {
+                    let value = line.dropFirst("parent bundle version = ".count).trimmingCharacters(in: .whitespaces)
+                    if !value.isEmpty { parentBundleVersion = value }
+                } else if line.hasPrefix("last exit code = ") {
+                    let rest = line.dropFirst("last exit code = ".count).trimmingCharacters(in: .whitespaces)
+                    let digits = rest.prefix { $0.isNumber || $0 == "-" }
+                    if let code = Int(digits) { lastExitCode = code }
+                } else if line == "job state = spawn failed" {
+                    spawnFailed = true
+                } else if line.hasPrefix("properties = "), line.contains("needs LWCR update") {
+                    needsLWCRUpdate = true
+                }
+            }
+            for ch in line {
+                if ch == "{" { depth += 1 }
+                else if ch == "}" { depth = max(0, depth - 1) }
+            }
+        }
+        return Registration(present: true, active: active, parentBundleVersion: parentBundleVersion,
+                            lastExitCode: lastExitCode, spawnFailed: spawnFailed, needsLWCRUpdate: needsLWCRUpdate,
+                            configured: configured, requiresApproval: requiresApproval)
+    }
     static let didNotComeBack = "Counterpart couldn’t restart in the background after this update. Restart this Mac, then open Counterpart."
     /// Review F1: the agent belongs to another installed copy, and `kickstart -k` would relaunch that copy, not this one.
     static func otherCopy(_ payload: String, home: String = NSHomeDirectory()) -> String {
@@ -205,16 +280,20 @@ enum UpdateGate {
         case kickstart
         /// `launchctl kill SIGTERM`: the agent ends, and launchd (KeepAlive) starts it again from the bundle on disk.
         case terminate
+        /// `SMAppService.agent.unregister()` + `register()`: refreshes `smd`'s cached bundle version and LWCR.
+        case reregister
     }
     struct Effects {
         /// status.get's `appBuild` and `appPayload`, or why it didn't answer.
         var status: () async -> Result<Reported, Error>
         /// The LaunchAgent's process, or nil when launchd has none running.
         var agent: () async -> Agent?
+        /// The LaunchAgent's `launchctl print` registration state, or nil when not queried.
+        var registration: () async -> Registration? = { nil }
         var ask: () async -> UpdateGate.Decision
         /// Waits, saying so, until the companion is idle.
         var waitUntilIdle: () async -> Void
-        /// Restarts the companion's LaunchAgent; nil when it worked, else what launchctl said.
+        /// Restarts the companion's LaunchAgent; nil when it worked, else what launchctl/SMAppService said.
         var restart: (Restart) async -> String?
         /// `pauseSeconds`.
         var pause: () async -> Void
@@ -292,7 +371,12 @@ enum UpdateGate {
             note("status.get again (\(asks)): \(describe(first))")
         }
         let agent = await effects.agent()
+        let registration = await effects.registration()
+        let reregisterReason = registration?.reregisterReason(for: appBuild)
         note("agent: \(describe(agent))")
+        if let registration {
+            note("registration: present=\(registration.present) active=\(registration.active) parentBundleVersion=\(registration.parentBundleVersion ?? "none") lastExitCode=\(registration.lastExitCode.map(String.init) ?? "none") configured=\(registration.configured) requiresApproval=\(registration.requiresApproval)")
+        }
         // Re-check of #854, R1: an agent running another installed copy's executable is that copy's, whatever it answers.
         if let other = otherCopyBundle(agent) {
             note("another installed copy runs the companion (\(Self.short(other))); not restarted")
@@ -307,15 +391,29 @@ enum UpdateGate {
             if running.build == appBuild { note("build matches; result: current"); return .current }
             note("evidence: it answers with build \(running.build ?? "none"), not \(appBuild)")
         case .failure:
-            // No answer is no evidence by itself (a current companion can refuse under load, or still be starting).
-            guard stale(agent) else { note("no evidence it is another build; result: notRunning"); return .notRunning }
-            note("evidence: its process started before this app's bundle ctime, from this bundle's path")
+            // No answer is no evidence by itself (a current companion can refuse under load, or still be starting),
+            // unless the running process predates this bundle or launchd's SMAppService registration itself is stale/broken.
+            if stale(agent) {
+                note("evidence: its process started before this app's bundle ctime, from this bundle's path")
+            } else if let reregisterReason {
+                note("evidence: \(reregisterReason)")
+            } else {
+                note("no evidence it is another build; result: notRunning"); return .notRunning
+            }
         }
         await waitWhileBusy()
-        let failure = await effects.restart(.kickstart)
-        note("restart kickstart: \(failure.map { "failed: \($0)" } ?? "ok")")
         var terminated = false
-        if failure != nil { terminated = await terminateIfStillOld(agent) }
+        var reregistered = false
+        if let reregisterReason {
+            note("using SMAppService re-registration (\(reregisterReason))")
+            let failure = await effects.restart(.reregister)
+            note("restart reregister: \(failure.map { "failed: \($0)" } ?? "ok")")
+            reregistered = true
+        } else {
+            let failure = await effects.restart(.kickstart)
+            note("restart kickstart: \(failure.map { "failed: \($0)" } ?? "ok")")
+            if failure != nil { terminated = await terminateIfStillOld(agent) }
+        }
         for attempt in 1...Self.attempts {
             await effects.pause()
             let now = await effects.status()
@@ -329,8 +427,19 @@ enum UpdateGate {
                     note("result: restarted, status.get \(describe(now)) after \(attempt) asks"); return .restarted
                 }
             }
+            // If kickstart triggered a launchd spawn failure (e.g. EX_CONFIG 78 from an LWCR mismatch on same build number),
+            // re-register SMAppService immediately so launchd updates its code requirement to this bundle.
+            if !reregistered, attempt >= 3, case .failure = now,
+               let freshReg = await effects.registration(),
+               let freshReason = freshReg.reregisterReason(for: appBuild) {
+                note("after kickstart: \(freshReason); re-registering SMAppService")
+                let failure = await effects.restart(.reregister)
+                note("restart reregister: \(failure.map { "failed: \($0)" } ?? "ok")")
+                reregistered = true
+                continue
+            }
             // A kickstart that changed nothing: SIGTERM, only if the old companion is positively still the one there.
-            if !terminated, attempt == Self.kickstartAttempts {
+            if !terminated, !reregistered, attempt == Self.kickstartAttempts {
                 note("after kickstart: status.get \(describe(now))")
                 terminated = await terminateIfStillOld(agent)
             }

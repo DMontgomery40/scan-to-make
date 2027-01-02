@@ -219,12 +219,15 @@ final class UpdateStagingTests: XCTestCase {
         var events: [String] = [], said: [String] = [], notes: [String] = []
         var pauses = 0
         /// What launchctl says for each restart; nil: it worked.
-        var kickstart: String? = nil, terminate: String? = nil
+        var kickstart: String? = nil, terminate: String? = nil, reregister: String? = nil
         var restarts: Int { events.filter { $0.hasPrefix("restart") }.count }
         func next() -> Result<CompanionBuildCheck.Reported, Error> { answers.count > 1 ? answers.removeFirst() : answers[0] }
         /// What the LaunchAgent's process looks like, in order; the last repeats. nil: launchd runs none.
         var agents: [CompanionBuildCheck.Agent?] = [nil]
         func nextAgent() -> CompanionBuildCheck.Agent? { agents.count > 1 ? agents.removeFirst() : agents[0] }
+        /// What launchd's SMAppService registration looks like, in order; the last repeats.
+        var registrations: [CompanionBuildCheck.Registration?] = [nil]
+        func nextRegistration() -> CompanionBuildCheck.Registration? { registrations.count > 1 ? registrations.removeFirst() : registrations[0] }
     }
     /// This app's bundle was put on disk at `installed` (its ctime).
     static let installed = Date(timeIntervalSince1970: 1_794_700_800)
@@ -242,11 +245,16 @@ final class UpdateStagingTests: XCTestCase {
                             installedAt: Self.installed, effects: .init(
             status: { fake.events.append("status"); return fake.next() },
             agent: { fake.nextAgent() },
+            registration: { fake.nextRegistration() },
             ask: { fake.nextDecision() },
             waitUntilIdle: { fake.events.append("wait") },
             restart: { method in
                 fake.events.append("restart \(method)")
-                return method == .kickstart ? fake.kickstart : fake.terminate
+                switch method {
+                case .kickstart: return fake.kickstart
+                case .terminate: return fake.terminate
+                case .reregister: return fake.reregister
+                }
             },
             pause: { fake.pauses += 1 },
             say: { fake.said.append($0) },
@@ -483,6 +491,105 @@ final class UpdateStagingTests: XCTestCase {
         same.answers = [Self.running("202611151700", "/Applications/./Counterpart.app/Contents/Resources/Payload/")]
         let current = await check(same).run()
         XCTAssertEqual(current, .current)
+    }
+
+    func testParseRegistrationExtractsStaleVersionAndExConfigExitCode() {
+        let sample = """
+        gui/501/com.scantomake.mac.companion = {
+            active count = 0
+            state = spawn scheduled
+            parent bundle identifier = com.scantomake.mac
+            parent bundle version = 202701011648
+            last exit code = 78: EX_CONFIG
+            resource coalition = {
+                ID = 672705
+                state = active
+                active count = 1
+            }
+            jetsam coalition = {
+                ID = 672706
+                state = active
+                active count = 1
+            }
+            job state = spawn failed
+            properties = partial import | keepalive | runatload | resolve program | needs LWCR update | has LWCR
+        }
+        """
+        let reg = CompanionBuildCheck.parseRegistration(sample, configured: true)
+        XCTAssertTrue(reg.present)
+        XCTAssertFalse(reg.active, "nested coalition active count = 1 must not mark the top-level job active")
+        XCTAssertEqual(reg.parentBundleVersion, "202701011648")
+        XCTAssertEqual(reg.lastExitCode, 78)
+        XCTAssertTrue(reg.spawnFailed)
+        XCTAssertTrue(reg.needsLWCRUpdate)
+        XCTAssertNotNil(reg.reregisterReason(for: "202701011955"))
+        XCTAssertNotNil(reg.reregisterReason(for: "202701011648"), "EX_CONFIG 78 with active count 0 triggers re-register even on same build")
+
+        let healthy = CompanionBuildCheck.parseRegistration("""
+        gui/501/com.scantomake.mac.companion = {
+            active count = 1
+            pid = 4242
+            parent bundle version = 202701011955
+            last exit code = 0
+        }
+        """)
+        XCTAssertTrue(healthy.present)
+        XCTAssertTrue(healthy.active)
+        XCTAssertFalse(healthy.spawnFailed)
+        XCTAssertFalse(healthy.needsLWCRUpdate)
+        XCTAssertNil(healthy.reregisterReason(for: "202701011955"))
+
+        let missing = CompanionBuildCheck.parseRegistration(nil, configured: true, requiresApproval: false)
+        XCTAssertNotNil(missing.reregisterReason(for: "202701011955"))
+        let blocked = CompanionBuildCheck.parseRegistration(nil, configured: true, requiresApproval: true)
+        XCTAssertNil(blocked.reregisterReason(for: "202701011955"), "never fights Login Items approval")
+    }
+
+    func testExConfigStaleRegistrationWithNoRunningProcessSelfHealsViaReregister() async {
+        let fake = Fake()
+        fake.answers = [.failure(ControlClientError.unavailable), .failure(ControlClientError.unavailable), Self.running("202611151700")]
+        fake.agents = [nil]
+        fake.registrations = [.init(present: true, active: false, parentBundleVersion: "202611061933", lastExitCode: 78, configured: true)]
+        let outcome = await check(fake).run()
+        XCTAssertEqual(outcome, .restarted)
+        XCTAssertEqual(fake.events.filter { $0 != "status" }, ["restart reregister"])
+        XCTAssertEqual(fake.said, [])
+    }
+
+    func testUnregisteredAgentOnConfiguredMacSelfHealsViaReregister() async {
+        let fake = Fake()
+        fake.answers = [.failure(ControlClientError.unavailable), .failure(ControlClientError.unavailable), Self.running("202611151700")]
+        fake.agents = [nil]
+        fake.registrations = [.init(present: false, active: false, parentBundleVersion: nil, lastExitCode: nil, configured: true)]
+        let outcome = await check(fake).run()
+        XCTAssertEqual(outcome, .restarted)
+        XCTAssertEqual(fake.events.filter { $0 != "status" }, ["restart reregister"])
+    }
+
+    func testRunningOldBuildWithStaleParentBundleVersionUsesReregisterDirectlyAfterIdle() async {
+        let fake = Fake()
+        fake.answers = [Self.running("202611061933"), Self.running("202611151700")]
+        fake.decision = .wait
+        fake.registrations = [.init(present: true, active: true, parentBundleVersion: "202611061933", lastExitCode: 0, configured: true)]
+        let outcome = await check(fake).run()
+        XCTAssertEqual(outcome, .restarted)
+        XCTAssertEqual(fake.events.filter { $0 != "status" }, ["wait", "restart reregister"])
+    }
+
+    func testKickstartTriggeringExConfigMidRestartRecoversViaReregister() async {
+        let fake = Fake()
+        fake.answers = [Self.running("202611061933"),
+                        .failure(ControlClientError.unavailable),
+                        .failure(ControlClientError.unavailable),
+                        .failure(ControlClientError.unavailable),
+                        Self.running("202611151700")]
+        fake.registrations = [
+            .init(present: true, active: true, parentBundleVersion: "202611151700", lastExitCode: 0, configured: true),
+            .init(present: true, active: false, parentBundleVersion: "202611151700", lastExitCode: 78, configured: true),
+        ]
+        let outcome = await check(fake).run()
+        XCTAssertEqual(outcome, .restarted)
+        XCTAssertEqual(fake.events.filter { $0 != "status" }, ["restart kickstart", "restart reregister"])
     }
 }
 
