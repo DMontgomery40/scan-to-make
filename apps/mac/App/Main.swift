@@ -555,9 +555,9 @@ struct CounterpartCommands: Commands {
     }
 
     /// Unregistering boots the job out; wait (briefly) until launchd no longer has it, so Node has exited.
-    private static func waitForJobGone() async {
+    private static func waitForJobGone(attempts: Int = 20) async {
         let target = "gui/\(getuid())/\(Installation(bundle:.main).label)"
-        for _ in 0..<20 {
+        for _ in 0..<attempts {
             let present = await Task.detached {
                 (try? command(URL(fileURLWithPath:"/bin/launchctl"), ["print", target])) != nil
             }.value
@@ -612,11 +612,18 @@ struct CounterpartCommands: Commands {
                 } catch { return .failure(error) }
             },
             agent: { await Task.detached { Self.agentProcess(target) }.value },
+            registration: { await Task.detached { Self.agentRegistration(target: target, installation: installation) }.value },
             ask: { await Self.askOnce() },
             waitUntilIdle: { [weak self] in await self?.waitUntilIdle(announce:true) },
             restart: { method in
-                let args = method == .kickstart ? ["kickstart", "-k", target] : ["kill", "SIGTERM", target]
-                return await Task.detached { Self.launchctl(args) }.value
+                switch method {
+                case .kickstart:
+                    return await Task.detached { Self.launchctl(["kickstart", "-k", target]) }.value
+                case .terminate:
+                    return await Task.detached { Self.launchctl(["kill", "SIGTERM", target]) }.value
+                case .reregister:
+                    return await Self.reregisterAgent(installation: installation)
+                }
             },
             pause: { try? await Task.sleep(for:.seconds(CompanionBuildCheck.pauseSeconds)) },
             say: { [weak self] in self?.showNotice($0) },
@@ -672,6 +679,53 @@ struct CounterpartCommands: Commands {
         let executable = proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 ? String(cString:buffer) : nil
         return .init(pid:pid, started:started, executable:executable,
                      executableExists:executable.map { FileManager.default.fileExists(atPath:$0) } ?? false)
+    }
+
+    /// Reads launchd's cached SMAppService registration state (`parent bundle version`, `last exit code`, `active count`)
+    /// so `CompanionBuildCheck` can detect stale bundle versions or `EX_CONFIG` (78) LWCR mismatches after updates.
+    nonisolated static func agentRegistration(target: String, installation: Installation) -> CompanionBuildCheck.Registration {
+        let fm = FileManager.default
+        let hasAuth = fm.fileExists(atPath: installation.state.appendingPathComponent("auth/auth.json").path)
+        let hasMarker = fm.fileExists(atPath: installation.marker.path)
+        let hasLegacy = fm.fileExists(atPath: installation.legacy.path)
+        let configured = hasAuth && hasMarker && !hasLegacy
+        let requiresApproval = installation.service.status == .requiresApproval
+        let (printed, failure) = launchctlOutput(["print", target])
+        return CompanionBuildCheck.parseRegistration(failure == nil ? printed : nil,
+                                                     configured: configured,
+                                                     requiresApproval: requiresApproval)
+    }
+
+    /// Unregisters and re-registers `com.scantomake.mac.companion.plist` via `SMAppService` so `smd` and `launchd`
+    /// replace stale `parent bundle version` and `LWCR` code requirements with this running bundle's signature.
+    private static func reregisterAgent(installation: Installation) async -> String? {
+        let plist = installation.label + ".plist"
+        let service = SMAppService.agent(plistName: plist)
+        if service.status == .requiresApproval {
+            return String(describing: AgentError.approvalRequired)
+        }
+        let target = "gui/\(getuid())/\(installation.label)"
+        // Always attempt unregister regardless of `service.status`: when an app bundle is replaced in place
+        // across builds or signing categories, `SMAppService.status` can report `.notRegistered` even while
+        // `launchd` still holds a stale job failing with `EX_CONFIG` (78).
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { try? await service.unregister() }
+            group.addTask { try? await Task.sleep(for: .seconds(10)) }
+            _ = await group.next()
+            group.cancelAll()
+        }
+        await waitForJobGone(attempts: 6)
+        let stillPresent = await Task.detached { Self.launchctl(["print", target]) == nil }.value
+        if stillPresent {
+            _ = await Task.detached { Self.launchctl(["bootout", target]) }.value
+            await waitForJobGone(attempts: 10)
+        }
+        do {
+            try service.register()
+            return nil
+        } catch {
+            return String(describing: error)
+        }
     }
 
 
